@@ -55,6 +55,11 @@
     "ecosystem": "elm"
   },
   {
+    "core": "flux_helmrelease",
+    "test": "flux-helmrelease",
+    "ecosystem": "flux-helmrelease"
+  },
+  {
     "core": "git_submodules",
     "test": "submodules",
     "ecosystem": "gitsubmodule"

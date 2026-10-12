@@ -30,6 +30,7 @@
 # - docker_compose
 # - dotnet_sdk
 # - elm
+# - flux_helmrelease
 # - go_modules
 # - gradle
 # - helm
@@ -72,6 +73,7 @@ $LOAD_PATH << "./devcontainers/lib"
 $LOAD_PATH << "./docker/lib"
 $LOAD_PATH << "./dotnet_sdk/lib"
 $LOAD_PATH << "./elm/lib"
+$LOAD_PATH << "./flux_helmrelease/lib"
 $LOAD_PATH << "./git_submodules/lib"
 $LOAD_PATH << "./github_actions/lib"
 $LOAD_PATH << "./go_modules/lib"
@@ -132,6 +134,7 @@ require "dependabot/devcontainers"
 require "dependabot/docker"
 require "dependabot/dotnet_sdk"
 require "dependabot/elm"
+require "dependabot/flux_helmrelease"
 require "dependabot/git_submodules"
 require "dependabot/github_actions"
 require "dependabot/go_modules"
@@ -385,6 +388,7 @@ valid_package_managers = %w(
   docker_compose
   dotnet_sdk
   elm
+  flux_helmrelease
   git_submodules
   github_actions
   go_modules

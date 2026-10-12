@@ -13,6 +13,9 @@ bazel:
 deno:
   - *common
   - 'deno/**'
+flux_helmrelease:
+  - *common
+  - 'flux_helmrelease/**'
 github_actions:
   - *common
   - 'github_actions/**'

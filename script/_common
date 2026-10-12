@@ -23,6 +23,9 @@ function set_tag() {
       dotnet_sdk)
         TAG=dotnet-sdk
         ;;
+      flux_helmrelease)
+        TAG=flux-helmrelease
+        ;;
       go_modules)
         TAG=gomod
         ;;

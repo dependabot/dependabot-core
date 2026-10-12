@@ -37,6 +37,7 @@ jobs:
           - { path: docker, name: docker_compose, ecosystem: docker-compose, build: docker_compose }
           - { path: dotnet_sdk, name: dotnet_sdk, ecosystem: dotnet-sdk }
           - { path: elm, name: elm, ecosystem: elm }
+          - { path: flux_helmrelease, name: flux_helmrelease, ecosystem: flux-helmrelease }
           - { path: git_submodules, name: git_submodules, ecosystem: gitsubmodule }
           - { path: github_actions, name: github_actions, ecosystem: github-actions }
           - { path: go_modules, name: go_module, ecosystem: gomod }

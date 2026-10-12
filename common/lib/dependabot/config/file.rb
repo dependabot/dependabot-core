@@ -73,6 +73,7 @@ module Dependabot
           "docker" => "docker",
           "dotnet-sdk" => "dotnet_sdk",
           "elm" => "elm",
+          "flux-helmrelease" => "flux_helmrelease",
           "github-actions" => "github_actions",
           "gitsubmodule" => "submodules",
           "gomod" => "go_modules",
