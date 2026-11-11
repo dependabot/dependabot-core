@@ -295,6 +295,8 @@ RSpec.describe Dependabot::Apm::FileUpdater::LockfileUpdater do
           lockfile_version: '1'
           dependencies:
           - repo_url: microsoft/edge-ai
+            deployed_files:
+            - .claude/skills/edge-ai/
             deployed_file_hashes:
               .claude/skills/edge-ai/SKILL.md: #{digest.call(skill)}
               .claude/skills/edge-ai/reference.md: #{digest.call("# Reference\n")}
@@ -347,6 +349,51 @@ RSpec.describe Dependabot::Apm::FileUpdater::LockfileUpdater do
         expect(updated_lockfile_content).to eq("lockfile_version: '2'\n")
         expect(present_during_apm).to eq(%w(.claude/skills/edge-ai/linked.md .claude/skills/edge-ai/reference.md))
         expect(File.read(outside_file)).to eq(skill)
+      end
+
+      context "when apm install leaves symlinks under a deployment root" do
+        let(:deployed_names) { lockfile_updater.updated_deployed_files.map(&:name) }
+
+        before do
+          allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command).with(apm_command) do
+            File.write(".claude/skills/edge-ai/SKILL.md", "# Edge AI 1.2\n")
+            create_link.call
+            File.write("apm.lock.yaml", "lockfile_version: '2'\n")
+            ""
+          end
+        end
+
+        context "when a symlink points to a file outside the checkout" do
+          let(:create_link) { -> { File.symlink(outside_file, ".claude/skills/edge-ai/escape.md") } }
+
+          it "doesn't read or return it" do
+            expect(deployed_names).to eq([".claude/skills/edge-ai/SKILL.md"])
+          end
+        end
+
+        context "when a symlink is dangling" do
+          let(:create_link) do
+            -> { File.symlink(File.join(outside_directory, "missing.md"), ".claude/skills/edge-ai/dangling.md") }
+          end
+
+          it "skips it without raising" do
+            expect(deployed_names).to eq([".claude/skills/edge-ai/SKILL.md"])
+          end
+        end
+
+        context "when a deployed directory is replaced by a symlink leading out of the checkout" do
+          let(:create_link) do
+            lambda do
+              File.write(File.join(outside_directory, "reference.md"), "# Outside\n")
+              FileUtils.rm_rf(".claude/skills/edge-ai")
+              File.symlink(outside_directory, ".claude/skills/edge-ai")
+            end
+          end
+
+          it "doesn't follow it" do
+            expect(deployed_names).to eq([])
+          end
+        end
       end
     end
 
