@@ -33,7 +33,14 @@ module Dependabot
         entry = entry_for(key)
         return unless entry && entry["resolved_ref"] == ref
 
-        commit = entry["resolved_commit"]
+        locked_commit(key)
+      end
+
+      # The commit the lockfile pins for `key`, whatever ref it was resolved
+      # from.
+      sig { params(key: String).returns(T.nilable(String)) }
+      def locked_commit(key)
+        commit = entry_for(key)&.[]("resolved_commit")
         commit.is_a?(String) && !commit.empty? ? commit : nil
       end
 
