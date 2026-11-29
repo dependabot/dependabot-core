@@ -95,6 +95,27 @@ module Dependabot
             entries(object.fetch("dependencies", {}), "#{@context}.dependencies")
           end
 
+          sig { params(field: String).returns(T::Hash[String, T.nilable(Record)]) }
+          def graph_entries(field)
+            value = object[field]
+            return {} unless value.is_a?(Hash)
+
+            context = "#{@context}.#{field}"
+            object_value(value, context).to_h do |name, data|
+              wrap_entry = data.is_a?(Hash) || (field == "packages" && data)
+              record = (self.class.new(data, path: @path, context: "#{context}.#{name}") if wrap_entry)
+              # Keep skipped keys so child lookup does not select a different hoisted package.
+              [name, record]
+            end
+          end
+
+          sig { returns(T::Array[String]) }
+          def graph_dependency_names
+            return [] unless @data.is_a?(Hash)
+
+            object_value(object.fetch("dependencies", {}), "#{@context}.dependencies").keys
+          end
+
           sig { params(name: String).returns(T.nilable(Record)) }
           def legacy_entry(name)
             dependencies = object["dependencies"]

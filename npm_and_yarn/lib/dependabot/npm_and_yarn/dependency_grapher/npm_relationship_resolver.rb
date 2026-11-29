@@ -1,14 +1,18 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "json"
 require "sorbet-runtime"
+require "dependabot/npm_and_yarn/dependency_grapher"
+require "dependabot/npm_and_yarn/file_parser/json_lock"
 
 module Dependabot
   module NpmAndYarn
     class DependencyGrapher < Dependabot::DependencyGraphers::Base
       class NpmRelationshipResolver
         extend T::Sig
+
+        GraphEntries = T.type_alias { T::Hash[String, T.nilable(FileParser::JsonLock::Record)] }
 
         sig { params(lockfile: Dependabot::DependencyFile).void }
         def initialize(lockfile)
@@ -17,11 +21,15 @@ module Dependabot
 
         sig { returns(T::Hash[String, T::Array[String]]) }
         def relationships
-          parsed = JSON.parse(T.must(@lockfile.content))
-          packages = parsed.fetch("packages", {})
+          parsed = FileParser::JsonLock::Record.new(
+            T.cast(JSON.parse(T.must(@lockfile.content)), Object),
+            path: @lockfile.path,
+            context: "lockfile"
+          )
+          packages = parsed.graph_entries("packages")
 
           # v3/v2 lockfiles use a flat "packages" section
-          return build_v3_relationships(packages) if packages.is_a?(Hash) && !packages.empty?
+          return build_v3_relationships(packages) unless packages.empty?
 
           # if packages isn't present, attempt a v1 fallback
           build_v1_relationships(parsed)
@@ -29,19 +37,19 @@ module Dependabot
 
         private
 
-        sig { params(packages: T::Hash[String, T.untyped]).returns(T::Hash[String, T::Array[String]]) }
+        sig { params(packages: GraphEntries).returns(T::Hash[String, T::Array[String]]) }
         def build_v3_relationships(packages)
-          packages.each_with_object({}) do |(path, details), rels|
+          packages.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |(path, details), rels|
             next if path.empty? # skip root package entry
-            next unless details.is_a?(Hash)
+            next unless details
 
-            children = details.fetch("dependencies", {}).keys
+            children = details.graph_dependency_names
             next if children.empty?
 
-            package_name = details["name"] || path.split("node_modules/").last
-            version = details["version"]
-            next if version.nil? || version.to_s.empty?
+            version = details.version
+            next if version.nil? || version.empty?
 
+            package_name = details.name || path.split("node_modules/").last.to_s
             resolved = resolve_v3_children(packages, path, children)
             rels["#{package_name}@#{version}"] = resolved unless resolved.empty?
           end
@@ -49,7 +57,7 @@ module Dependabot
 
         sig do
           params(
-            packages: T::Hash[String, T.untyped],
+            packages: GraphEntries,
             parent_path: String,
             children: T::Array[String]
           ).returns(T::Array[String])
@@ -59,11 +67,11 @@ module Dependabot
             child_details = resolve_child(packages, parent_path, child_name)
             next unless child_details
 
-            child_version = child_details["version"]
-            next if child_version.nil? || child_version.to_s.empty?
+            child_version = child_details.version
+            next if child_version.nil? || child_version.empty?
 
             # Use the "name" field for aliased packages (real name vs path alias)
-            real_name = child_details["name"] || child_name
+            real_name = child_details.name || child_name
             "#{real_name}@#{child_version}"
           end
         end
@@ -72,10 +80,10 @@ module Dependabot
         # matching Node.js module resolution behavior.
         sig do
           params(
-            packages: T::Hash[String, T.untyped],
+            packages: GraphEntries,
             parent_path: String,
             child_name: String
-          ).returns(T.nilable(T::Hash[String, T.untyped]))
+          ).returns(T.nilable(FileParser::JsonLock::Record))
         end
         def resolve_child(packages, parent_path, child_name)
           # First check directly nested under parent
@@ -97,19 +105,18 @@ module Dependabot
           packages["node_modules/#{child_name}"]
         end
 
-        sig { params(parsed: T::Hash[String, T.untyped]).returns(T::Hash[String, T::Array[String]]) }
+        sig { params(parsed: FileParser::JsonLock::Record).returns(T::Hash[String, T::Array[String]]) }
         def build_v1_relationships(parsed)
-          dependencies = parsed.fetch("dependencies", {})
-          return {} unless dependencies.is_a?(Hash)
+          dependencies = parsed.graph_entries("dependencies")
 
-          dependencies.each_with_object({}) do |(name, details), rels|
-            next unless details.is_a?(Hash)
+          dependencies.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |(name, details), rels|
+            next unless details
 
-            nested = details.fetch("dependencies", nil)
-            next unless nested.is_a?(Hash)
+            nested = details.graph_entries("dependencies")
+            next if nested.empty?
 
-            version = details["version"]
-            next if version.nil? || version.to_s.empty?
+            version = details.version
+            next if version.nil? || version.empty?
 
             children = resolve_v1_children(nested)
             rels["#{name}@#{version}"] = children unless children.empty?
@@ -117,13 +124,13 @@ module Dependabot
           end
         end
 
-        sig { params(nested: T::Hash[String, T.untyped]).returns(T::Array[String]) }
+        sig { params(nested: GraphEntries).returns(T::Array[String]) }
         def resolve_v1_children(nested)
           nested.filter_map do |child_name, child_details|
-            next unless child_details.is_a?(Hash)
+            next unless child_details
 
-            child_version = child_details["version"]
-            next if child_version.nil? || child_version.to_s.empty?
+            child_version = child_details.version
+            next if child_version.nil? || child_version.empty?
 
             "#{child_name}@#{child_version}"
           end
