@@ -7,6 +7,7 @@ require "sorbet-runtime"
 require "dependabot/dependency_file"
 require "dependabot/errors"
 require "dependabot/python/file_parser"
+require "dependabot/python/authed_url_builder"
 
 module Dependabot
   module Python
@@ -98,6 +99,92 @@ module Dependabot
           PyprojectValueParser.object_hash(value, context).map do |name, requirement|
             Entry.new(name: name, value: requirement, context: "#{context} entry")
           end
+        end
+
+        sig { params(credentials: T::Array[Dependabot::Credential]).returns(String) }
+        def with_sources(credentials)
+          sources = source_entries.filter_map do |source|
+            url = source_url(source)
+            next source unless url&.include?("${")
+
+            base_url = url.sub(/\${.*}@/, "")
+            credential = credentials
+                         .select { |entry| entry["type"] == "python_index" && entry["index-url"] }
+                         .find { |entry| T.must(entry["index-url"]).sub(/\${.*}@/, "") == base_url }
+            next unless credential
+
+            source.merge("url" => AuthedUrlBuilder.authed_url(credential: credential))
+          end
+          index_credentials = credentials.select { |entry| entry["type"] == "python_index" }
+          inserted_sources = index_credentials.each_with_index.map do |entry, index|
+            {
+              "name" => "dependabot-inserted-index-#{index}",
+              "url" => AuthedUrlBuilder.authed_url(credential: entry)
+            }
+          end
+
+          render(@data.merge("source" => sources + inserted_sources))
+        end
+
+        sig { params(requirement: String).returns(String) }
+        def with_python_requirement(requirement)
+          requires = preparation_table(@data["requires"] || {}, "requires")
+          if requires["python_full_version"]
+            requires.delete("python_full_version")
+            requires["python_version"] = requirement unless requires["python_version"]
+          end
+          render(@data.merge("requires" => requires))
+        end
+
+        sig { params(original: PipfileDocument).returns(String) }
+        def with_source_ssl(original)
+          verify_ssl = original.source_ssl?
+          sources = source_entries.map { |source| source.merge("verify_ssl" => verify_ssl) }
+          render(@data.merge("source" => sources))
+        end
+
+        protected
+
+        sig { returns(T::Boolean) }
+        def source_ssl?
+          raise DependencyFileNotResolvable, "Unable to resolve pipfile." unless @data["source"]
+
+          value = source_entries.first&.[]("verify_ssl")
+          return true if value.nil? || value == true
+          return false if value == false
+
+          raise DependencyFileNotParseable.new(@context, "source.verify_ssl must be a boolean or nil")
+        end
+
+        private
+
+        sig { params(data: PyprojectValueParser::ObjectHash).returns(String) }
+        def render(data)
+          T.cast(TomlRB.dump(data), String)
+        end
+
+        sig { returns(T::Array[PyprojectValueParser::ObjectHash]) }
+        def source_entries
+          PyprojectValueParser.array(@data.fetch("source", []), "#{@context} source")
+                              .map { |value| preparation_table(value, "source entry") }
+        rescue TypeError => e
+          raise DependencyFileNotParseable.new(@context, e.message)
+        end
+
+        sig { params(source: PyprojectValueParser::ObjectHash).returns(T.nilable(String)) }
+        def source_url(source)
+          value = source["url"]
+          return if value.nil?
+          return value if value.is_a?(String)
+
+          raise DependencyFileNotParseable.new(@context, "source.url must be a string or nil")
+        end
+
+        sig { params(value: Object, field: String).returns(PyprojectValueParser::ObjectHash) }
+        def preparation_table(value, field)
+          PyprojectValueParser.object_hash(value, "#{@context} #{field}")
+        rescue TypeError => e
+          raise DependencyFileNotParseable.new(@context, e.message)
         end
       end
     end
