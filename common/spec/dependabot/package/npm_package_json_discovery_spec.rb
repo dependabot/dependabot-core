@@ -1,0 +1,76 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "spec_helper"
+require "dependabot/package/npm_package_json"
+
+RSpec.describe Dependabot::Package::NpmPackageJson do
+  extend T::Sig
+
+  sig { returns(Dependabot::Package::NpmPackageJson) } # rubocop:disable RSpec/DescribedClass -- Concrete type.
+  subject(:document) { described_class.from_file(file) }
+
+  # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+  sig { returns(Dependabot::DependencyFile) }
+  let(:file) { Dependabot::DependencyFile.new(name: "nested/package.json", content: data.to_json) }
+
+  sig { returns(T::Hash[String, Object]) }
+  let(:data) do
+    {
+      "workspaces" => { "packages" => ["packages/*"], "nohoist" => ["**/example"], "unused" => false },
+      "dependencies" => { "local" => "file:../local", "ignored" => false },
+      "resolutions" => { "example/**/local" => "file:../local" }
+    }
+  end
+  # rubocop:enable RSpec/ScatteredLet
+
+  it "decodes workspace packages and nohoist in order without consuming other fields" do
+    expect(document.workspace_patterns).to eq(["packages/*", "**/example"])
+  end
+
+  context "with array workspaces" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "workspaces" => ["packages/*", "!packages/excluded"] } }
+
+    it "keeps exclusion patterns unchanged" do
+      expect(document.workspace_patterns).to eq(["packages/*", "!packages/excluded"])
+    end
+  end
+
+  context "with a malformed workspace pattern" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "workspaces" => ["packages/*", false], "dependencies" => [] } }
+
+    it "reports the file and selected workspace element" do
+      expect { document.workspace_patterns }
+        .to raise_error(TypeError, "#{file.path}: workspaces[1] must be a string")
+    end
+  end
+
+  it "returns only string dependency requirements for discovery" do
+    expect(document.dependency_requirements("dependencies")).to eq("local" => "file:../local")
+    expect(document.dependency_requirements("devDependencies")).to eq({})
+  end
+
+  context "with a malformed dependency section" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "dependencies" => false } }
+
+    it "preserves discovery's rejection of non-object sections" do
+      expect { document.dependency_requirements("dependencies") }
+        .to raise_error(TypeError, "#{file.path}: dependencies must be an object")
+    end
+  end
+
+  context "with a non-string resolution" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { super().merge("resolutions" => { "local" => "file:../local", "comment" => false }) }
+
+    it "keeps valid resolutions and reports the skipped entry" do
+      expect(Dependabot.logger).to receive(:warn)
+        .with('File fetcher: Skipping dependency "comment" with value: "false"')
+
+      expect(document.resolutions).to eq("local" => "file:../local")
+    end
+  end
+end
