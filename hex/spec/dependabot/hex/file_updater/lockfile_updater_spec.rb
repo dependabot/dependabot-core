@@ -269,7 +269,8 @@ RSpec.describe Dependabot::Hex::FileUpdater::LockfileUpdater do
         "with a newline-terminated unauthenticated organization diagnostic" =>
           "** (Mix) No authenticated organization found for dependabot.\n",
         "with guidance after an unauthenticated organization diagnostic" =>
-          "No authenticated organization found for dependabot. Do you want to authenticate it now?"
+          "** (Mix) No authenticated organization found for dependabot. " \
+          "Do you want to authenticate it now? [Yn] "
       }.each do |description, diagnostic|
         context description do
           let(:error_message) { diagnostic }
@@ -280,6 +281,17 @@ RSpec.describe Dependabot::Hex::FileUpdater::LockfileUpdater do
                 expect(error.source).to eq("dependabot")
               end
           end
+        end
+      end
+
+      context "with a slash-containing source in an exact missing-credentials diagnostic" do
+        let(:error_message) { 'Missing credentials for "acme/private"' }
+
+        it "raises a PrivateSourceAuthenticationFailure error" do
+          expect { updated_lockfile_content }
+            .to raise_error(Dependabot::PrivateSourceAuthenticationFailure) do |error|
+              expect(error.source).to eq("acme/private")
+            end
         end
       end
 
@@ -733,7 +745,7 @@ RSpec.describe Dependabot::Hex::FileUpdater::LockfileUpdater do
         )
       end
       let(:hex_homes) { [] }
-      let(:oauth_exchange_disabled) { [] }
+      let(:organization_oauth_exchange_disabled) { [] }
 
       before do
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
@@ -742,19 +754,19 @@ RSpec.describe Dependabot::Hex::FileUpdater::LockfileUpdater do
             hex_home = options.fetch(:env).fetch("HEX_HOME")
             hex_homes << hex_home
             config = File.read(File.join(hex_home, "hex.config"))
-            oauth_exchange_disabled << config.include?("oauth_exchange => false")
+            organization_oauth_exchange_disabled << config.include?("oauth_exchange => false")
           end
 
           method.call(command, **options)
         end
       end
 
-      it "authenticates and resolves through the shared Hex home with OAuth exchange disabled" do
+      it "authenticates and resolves through the shared Hex home without changing OAuth exchange" do
         skip("skipped because env var HEX_PM_ORGANIZATION_TOKEN is not set") if organization_token.nil?
 
         expect(updated_lockfile_content).to include %({:hex, :example_package_a, "1.1.0")
         expect(hex_homes.uniq.length).to eq(1)
-        expect(oauth_exchange_disabled).to all(be(true))
+        expect(organization_oauth_exchange_disabled).to all(be(false))
         expect(File).not_to exist(hex_homes.first)
       end
     end

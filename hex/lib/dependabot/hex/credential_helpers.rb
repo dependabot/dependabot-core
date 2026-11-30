@@ -70,14 +70,7 @@ module Dependabot
         ).returns(SharedHelpers::HelperSubprocessFailed)
       end
       def self.sanitize_error(error:, credentials:)
-        redactions = credentials.each_with_object({}) do |credential, substitutions|
-          next unless credential["type"] == "hex_repository"
-
-          url = underscore_keys(credential)["url"]
-          next unless url.is_a?(String) && !url.empty?
-
-          substitutions.merge!(repository_url_query_redactions(url))
-        end
+        redactions = credential_redactions(credentials)
         pattern = Regexp.union(redactions.keys.sort_by { |value| -value.length })
         message = error.message.gsub(pattern) { |match| redactions.fetch(match) }
         error_context = redact_value(error.error_context, redactions, pattern)
@@ -111,34 +104,6 @@ module Dependabot
         raise if error.equal?(original_error)
 
         raise error, cause: nil
-      end
-
-      sig { params(credentials: T::Array[Dependabot::Credential]).returns(T::Array[Dependabot::Credential]) }
-      def self.hex_credentials(credentials)
-        organization_credentials(credentials) + repo_credentials(credentials)
-      end
-
-      sig { params(credentials: T.untyped).returns(T::Array[Dependabot::Credential]) }
-      def self.organization_credentials(credentials)
-        defaults = Dependabot::Credential.new({ "organization" => "", "token" => "" })
-        keys = %w(type organization token)
-
-        credentials
-          .select { |cred| cred["type"] == "hex_organization" }
-          .flat_map { |cred| defaults.merge(cred).slice(*keys).values }
-      end
-      sig { params(credentials: T::Array[Dependabot::Credential]).returns(T::Array[Dependabot::Credential]) }
-      def self.repo_credentials(credentials)
-        # Credentials are serialized as an array that may not have optional fields. Using a
-        # default ensures that the array is always the same length, even if values are empty.
-        defaults = Dependabot::Credential.new(
-          { "url" => "", "auth_key" => "", "public_key_fingerprint" => "", "public_key" => "" }
-        )
-        keys = %w(type repo url auth_key public_key_fingerprint public_key)
-
-        credentials
-          .select { |cred| cred["type"] == "hex_repository" }
-          .flat_map { |cred| defaults.merge(underscore_keys(cred)).slice(*keys).values }
       end
 
       # Job credentials use the dependabot.yml spelling of keys (e.g. `public-key-fingerprint`).
@@ -242,6 +207,29 @@ module Dependabot
         )
       end
       private_class_method :run_mix_command
+
+      sig { params(credentials: T::Array[Dependabot::Credential]).returns(T::Hash[String, String]) }
+      def self.credential_redactions(credentials)
+        credentials.each_with_object({}) do |credential, redactions|
+          case credential["type"]
+          when "hex_organization"
+            add_credential_redaction(redactions, credential["token"])
+          when "hex_repository"
+            add_credential_redaction(redactions, credential["auth_key"] || credential["auth-key"])
+            url = credential["url"]
+            redactions.merge!(repository_url_query_redactions(url)) if url.is_a?(String) && !url.empty?
+          when "git_source"
+            add_credential_redaction(redactions, credential["password"])
+          end
+        end
+      end
+      private_class_method :credential_redactions
+
+      sig { params(redactions: T::Hash[String, String], value: T.untyped).void }
+      def self.add_credential_redaction(redactions, value)
+        redactions[value] = "***" if value.is_a?(String) && !value.empty?
+      end
+      private_class_method :add_credential_redaction
 
       sig { params(url: String).returns(T::Hash[String, String]) }
       def self.repository_url_query_redactions(url)
