@@ -526,7 +526,9 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
         "unsupported_engine_node_and_pnpm_not_strict" => ["pnpm", "^10.26.0", :supported_pnpm],
         "unsupported_engine_escaped" => ["pnpm", 'use "npm" instead', :supported_pnpm],
         # A root warning (no engineStrict) comes before a workspace package's fatal pnpm mismatch
-        "unsupported_engine_after_warning" => ["pnpm", "^10.26.0", :supported_pnpm]
+        "unsupported_engine_after_warning" => ["pnpm", "^10.26.0", :supported_pnpm],
+        # pnpm prints the requirement with Rust's debug escapes, here a non-breaking space as `\u{a0}`
+        "unsupported_engine_rust_escape" => ["pnpm", "^10.26.0\u00a0|| ^9", :supported_pnpm]
       }.each do |scenario, (tool_name, requirement, supported)|
         context "with #{scenario}" do
           before do
@@ -548,7 +550,26 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
         end
       end
 
-      # pnpm checks engines.node against a configured nodeVersion instead of the Node.js that runs
+      # A checkout in a temporary directory is redacted to `dependabot_tmp_dir` in the error message
+      context "when the project is in a temporary directory" do
+        before do
+          tmp_path = "#{Dependabot::Utils::BUMP_TMP_DIR_PATH}/#{Dependabot::Utils::BUMP_TMP_FILE_PREFIX}abc123"
+          message = fixture("pnpm_errors", "pnpm12", "unsupported_engine_pnpm.txt")
+                    .gsub("/home/dependabot/dependabot-updater/repo", tmp_path)
+          allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command).and_raise(
+            Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: message, error_context: {})
+          )
+        end
+
+        it "reports the pnpm requirement" do
+          expect { updated_pnpm_lock_content }.to raise_error(Dependabot::ToolVersionNotSupported) do |error|
+            expect(error.tool_name).to eq("pnpm")
+            expect(error.detected_version).to eq("^10.26.0")
+          end
+        end
+      end
+
+      # pnpm checks engines.node against a configured Node.js version instead of the one that runs
       context "when a nodeVersion setting is refused" do
         before do
           allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command).and_raise(
@@ -561,7 +582,9 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
 
         it "reports the conflicting settings" do
           expect { updated_pnpm_lock_content }.to raise_error(Dependabot::DependencyFileNotResolvable) do |error|
-            expect(error.message).to include("engines.node (>=22)", "Node.js 20.0.0", "nodeVersion")
+            expect(error.message).to include(
+              "engines.node (>=22)", "Node.js 20.0.0", "the version the repository configures for pnpm", "24.22.3"
+            )
           end
         end
       end

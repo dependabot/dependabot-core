@@ -155,11 +155,16 @@ module Dependabot
         ERR_PNPM_UNSUPPORTED_ENGINE = /ERR_PNPM_UNSUPPORTED_ENGINE/
         PACAKGE_MANAGER = /Your (?<pkg_mgr>.*) version is incompatible with/
         VERSION_REQUIREMENT = /Expected version: (?<supported_ver>.*)\nGot: (?<detected_ver>.*)\n/
-        # pnpm 12 lists only the engines that failed, as JSON, on the error line (normalized to start with its code):
-        # `Unsupported engine for <dir>: wanted: {"node":">=26"} (current: {"node":"24.22.3"})`. The same text can come
-        # before it as a `[WARN]` line, which is not what failed. The subject is the project's absolute path; a
-        # dependency is named instead (`<name>@<version>`) and is not a requirement of the repository.
-        UNSUPPORTED_ENGINE_LINE = "[ERR_PNPM_UNSUPPORTED_ENGINE] Unsupported engine for /"
+        # pnpm 12 lists only the engines that failed, as JSON-like objects, on the error line (normalized to start with
+        # its code): `Unsupported engine for <dir>: wanted: {"node":">=26"} (current: {"node":"24.22.3"})`. The same
+        # text can come before it as a `[WARN]` line, which is not what failed. The subject is the project's absolute
+        # path, or `dependabot_tmp_dir` where a temporary checkout path is redacted; a dependency is named instead
+        # (`<name>@<version>`) and is not a requirement of the repository.
+        UNSUPPORTED_ENGINE_LINE = "[ERR_PNPM_UNSUPPORTED_ENGINE] Unsupported engine for "
+        PROJECT_SUBJECTS = ["/", "dependabot_tmp_dir:", "dependabot_tmp_dir/"].freeze
+        # pnpm writes strings with Rust's debug escapes, such as `\u{a0}` and `\0`, which JSON does not accept. Each
+        # escape is matched as a pair from the left, so an escaped backslash is kept.
+        RUST_ESCAPE = /\\(u\{\h{1,6}\}|.)/m
         UNSUPPORTED_ENGINE_WANTED = ": wanted: "
         UNSUPPORTED_ENGINE_CURRENT = " (current: "
         ENGINE_TOOL_NAMES = T.let({ "node" => "Node" }.freeze, T::Hash[String, String])
@@ -1429,7 +1434,10 @@ module Dependabot
         # The wanted and current engines on the error line, or empty hashes when there is none
         sig { params(error_message: String).returns([T::Hash[String, String], T::Hash[String, String]]) }
         def refused_engines(error_message)
-          line = error_message.each_line.map(&:chomp).find { |text| text.start_with?(UNSUPPORTED_ENGINE_LINE) }
+          line = error_message.each_line.map(&:chomp).find do |text|
+            text.start_with?(UNSUPPORTED_ENGINE_LINE) &&
+              PROJECT_SUBJECTS.any? { |subject| text.delete_prefix(UNSUPPORTED_ENGINE_LINE).start_with?(subject) }
+          end
           wanted_at = line&.index(UNSUPPORTED_ENGINE_WANTED)
           current_at = line&.rindex(UNSUPPORTED_ENGINE_CURRENT)
           return [{}, {}] unless line&.end_with?(")") && wanted_at && current_at && current_at > wanted_at
@@ -1440,21 +1448,38 @@ module Dependabot
           ]
         end
 
-        # pnpm checks engines.node against a configured nodeVersion, not the Node.js that runs, so the repository's own
-        # settings conflict
+        # pnpm checks engines.node against a Node.js version the repository configures for it (nodeVersion, or a
+        # runtime setting in engines or devEngines), not the one that runs, so the repository's own settings conflict
         sig { params(requirement: String, checked_version: T.nilable(String)).void }
         def raise_node_version_setting_conflict(requirement, checked_version)
           running_version = Helpers.node_version
           return if checked_version.nil? || running_version.nil? || checked_version == running_version
 
           raise Dependabot::DependencyFileNotResolvable,
-                "pnpm checks engines.node (#{requirement}) against Node.js #{checked_version}, the version set with " \
-                "the nodeVersion setting, which the requirement does not accept. Update nodeVersion or engines.node."
+                "pnpm checks engines.node (#{requirement}) against Node.js #{checked_version}, the version the " \
+                "repository configures for pnpm (for example with nodeVersion or a runtime setting), not the Node.js " \
+                "Dependabot runs (#{running_version}), and the requirement does not accept it. Make the configured " \
+                "Node.js version and engines.node agree."
+        end
+
+        sig { params(text: String).returns(String) }
+        def rust_escapes_as_json(text)
+          text.gsub(RUST_ESCAPE) do
+            escape = T.must(Regexp.last_match(1))
+            if escape.start_with?("u{")
+              code_point = T.must(escape[2...-1]).to_i(16)
+              code_point < 0x20 ? format("\\u%04x", code_point) : [code_point].pack("U")
+            elsif escape == "0"
+              "\\u0000"
+            else
+              "\\#{escape}"
+            end
+          end
         end
 
         sig { params(json: String).returns(T::Hash[String, String]) }
         def engine_versions(json)
-          parsed = T.let(JSON.parse(json), Object)
+          parsed = T.let(JSON.parse(rust_escapes_as_json(json)), Object)
           versions = T.let({}, T::Hash[String, String])
           return versions unless parsed.is_a?(Hash)
 
