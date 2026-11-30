@@ -652,7 +652,7 @@ module Dependabot
       sig { returns(T.any(Integer, T.noreturn)) }
       def self.yarn_major_version
         retries = 0
-        output = run_single_yarn_command("--version")
+        output = run_single_yarn_command("--version", stderr_to_stdout: false)
         Version.new(version_from_output(output)).major
       rescue Dependabot::SharedHelpers::HelperSubprocessFailed => e
         # Should never happen, can probably be removed once this settles
@@ -731,7 +731,7 @@ module Dependabot
 
       sig { returns(T::Boolean) }
       def self.yarn_berry_supports_minimal_age_gate?
-        version = Version.new(version_from_output(run_single_yarn_command("--version")))
+        version = Version.new(version_from_output(run_single_yarn_command("--version", stderr_to_stdout: false)))
         supported = version >= Version.new("4.10.0")
         if supported
           Dependabot.logger.info("Yarn #{version} supports npmMinimalAgeGate.")
@@ -986,20 +986,22 @@ module Dependabot
         nil
       end
 
-      # Run single yarn command returning stdout/stderr
+      # Run a single Yarn command, merging stderr into stdout by default.
       sig do
         params(
           command: String,
           fingerprint: T.nilable(String),
-          env: T.nilable(T::Hash[String, String])
+          env: T.nilable(T::Hash[String, String]),
+          stderr_to_stdout: T::Boolean
         ).returns(String)
       end
-      def self.run_single_yarn_command(command, fingerprint: nil, env: nil)
+      def self.run_single_yarn_command(command, fingerprint: nil, env: nil, stderr_to_stdout: true)
         with_subprocess_error_context(YarnPackageManager::NAME, command, env) do
           Dependabot::SharedHelpers.run_shell_command(
             "yarn #{command}",
             fingerprint: "yarn #{fingerprint || command}",
-            env: node_env(env)
+            env: node_env(env),
+            stderr_to_stdout: stderr_to_stdout
           )
         end
       end
