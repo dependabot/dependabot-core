@@ -731,8 +731,10 @@ module Dependabot
       sig { returns(Version) }
       def self.yarn_version
         output = run_single_yarn_command("--version", stderr_to_stdout: false)
-        version = version_from_output(output)
-        raise ArgumentError, "Yarn version output was empty" if version.empty?
+        # Require a standalone version line: Version.new would otherwise extract a version embedded in other text,
+        # such as the URL in a Corepack download notice.
+        version = output.lines.map(&:strip).reverse.find { |line| line.match?(/\A\d+\.\d+\.\d+\S*\z/) }
+        raise ArgumentError, "Yarn version output did not contain a version: #{output.strip.inspect}" unless version
 
         Version.new(version)
       end

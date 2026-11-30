@@ -967,7 +967,15 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       let(:output) { "(node:1851) Warning: Experimental feature\nnot-a-version\n" }
 
       it "raises rather than guessing a major version" do
-        expect { yarn_major_version }.to raise_error(ArgumentError, /Malformed version number string/)
+        expect { yarn_major_version }.to raise_error(ArgumentError, /did not contain a version/)
+      end
+    end
+
+    context "when only a Corepack download notice containing a version is printed" do
+      let(:output) { "! Corepack is about to download https://repo.yarnpkg.com/4.17.1/packages/yarnpkg-cli/bin/yarn.js\n" }
+
+      it "raises rather than extracting the version from the notice" do
+        expect { yarn_major_version }.to raise_error(ArgumentError, /did not contain a version/)
       end
     end
 
@@ -975,7 +983,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       let(:output) { "" }
 
       it "raises rather than treating an empty version as zero" do
-        expect { yarn_major_version }.to raise_error(ArgumentError, "Yarn version output was empty")
+        expect { yarn_major_version }.to raise_error(ArgumentError, /did not contain a version/)
       end
     end
   end
@@ -1928,7 +1936,18 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         allow(described_class).to receive(:run_single_yarn_command)
           .with("--version", stderr_to_stdout: false)
           .and_return("not-a-version")
-        expect(Dependabot.logger).to receive(:warn).with(a_string_including("Malformed version number string"))
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("did not contain a version"))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
+    context "when only a Corepack download notice containing a supported version is printed" do
+      it "logs a detection warning and returns false" do
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("! Corepack is about to download https://repo.yarnpkg.com/4.17.1/packages/yarnpkg-cli/bin/yarn.js\n")
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("did not contain a version"))
 
         expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
       end
@@ -1939,7 +1958,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         allow(described_class).to receive(:run_single_yarn_command)
           .with("--version", stderr_to_stdout: false)
           .and_return("")
-        expect(Dependabot.logger).to receive(:warn).with(a_string_including("Yarn version output was empty"))
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("did not contain a version"))
 
         expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
       end
