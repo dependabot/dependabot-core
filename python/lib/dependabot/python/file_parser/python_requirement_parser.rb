@@ -31,7 +31,8 @@ module Dependabot
             pip_compile_python_requirement,
             python_version_file_version,
             runtime_file_python_version,
-            setup_file_requirement
+            setup_file_requirement,
+            setup_cfg_python_requirement
           ].compact
         end
 
@@ -141,6 +142,21 @@ module Dependabot
                  &.named_captures&.fetch("req")&.strip
 
           requirement_class.new(req)
+          req
+        rescue Gem::Requirement::BadRequirementError
+          nil
+        end
+
+        sig { returns(T.nilable(String)) }
+        def setup_cfg_python_requirement
+          content = dependency_files.find { |f| f.name == "setup.cfg" }&.content
+          return unless content
+
+          options = content.split(/(?=^[ \t]*\[)/).find { |section| section.match?(/\A[ \t]*\[options\]/) }
+          req = options&.match(/^[ \t]*python_requires[ \t]*[=:][ \t]*(?<req>[^\r\n]*)/i)&.[](:req)&.strip
+          return if req.nil? || req.empty?
+
+          requirement_class.new(req.split(","))
           req
         rescue Gem::Requirement::BadRequirementError
           nil
