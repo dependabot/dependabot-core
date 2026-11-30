@@ -676,7 +676,11 @@ RSpec.describe Dependabot::Hex::CredentialHelpers do
         "** (Mix) No authenticated organization found for my_org.\n" => "my_org",
         "No authenticated organization found for my-org. Do you want to authenticate it now? [Yn]   " => "my-org",
         'Missing credentials for "hexpm:my-org2/example.repo"' => "hexpm:my-org2/example.repo",
-        'Downloading public key for repo "my-org" failed with code: 401' => "my-org"
+        'Downloading public key for repo "my-org" failed with code: 401' => "my-org",
+        '** (Mix) Unknown repository "oban", add new repositories with the `mix hex.repo add` task' => "oban",
+        "warning: deprecated option\n** (Mix) Unknown repository \"acme\", add new repositories " \
+        "with the `mix hex.repo add` task\n" => "acme",
+        '** (Mix) Unknown repository "acme+eu", add new repositories with the `mix hex.repo add` task' => "acme+eu"
       }.each do |message, source|
         expect(described_class.authentication_source(message)).to eq(source)
       end
@@ -690,7 +694,11 @@ RSpec.describe Dependabot::Hex::CredentialHelpers do
         "No authenticated organization found for my-org. unexpected suffix",
         "Missing credentials for \"my-org\"\n",
         'Public key fingerprint mismatch for repo "my-org"',
-        "Failed to fetch record for my-org"
+        "Failed to fetch record for my-org",
+        'prefix Unknown repository "oban", add new repositories with the `mix hex.repo add` task',
+        'Unknown repository "bad"name", add new repositories with the `mix hex.repo add` task',
+        'Unknown repository "oban"',
+        'Unknown repository "a\\"b", add new repositories with the `mix hex.repo add` task'
       ].each do |message|
         expect(described_class.authentication_source(message)).to be_nil
       end
