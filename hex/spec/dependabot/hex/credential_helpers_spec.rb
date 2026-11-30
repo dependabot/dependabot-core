@@ -679,7 +679,8 @@ RSpec.describe Dependabot::Hex::CredentialHelpers do
         'Downloading public key for repo "my-org" failed with code: 401' => "my-org",
         '** (Mix) Unknown repository "oban", add new repositories with the `mix hex.repo add` task' => "oban",
         "warning: deprecated option\n** (Mix) Unknown repository \"acme\", add new repositories " \
-        "with the `mix hex.repo add` task\n" => "acme"
+        "with the `mix hex.repo add` task\n" => "acme",
+        '** (Mix) Unknown repository "acme+eu", add new repositories with the `mix hex.repo add` task' => "acme+eu"
       }.each do |message, source|
         expect(described_class.authentication_source(message)).to eq(source)
       end
@@ -696,7 +697,8 @@ RSpec.describe Dependabot::Hex::CredentialHelpers do
         "Failed to fetch record for my-org",
         'prefix Unknown repository "oban", add new repositories with the `mix hex.repo add` task',
         'Unknown repository "bad"name", add new repositories with the `mix hex.repo add` task',
-        'Unknown repository "oban"'
+        'Unknown repository "oban"',
+        'Unknown repository "a\\"b", add new repositories with the `mix hex.repo add` task'
       ].each do |message|
         expect(described_class.authentication_source(message)).to be_nil
       end

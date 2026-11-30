@@ -39,10 +39,12 @@ module Dependabot
         [ ]*
         (?=\n|\z)
       /x
+      # Hex prints the alias as it was added, quoted with Elixir's inspect, so it can hold characters such as `+`.
+      # inspect escapes quotes, backslashes and non-printable characters; such aliases are left unmatched.
       UNKNOWN_REPOSITORY = /
         (?:\A|\n)
         (?:\*\*[ ]\(Mix\)[ ])?
-        Unknown[ ]repository[ ]"(?<source>#{AUTHENTICATION_SOURCE})",
+        Unknown[ ]repository[ ]"(?<source>[^"\\\r\n]+)",
         [ ]add[ ]new[ ]repositories[ ]with[ ]the[ ]`mix[ ]hex\.repo[ ]add`[ ]task
         [ ]*
         (?=\n|\z)
