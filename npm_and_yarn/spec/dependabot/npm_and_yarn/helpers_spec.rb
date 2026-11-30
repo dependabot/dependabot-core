@@ -970,6 +970,14 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         expect { yarn_major_version }.to raise_error(ArgumentError, /Malformed version number string/)
       end
     end
+
+    context "when the version command prints no stdout" do
+      let(:output) { "" }
+
+      it "raises rather than treating an empty version as zero" do
+        expect { yarn_major_version }.to raise_error(ArgumentError, "Yarn version output was empty")
+      end
+    end
   end
 
   describe "Yarn version detection" do
@@ -984,6 +992,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
       expect(described_class.yarn_major_version).to eq(4)
       expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(true)
+    ensure
+      Thread.current[:npm_and_yarn_package_manager_versions] = nil
     end
   end
 
@@ -1919,6 +1929,17 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
           .with("--version", stderr_to_stdout: false)
           .and_return("not-a-version")
         expect(Dependabot.logger).to receive(:warn).with(a_string_including("Malformed version number string"))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
+    context "when the version command prints no stdout" do
+      it "logs a detection warning and returns false" do
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("")
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("Yarn version output was empty"))
 
         expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
       end

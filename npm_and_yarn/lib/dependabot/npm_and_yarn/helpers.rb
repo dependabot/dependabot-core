@@ -652,8 +652,7 @@ module Dependabot
       sig { returns(T.any(Integer, T.noreturn)) }
       def self.yarn_major_version
         retries = 0
-        output = run_single_yarn_command("--version", stderr_to_stdout: false)
-        Version.new(version_from_output(output)).major
+        yarn_version.major
       rescue Dependabot::SharedHelpers::HelperSubprocessFailed => e
         # Should never happen, can probably be removed once this settles
         raise "Failed to replace ENV, not sure why" if T.must(retries).positive?
@@ -729,9 +728,19 @@ module Dependabot
         yarn_major_version >= 4
       end
 
+      sig { returns(Version) }
+      def self.yarn_version
+        output = run_single_yarn_command("--version", stderr_to_stdout: false)
+        version = version_from_output(output)
+        raise ArgumentError, "Yarn version output was empty" if version.empty?
+
+        Version.new(version)
+      end
+      private_class_method :yarn_version
+
       sig { returns(T::Boolean) }
       def self.yarn_berry_supports_minimal_age_gate?
-        version = Version.new(version_from_output(run_single_yarn_command("--version", stderr_to_stdout: false)))
+        version = yarn_version
         supported = version >= Version.new("4.10.0")
         if supported
           Dependabot.logger.info("Yarn #{version} supports npmMinimalAgeGate.")
