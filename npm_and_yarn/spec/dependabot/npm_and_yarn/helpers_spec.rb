@@ -46,7 +46,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
         .with("pnpm -v", fingerprint: "pnpm -v", env: selected_env)
       expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
-        .with("yarn -v", fingerprint: "yarn -v", env: selected_env)
+        .with("yarn -v", fingerprint: "yarn -v", env: selected_env, stderr_to_stdout: true)
       expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
         .with("corepack npm@11 -v",
               fingerprint: "corepack npm@11 -v",
@@ -398,7 +398,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
         "yarn install",
         fingerprint: "yarn install dependencies",
-        env: env
+        env: env,
+        stderr_to_stdout: true
       ).and_return("")
 
       described_class.run_yarn_command("install", fingerprint: "install dependencies", env: env)
@@ -406,7 +407,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
         "yarn install",
         fingerprint: "yarn install dependencies",
-        env: env
+        env: env,
+        stderr_to_stdout: true
       )
     end
   end
@@ -936,6 +938,73 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "::yarn_major_version" do
+    subject(:yarn_major_version) { described_class.yarn_major_version }
+
+    before do
+      allow(described_class).to receive(:run_single_yarn_command)
+        .with("--version", stderr_to_stdout: false)
+        .and_return(output)
+    end
+
+    context "when Node prints a warning before the version" do
+      let(:output) do
+        "(node:1851) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, " \
+          "expect them to change at any time.\n" \
+          "(Use `node --trace-warnings ...` to show where the warning was created)\n4.17.1\n"
+      end
+
+      it { is_expected.to eq(4) }
+    end
+
+    context "when Node prints a warning after a prerelease version" do
+      let(:output) { "3.0.0-rc.1\n(node:1851) Warning: Experimental feature\n" }
+
+      it { is_expected.to eq(3) }
+    end
+
+    context "when no valid version is printed" do
+      let(:output) { "(node:1851) Warning: Experimental feature\nnot-a-version\n" }
+
+      it "raises rather than guessing a major version" do
+        expect { yarn_major_version }.to raise_error(ArgumentError, /did not contain a version/)
+      end
+    end
+
+    context "when only a Corepack download notice containing a version is printed" do
+      let(:output) { "! Corepack is about to download https://repo.yarnpkg.com/4.17.1/packages/yarnpkg-cli/bin/yarn.js\n" }
+
+      it "raises rather than extracting the version from the notice" do
+        expect { yarn_major_version }.to raise_error(ArgumentError, /did not contain a version/)
+      end
+    end
+
+    context "when the version command prints no stdout" do
+      let(:output) { "" }
+
+      it "raises rather than treating an empty version as zero" do
+        expect { yarn_major_version }.to raise_error(ArgumentError, /did not contain a version/)
+      end
+    end
+  end
+
+  describe "Yarn version detection" do
+    it "parses stdout when stderr contains a warning split across reads" do
+      # Fill the stderr pipe with an unterminated line so merged output would put the version mid-line.
+      script = '$stderr.write("Warning: " + ("x" * 131_072)); puts "4.17.1"'
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+        .with("yarn --version", any_args)
+        .and_wrap_original do |run_command, _command, **options|
+          run_command.call([RbConfig.ruby, "-e", script], **options)
+        end
+
+      expect(described_class.yarn_major_version).to eq(4)
+      expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(true)
+    ensure
+      Thread.current[:npm_and_yarn_package_manager_versions] = nil
+    end
+  end
+
   describe "::package_manager_version" do
     it "retrieves the correct package manager version" do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
@@ -988,7 +1057,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
         "yarn --version",
         fingerprint: "yarn --version",
-        env: nil
+        env: nil,
+        stderr_to_stdout: false
       ).and_return("3.6.4\n")
 
       described_class.yarn_major_version
@@ -1833,9 +1903,72 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
   end
 
   describe "::yarn_berry_supports_minimal_age_gate?" do
+    context "when Node prints warnings around a supported Yarn version" do
+      it "recognizes support without logging a detection warning" do
+        output = "(node:2196) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, " \
+                 "expect them to change at any time.\n" \
+                 "(Use `node --trace-warnings ...` to show where the warning was created)\n" \
+                 "4.17.1\n(node:2196) Warning: Experimental feature\n"
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return(output)
+        expect(Dependabot.logger).not_to receive(:warn)
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(true)
+      end
+    end
+
+    context "when Node prints a warning before an unsupported Yarn version" do
+      it "logs the parsed version and returns false" do
+        output = "(node:2196) Warning: Experimental feature\n4.9.2\n"
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return(output)
+        expect(Dependabot.logger).to receive(:info)
+          .with(a_string_including("Yarn 4.9.2").and(including("does not support npmMinimalAgeGate")))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
+    context "when no valid version is printed" do
+      it "logs a detection warning and returns false" do
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("not-a-version")
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("did not contain a version"))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
+    context "when only a Corepack download notice containing a supported version is printed" do
+      it "logs a detection warning and returns false" do
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("! Corepack is about to download https://repo.yarnpkg.com/4.17.1/packages/yarnpkg-cli/bin/yarn.js\n")
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("did not contain a version"))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
+    context "when the version command prints no stdout" do
+      it "logs a detection warning and returns false" do
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("")
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("did not contain a version"))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
     context "when Yarn version is >= 4.10.0" do
       it "logs version and support decision, returns true" do
-        allow(described_class).to receive(:run_single_yarn_command).with("--version").and_return("4.10.0")
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("4.10.0")
         expect(Dependabot.logger).to receive(:info)
           .with(a_string_including("Yarn 4.10.0").and(including("supports npmMinimalAgeGate")))
         expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(true)
@@ -1844,7 +1977,9 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
     context "when Yarn version is < 4.10.0" do
       it "logs version and no-support decision, returns false" do
-        allow(described_class).to receive(:run_single_yarn_command).with("--version").and_return("4.9.2")
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("4.9.2")
         expect(Dependabot.logger).to receive(:info)
           .with(a_string_including("Yarn 4.9.2").and(including("does not support npmMinimalAgeGate")))
         expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
@@ -1854,7 +1989,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     context "when the version command raises an error" do
       it "logs a warning and returns false" do
         allow(described_class).to receive(:run_single_yarn_command)
-          .with("--version")
+          .with("--version", stderr_to_stdout: false)
           .and_raise(StandardError, "command failed")
         expect(Dependabot.logger).to receive(:warn).with(a_string_including("command failed"))
         expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
@@ -1862,7 +1997,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
       it "warns that a configured gate may still block security updates" do
         allow(described_class).to receive(:run_single_yarn_command)
-          .with("--version")
+          .with("--version", stderr_to_stdout: false)
           .and_raise(StandardError, "command failed")
         expect(Dependabot.logger).to receive(:warn)
           .with(a_string_including("may still block security updates"))
