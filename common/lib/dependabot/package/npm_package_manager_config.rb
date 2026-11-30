@@ -17,8 +17,9 @@ module Dependabot
 
       const :package_manager, T.nilable(String), default: nil
       const :engines, T.nilable(T::Hash[String, String]), default: nil
-      # Names in devEngines.packageManager, which Corepack runs when packageManager is absent
-      const :dev_engines_package_managers, T::Array[String], default: []
+      # devEngines.packageManager as `<name>@<version>`, which Corepack runs when packageManager is absent. Corepack
+      # ignores an array, and runs its default for an object without a version, so those are nil.
+      const :dev_engines_package_manager, T.nilable(String), default: nil
 
       sig { params(package_json: T.nilable(Object)).returns(NpmPackageManagerConfig) }
       def self.from_package_json(package_json)
@@ -29,27 +30,25 @@ module Dependabot
         new(
           package_manager: optional_string(manifest["packageManager"], "packageManager"),
           engines: parse_engines(manifest),
-          dev_engines_package_managers: parse_dev_engines_package_managers(manifest)
+          dev_engines_package_manager: parse_dev_engines_package_manager(manifest)
         )
       end
 
-      # devEngines.packageManager is an object, or an array of objects, with a `name`. Other shapes are ignored, since
-      # Dependabot only reads which package managers it names.
-      sig { params(manifest: ObjectHash).returns(T::Array[String]) }
-      def self.parse_dev_engines_package_managers(manifest)
+      sig { params(manifest: ObjectHash).returns(T.nilable(String)) }
+      def self.parse_dev_engines_package_manager(manifest)
         dev_engines = manifest["devEngines"]
-        return [] unless dev_engines.is_a?(Hash)
+        return unless dev_engines.is_a?(Hash)
 
-        raw = T.cast(dev_engines["packageManager"], Object)
-        entries = raw.is_a?(Array) ? raw.map { |entry| T.cast(entry, Object) } : [raw]
-        entries.filter_map do |entry|
-          next unless entry.is_a?(Hash)
+        descriptor = T.cast(dev_engines["packageManager"], Object)
+        return unless descriptor.is_a?(Hash)
 
-          name = T.cast(entry["name"], Object)
-          name if name.is_a?(String)
-        end
+        name = T.cast(descriptor["name"], Object)
+        version = T.cast(descriptor["version"], Object)
+        return unless name.is_a?(String) && version.is_a?(String) && !version.strip.empty?
+
+        "#{name}@#{version}"
       end
-      private_class_method :parse_dev_engines_package_managers
+      private_class_method :parse_dev_engines_package_manager
 
       sig { params(manifest: ObjectHash).returns(T.nilable(T::Hash[String, String])) }
       def self.parse_engines(manifest)

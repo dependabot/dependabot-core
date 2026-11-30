@@ -454,7 +454,7 @@ module Dependabot
       def runnable_package_manager_name(name)
         return name unless name == PNPMPackageManager::NAME
 
-        matching_version = Helpers.pnpm_version_to_run(@lockfiles[name.to_sym], @config)
+        matching_version = Helpers.pnpm_version_to_run(@lockfiles[name.to_sym], @config, corepack_env: corepack_env)
         matching_version ? "#{name}@#{matching_version}" : name
       end
 

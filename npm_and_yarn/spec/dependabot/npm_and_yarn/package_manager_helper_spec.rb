@@ -182,11 +182,30 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
         let(:package_json) { { "engines" => { "pnpm" => "^10.26.0" } } }
 
         before do
+          Thread.current[:npm_and_yarn_package_manager_versions] = nil
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
             .with(["corepack", "pnpm@^10.26.0", "-v"], any_args).and_return("10.34.9\n")
         end
 
         after { Thread.current[:npm_and_yarn_package_manager_versions] = nil }
+
+        context "with registry settings for Corepack" do
+          let(:corepack_env) { { "COREPACK_NPM_REGISTRY" => "https://registry.example.com" } }
+
+          before do
+            allow(helper).to receive(:corepack_env).and_return(corepack_env)
+            allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_version)
+              .with("pnpm", env: corepack_env).and_return("12.9.1")
+            allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_version)
+              .with("pnpm@10.34.9", env: corepack_env).and_return("10.34.9")
+          end
+
+          it "uses them to find and resolve pnpm" do
+            expect(helper.package_manager.version.to_s).to eq("10.34.9")
+            expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+              .with(["corepack", "pnpm@^10.26.0", "-v"], hash_including(env: corepack_env))
+          end
+        end
 
         it "reports the pnpm that engines.pnpm accepts" do
           allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_version)

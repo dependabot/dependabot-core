@@ -32,17 +32,19 @@ RSpec.describe Dependabot::Package::NpmPackageManagerConfig do
     end
 
     context "with devEngines.packageManager" do
+      # Corepack only uses an object with a version
       {
-        "an object" => [{ "name" => "pnpm", "version" => "10.26.0" }, ["pnpm"]],
-        "an array" => [[{ "name" => "pnpm" }, { "name" => "npm", "onFail" => "warn" }], %w(pnpm npm)],
-        "a string" => ["pnpm@10.26.0", []],
-        "an entry without a name" => [[{ "version" => "10" }, { "name" => 10 }], []]
-      }.each do |shape, (package_manager, names)|
+        "an object with a version" => [{ "name" => "pnpm", "version" => "10.26.0" }, "pnpm@10.26.0"],
+        "an object without a version" => [{ "name" => "pnpm" }, nil],
+        "an array" => [[{ "name" => "pnpm", "version" => "10.26.0" }], nil],
+        "a string" => ["pnpm@10.26.0", nil],
+        "an object with a non-string name" => [{ "name" => 10, "version" => "10" }, nil]
+      }.each do |shape, (package_manager, selector)|
         context "when it is #{shape}" do
           let(:package_json) { { "devEngines" => { "packageManager" => package_manager } } }
 
-          it "lists the package managers it names" do
-            expect(config.dev_engines_package_managers).to eq(names)
+          it "reads it as #{selector.inspect}" do
+            expect(config.dev_engines_package_manager).to eq(selector)
           end
         end
       end
@@ -50,8 +52,8 @@ RSpec.describe Dependabot::Package::NpmPackageManagerConfig do
       context "when devEngines is not an object" do
         let(:package_json) { { "devEngines" => "pnpm" } }
 
-        it "lists none" do
-          expect(config.dev_engines_package_managers).to eq([])
+        it "reads none" do
+          expect(config.dev_engines_package_manager).to be_nil
         end
       end
     end

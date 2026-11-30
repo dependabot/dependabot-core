@@ -145,6 +145,9 @@ module Dependabot
       PNPM_MIN_DEFAULT_LOCKFILE_VERSION = 9.0
       # Stands for any minor and patch when checking whether a range accepts some release of a major
       LATEST_IN_MAJOR = "999999.999999"
+      # Comparators whose partial version npm reads as a whole major or minor (see npm_partial_bounds)
+      PARTIAL_BOUND_OPERATORS = %w(<= >).freeze
+      VERSION_SEGMENT = /\A(?:\d+|[xX*])\z/
 
       # YARN Version Constants
       YARN_V3 = 3
@@ -922,18 +925,20 @@ module Dependabot
       end
 
       # The pnpm to run instead of the default: the major that wrote an older lockfile, or else the pnpm that
-      # engines.pnpm accepts (see matching_pnpm_major and engines_pnpm_selector). Nil runs the default.
+      # engines.pnpm accepts (see matching_pnpm_major and engines_pnpm_selector). Nil runs the default. Corepack runs
+      # with `corepack_env`, the registry settings it downloads pnpm with.
       sig do
         params(
           lockfile: T.nilable(Dependabot::DependencyFile),
-          config: Dependabot::Package::NpmPackageManagerConfig
+          config: Dependabot::Package::NpmPackageManagerConfig,
+          corepack_env: T.nilable(T::Hash[String, String])
         ).returns(T.nilable(String))
       end
-      def self.pnpm_version_to_run(lockfile, config)
+      def self.pnpm_version_to_run(lockfile, config, corepack_env: nil)
         matching_pnpm_major(
           lockfile_version: lockfile&.content && pnpm_lockfile_version(lockfile),
           package_manager_pin: config.package_manager
-        ) || engines_pnpm_selector(lockfile, config)
+        ) || engines_pnpm_selector(lockfile, config, corepack_env: corepack_env)
       end
 
       # engines_pnpm_selector for the job's own package.json and lockfile
@@ -943,7 +948,8 @@ module Dependabot
         return unless manifest&.content
 
         config = Dependabot::Package::NpmPackageManagerConfig.from_package_json(JSON.parse(T.must(manifest.content)))
-        engines_pnpm_selector(files&.find { |file| file.name == PNPMPackageManager::LOCKFILE_NAME }, config)
+        lockfile = files&.find { |file| file.name == PNPMPackageManager::LOCKFILE_NAME }
+        engines_pnpm_selector(lockfile, config, corepack_env: merge_corepack_env(nil))
       rescue JSON::ParserError, TypeError
         nil
       end
@@ -954,22 +960,24 @@ module Dependabot
       #   `packageManager` pin that is not fetched, and an older lockfile is matched by matching_pnpm_major;
       # - pnpm is not pinned with `packageManager` or `devEngines.packageManager`, which Corepack already honors;
       # - the default pnpm does not satisfy the requirement;
-      # - a pnpm from 9 up to the default's major satisfies it, and no newer major does.
+      # - a pnpm from 9 up to the default's major satisfies it, no newer major does, and the release Corepack resolves
+      #   is in that interval.
       # Otherwise nil: the default pnpm runs and reports the requirement it cannot meet.
       sig do
         params(
           lockfile: T.nilable(Dependabot::DependencyFile),
-          config: Dependabot::Package::NpmPackageManagerConfig
+          config: Dependabot::Package::NpmPackageManagerConfig,
+          corepack_env: T.nilable(T::Hash[String, String])
         ).returns(T.nilable(String))
       end
-      def self.engines_pnpm_selector(lockfile, config)
+      def self.engines_pnpm_selector(lockfile, config, corepack_env: nil)
         return unless current_local_pnpm_lockfile?(lockfile)
         return if pnpm_pinned?(config)
 
         constraint = config.engines&.fetch(PNPMPackageManager::NAME, nil)&.strip
         return if constraint.nil? || constraint.empty?
 
-        selector_for_engines_pnpm(constraint)
+        selector_for_engines_pnpm(constraint, corepack_env)
       end
 
       sig { params(lockfile: T.nilable(Dependabot::DependencyFile)).returns(T::Boolean) }
@@ -980,35 +988,70 @@ module Dependabot
       end
       private_class_method :current_local_pnpm_lockfile?
 
-      sig { params(constraint: String).returns(T.nilable(String)) }
-      def self.selector_for_engines_pnpm(constraint)
-        requirements = Requirement.requirements_array(constraint)
-        default_version = default_pnpm_version
+      sig { params(constraint: String, corepack_env: T.nilable(T::Hash[String, String])).returns(T.nilable(String)) }
+      def self.selector_for_engines_pnpm(constraint, corepack_env)
+        requirements = Requirement.requirements_array(npm_partial_bounds(constraint))
+        default_version = default_pnpm_version(corepack_env)
         return if default_version.nil? || requirements_accept?(requirements, default_version)
-        return unless accepts_supported_pnpm?(requirements, default_version.split(".").first.to_i)
 
-        version = resolve_engines_pnpm(constraint)
-        version if version && requirements_accept?(requirements, version)
+        default_major = default_version.to_i
+        return unless accepts_supported_pnpm?(requirements, default_major)
+
+        version = resolve_engines_pnpm(constraint, corepack_env)
+        return if version.nil? || !version.to_i.between?(PNPM_V9, default_major)
+
+        version if requirements_accept?(requirements, version)
       rescue Dependabot::BadRequirementError
         nil
       end
       private_class_method :selector_for_engines_pnpm
 
+      # Requirement reads a partial bound such as `<=10` as `<=10.0.0` and `>10` as `>10.0.0`, while npm reads them as
+      # `<11.0.0` and `>=11.0.0`, so those bounds are rewritten first. Corepack is given the original range.
+      sig { params(constraint: String).returns(String) }
+      def self.npm_partial_bounds(constraint)
+        constraint.split("||").map { |range| range.split.map { |token| npm_partial_bound(token) }.join(" ") }
+                  .join(" || ")
+      end
+      private_class_method :npm_partial_bounds
+
+      sig { params(token: String).returns(String) }
+      def self.npm_partial_bound(token)
+        operator = PARTIAL_BOUND_OPERATORS.find { |candidate| token.start_with?(candidate) && !token.start_with?(">=") }
+        numbers = operator && partial_version_numbers(token.delete_prefix(operator))
+        return token unless operator && numbers
+
+        numbers[-1] = (T.must(numbers.last).to_i + 1).to_s
+        "#{operator == '<=' ? '<' : '>='}#{numbers.join('.')}"
+      end
+      private_class_method :npm_partial_bound
+
+      # The leading numbers of a version with fewer than three of them (`10`, `10.26`, `10.x`), otherwise nil
+      sig { params(version: String).returns(T.nilable(T::Array[String])) }
+      def self.partial_version_numbers(version)
+        segments = version.split(".")
+        return unless segments.length.between?(1, 3) && segments.all? { |part| part.match?(VERSION_SEGMENT) }
+
+        numbers = segments.take_while { |part| part.match?(/\A\d+\z/) }
+        numbers unless numbers.empty? || numbers.length == 3
+      end
+      private_class_method :partial_version_numbers
+
       # Corepack runs the newest pnpm release that satisfies a range, so `corepack pnpm@<range> -v` resolves it once,
       # with an argument vector since a range can contain spaces and command strings are split on whitespace. The
       # release is then run by its exact version. An exact version is used as is.
-      sig { params(constraint: String).returns(T.nilable(String)) }
-      def self.resolve_engines_pnpm(constraint)
+      sig { params(constraint: String, corepack_env: T.nilable(T::Hash[String, String])).returns(T.nilable(String)) }
+      def self.resolve_engines_pnpm(constraint, corepack_env)
         return constraint if SubprocessErrorContext.valid_version?(constraint)
 
         name = "#{PNPMPackageManager::NAME}@#{constraint}"
         cached = package_manager_version_for(name)
         return cached if cached
 
-        output = Dependabot::SharedHelpers.run_shell_command(
+        output = run_corepack_command(
           ["corepack", name, "-v"],
           fingerprint: "corepack pnpm@<engines.pnpm> -v",
-          env: merge_corepack_env(nil)
+          env: corepack_env
         )
         version = version_from_output(output)
         return unless SubprocessErrorContext.valid_version?(version)
@@ -1023,16 +1066,16 @@ module Dependabot
 
       sig { params(config: Dependabot::Package::NpmPackageManagerConfig).returns(T::Boolean) }
       def self.pnpm_pinned?(config)
-        config.package_manager&.start_with?("#{PNPMPackageManager::NAME}@") ||
-          config.dev_engines_package_managers.include?(PNPMPackageManager::NAME)
+        [config.package_manager, config.dev_engines_package_manager]
+          .any? { |pin| pin&.start_with?("#{PNPMPackageManager::NAME}@") }
       end
       private_class_method :pnpm_pinned?
 
       # The version `pnpm` runs when nothing selects another, as printed by `corepack pnpm -v`
-      sig { returns(T.nilable(String)) }
-      def self.default_pnpm_version
+      sig { params(corepack_env: T.nilable(T::Hash[String, String])).returns(T.nilable(String)) }
+      def self.default_pnpm_version(corepack_env)
         version = package_manager_version_for(PNPMPackageManager::NAME) ||
-                  package_manager_version(PNPMPackageManager::NAME)
+                  package_manager_version(PNPMPackageManager::NAME, env: corepack_env)
         SubprocessErrorContext.valid_version?(version) ? version : nil
       rescue StandardError => e
         Dependabot.logger.warn("Could not determine the default pnpm version: #{e.message}")
@@ -1042,11 +1085,10 @@ module Dependabot
 
       # Whether a pnpm from 9 (the first to read the current lockfile format) up to `default_major` satisfies the
       # requirement, and no newer major does. Checks each major's first and last possible release, plus the bounds the
-      # requirement names and the patch release after each (for an exclusive lower bound).
+      # requirement names and the patch release after each (for an exclusive lower bound). A tag has no bound.
       sig { params(requirements: T::Array[Requirement], default_major: Integer).returns(T::Boolean) }
       def self.accepts_supported_pnpm?(requirements, default_major)
-        bounds = requirements.flat_map { |requirement| requirement.requirements.map { |_op, version| version.to_s } }
-        candidates = bounds.flat_map { |bound| [bound, next_patch(bound)] } +
+        candidates = bound_versions(requirements) +
                      (PNPM_V9..default_major).flat_map { |major| ["#{major}.0.0", "#{major}.#{LATEST_IN_MAJOR}"] } +
                      ["#{default_major + 1}.0.0", "#{LATEST_IN_MAJOR}.0"]
         accepted_majors = candidates.select { |version| requirements_accept?(requirements, version) }.map(&:to_i)
@@ -1055,6 +1097,14 @@ module Dependabot
           accepted_majors.none? { |major| major > default_major }
       end
       private_class_method :accepts_supported_pnpm?
+
+      # The versions the requirements name, and the patch release after each
+      sig { params(requirements: T::Array[Requirement]).returns(T::Array[String]) }
+      def self.bound_versions(requirements)
+        bounds = requirements.flat_map { |requirement| requirement.requirements.map { |_op, version| version.to_s } }
+        bounds.reject(&:empty?).flat_map { |bound| [bound, next_patch(bound)] }
+      end
+      private_class_method :bound_versions
 
       sig { params(version: String).returns(String) }
       def self.next_patch(version)
@@ -1265,7 +1315,7 @@ module Dependabot
       # applies when that endpoint also omits signatures.
       sig do
         params(
-          full_command: String,
+          full_command: Dependabot::SharedHelpers::Command,
           fingerprint: String,
           output_observer: CommandHelpers::OutputObserver,
           env: T.nilable(T::Hash[String, String])
@@ -1279,7 +1329,9 @@ module Dependabot
           env: env
         )
       rescue StandardError => e
-        Dependabot.logger.error("Error running package manager command: #{full_command}, Error: #{e.message}")
+        Dependabot.logger.error(
+          "Error running package manager command: #{Array(full_command).join(' ')}, Error: #{e.message}"
+        )
 
         raise_registry_error_if_not_found(e)
 
@@ -1385,7 +1437,7 @@ module Dependabot
 
       sig do
         params(
-          full_command: String,
+          full_command: Dependabot::SharedHelpers::Command,
           fingerprint: String,
           output_observer: CommandHelpers::OutputObserver,
           env: T.nilable(T::Hash[String, String])

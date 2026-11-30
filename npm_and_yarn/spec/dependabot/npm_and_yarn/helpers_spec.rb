@@ -289,6 +289,43 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         end
       end
 
+      # npm reads a partial upper bound as covering the whole major or minor: `<=10` is `<11.0.0`
+      { "<=10" => "10.30.3", "<=10.26" => "10.26.5", ">9 <=10" => "10.30.3" }.each do |requirement, release|
+        context "with #{requirement}" do
+          let(:engines_pnpm) { requirement }
+          let(:resolved_version) { release }
+
+          it "runs the release Corepack resolves for it" do
+            expect_pnpm(release)
+          end
+        end
+      end
+
+      it "resolves the range with the Corepack runner, which retries without signature verification" do
+        allow(described_class).to receive(:run_corepack_command).and_call_original
+
+        expect_pnpm(resolved_version)
+        expect(described_class).to have_received(:run_corepack_command)
+          .with(["corepack", "pnpm@^10.26.0", "-v"], fingerprint: "corepack pnpm@<engines.pnpm> -v", env: anything)
+      end
+
+      context "when Corepack resolves a release that cannot read the lockfile" do
+        let(:engines_pnpm) { "^8 || ^10" }
+        let(:resolved_version) { "8.15.9" }
+
+        it "runs the default pnpm" do
+          expect_pnpm(nil)
+        end
+      end
+
+      context "with a tag" do
+        let(:engines_pnpm) { "latest" }
+
+        it "runs the default pnpm" do
+          expect_pnpm(nil)
+        end
+      end
+
       context "when Corepack cannot resolve the range" do
         before do
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
@@ -325,17 +362,29 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         end
       end
 
-      context "when devEngines.packageManager names pnpm" do
+      context "when devEngines.packageManager selects a pnpm version" do
+        let(:dev_engines_package_manager) { { "name" => "pnpm", "version" => "10.26.0" } }
         let(:manifest) do
           {
             "name" => "example",
-            "devEngines" => { "packageManager" => { "name" => "pnpm", "version" => "10.26.0" } },
+            "devEngines" => { "packageManager" => dev_engines_package_manager },
             "engines" => { "pnpm" => engines_pnpm }
           }
         end
 
         it "leaves the selection to Corepack" do
           expect_pnpm(nil)
+        end
+
+        # Corepack ignores an array, and runs its default for an entry without a version
+        [[{ "name" => "pnpm", "version" => "10.26.0" }], { "name" => "pnpm" }].each do |descriptor|
+          context "when it is #{descriptor.to_json}" do
+            let(:dev_engines_package_manager) { descriptor }
+
+            it "runs the release Corepack resolves for engines.pnpm" do
+              expect_pnpm(resolved_version)
+            end
+          end
         end
       end
 
