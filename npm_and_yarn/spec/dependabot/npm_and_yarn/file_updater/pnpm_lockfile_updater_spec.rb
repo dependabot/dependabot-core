@@ -528,7 +528,9 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
         # A root warning (no engineStrict) comes before a workspace package's fatal pnpm mismatch
         "unsupported_engine_after_warning" => ["pnpm", "^10.26.0", :supported_pnpm],
         # pnpm prints the requirement with Rust's debug escapes, here a non-breaking space as `\u{a0}`
-        "unsupported_engine_rust_escape" => ["pnpm", "^10.26.0\u00a0|| ^9", :supported_pnpm]
+        "unsupported_engine_rust_escape" => ["pnpm", "^10.26.0\u00a0|| ^9", :supported_pnpm],
+        # The workspace directory itself contains `: wanted: `
+        "unsupported_engine_wanted_in_path" => ["pnpm", "^10.26.0", :supported_pnpm]
       }.each do |scenario, (tool_name, requirement, supported)|
         context "with #{scenario}" do
           before do

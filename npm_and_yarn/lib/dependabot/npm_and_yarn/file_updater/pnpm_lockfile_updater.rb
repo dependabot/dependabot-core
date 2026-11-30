@@ -1438,14 +1438,27 @@ module Dependabot
             text.start_with?(UNSUPPORTED_ENGINE_LINE) &&
               PROJECT_SUBJECTS.any? { |subject| text.delete_prefix(UNSUPPORTED_ENGINE_LINE).start_with?(subject) }
           end
-          wanted_at = line&.index(UNSUPPORTED_ENGINE_WANTED)
           current_at = line&.rindex(UNSUPPORTED_ENGINE_CURRENT)
-          return [{}, {}] unless line&.end_with?(")") && wanted_at && current_at && current_at > wanted_at
+          return [{}, {}] unless line&.end_with?(")") && current_at
 
           [
-            engine_versions(T.must(line[(wanted_at + UNSUPPORTED_ENGINE_WANTED.length)...current_at])),
+            wanted_engines(line, current_at),
             engine_versions(T.must(line[(current_at + UNSUPPORTED_ENGINE_CURRENT.length)...-1]))
           ]
+        end
+
+        # The engines after `: wanted: `. A workspace directory can itself contain that text, so the first occurrence
+        # followed by the engines object is used.
+        sig { params(line: String, current_at: Integer).returns(T::Hash[String, String]) }
+        def wanted_engines(line, current_at)
+          start = 0
+          while (wanted_at = line.index(UNSUPPORTED_ENGINE_WANTED, start)) && wanted_at < current_at
+            engines = engine_versions(T.must(line[(wanted_at + UNSUPPORTED_ENGINE_WANTED.length)...current_at]))
+            return engines unless engines.empty?
+
+            start = wanted_at + 1
+          end
+          {}
         end
 
         # pnpm checks engines.node against a Node.js version the repository configures for it (nodeVersion, or a
