@@ -584,6 +584,23 @@ RSpec.describe Dependabot::Hex::UpdateChecker::VersionResolver do
       end
     end
 
+    context "when Hex reports a repository without credentials" do
+      let(:unknown_repository_error) do
+        helper_failure(
+          '** (Mix) Unknown repository "oban", add new repositories with the `mix hex.repo add` task'
+        )
+      end
+
+      before { stub_resolution_failure(unknown_repository_error) }
+
+      it "reports that repository" do
+        expect { latest_resolvable_version }
+          .to raise_error(Dependabot::PrivateSourceAuthenticationFailure) do |error|
+            expect(error.source).to eq("oban")
+          end
+      end
+    end
+
     context "when repository credentials omit the URL" do
       let(:credentials) do
         [
