@@ -145,8 +145,9 @@ module Dependabot
       PNPM_MIN_DEFAULT_LOCKFILE_VERSION = 9.0
       # Stands for any minor and patch when checking whether a range accepts some release of a major
       LATEST_IN_MAJOR = "999999.999999"
-      # Comparators whose partial version npm reads as a whole major or minor (see npm_partial_bounds)
-      PARTIAL_BOUND_OPERATORS = %w(<= >).freeze
+      # Range operators, which npm allows to be written apart from their version (`<= 10`)
+      RANGE_OPERATORS = %w(< <= > >= = ~ ^).freeze
+      RANGE_OPERATOR_CHARS = "<>=~^"
       VERSION_SEGMENT = /\A(?:\d+|[xX*])\z/
 
       # YARN Version Constants
@@ -997,34 +998,52 @@ module Dependabot
         default_major = default_version.to_i
         return unless accepts_supported_pnpm?(requirements, default_major)
 
+        # Corepack applies npm's own range rules, so its release is only checked to read the lockfile
         version = resolve_engines_pnpm(constraint, corepack_env)
-        return if version.nil? || !version.to_i.between?(PNPM_V9, default_major)
+        return if version.nil?
 
-        version if requirements_accept?(requirements, version)
+        version if version.to_i.between?(PNPM_V9, default_major)
       rescue Dependabot::BadRequirementError
         nil
       end
       private_class_method :selector_for_engines_pnpm
 
-      # Requirement reads a partial bound such as `<=10` as `<=10.0.0` and `>10` as `>10.0.0`, while npm reads them as
-      # `<11.0.0` and `>=11.0.0`, so those bounds are rewritten first. Corepack is given the original range.
+      # Requirement differs from npm on a few range forms, so they are rewritten first: npm reads a partial version as
+      # the whole major or minor (`<=10` is `<11.0.0`, `>10` is `>=11.0.0`, `=10.26` is `10.26.x`), allows a space
+      # after the operator (`<= 10`) and ignores a `v` before the version (`^v10.26.0`). Corepack is given the original
+      # range.
       sig { params(constraint: String).returns(String) }
       def self.npm_partial_bounds(constraint)
-        constraint.split("||").map { |range| range.split.map { |token| npm_partial_bound(token) }.join(" ") }
+        constraint.split("||").map { |range| npm_range_tokens(range).map { |token| npm_comparator(token) }.join(" ") }
                   .join(" || ")
       end
       private_class_method :npm_partial_bounds
 
+      sig { params(range: String).returns(T::Array[String]) }
+      def self.npm_range_tokens(range)
+        range.split.each_with_object(T.let([], T::Array[String])) do |token, tokens|
+          if RANGE_OPERATORS.include?(tokens.last)
+            tokens[-1] = "#{tokens.last}#{token}"
+          else
+            tokens << token
+          end
+        end
+      end
+      private_class_method :npm_range_tokens
+
       sig { params(token: String).returns(String) }
-      def self.npm_partial_bound(token)
-        operator = PARTIAL_BOUND_OPERATORS.find { |candidate| token.start_with?(candidate) && !token.start_with?(">=") }
-        numbers = operator && partial_version_numbers(token.delete_prefix(operator))
-        return token unless operator && numbers
+      def self.npm_comparator(token)
+        operator = token.each_char.take_while { |char| RANGE_OPERATOR_CHARS.include?(char) }.join
+        version = token.delete_prefix(operator)
+        version = version[1..].to_s if version.match?(/\A[vV]\d/)
+        numbers = partial_version_numbers(version)
+        return "#{operator}#{version}" unless numbers && %w(= <= >).include?(operator)
+        return version if operator == "="
 
         numbers[-1] = (T.must(numbers.last).to_i + 1).to_s
         "#{operator == '<=' ? '<' : '>='}#{numbers.join('.')}"
       end
-      private_class_method :npm_partial_bound
+      private_class_method :npm_comparator
 
       # The leading numbers of a version with fewer than three of them (`10`, `10.26`, `10.x`), otherwise nil
       sig { params(version: String).returns(T.nilable(T::Array[String])) }

@@ -289,8 +289,12 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         end
       end
 
-      # npm reads a partial upper bound as covering the whole major or minor: `<=10` is `<11.0.0`
-      { "<=10" => "10.30.3", "<=10.26" => "10.26.5", ">9 <=10" => "10.30.3" }.each do |requirement, release|
+      # npm reads a partial version as covering the whole major or minor (`<=10` is `<11.0.0`, `=10.26` is `10.26.x`),
+      # allows a space after the operator, and ignores a `v` before the version
+      {
+        "<=10" => "10.30.3", "<=10.26" => "10.26.5", ">9 <=10" => "10.30.3", "<= 10" => "10.30.3",
+        "<= 10.26" => "10.26.5", "=10" => "10.30.3", "=10.26" => "10.26.5", "^v10.26.0" => "10.30.3"
+      }.each do |requirement, release|
         context "with #{requirement}" do
           let(:engines_pnpm) { requirement }
           let(:resolved_version) { release }
@@ -342,7 +346,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
       # The default pnpm is accepted, the requirement is not a version range, no pnpm that reads the lockfile is
       # accepted, or a newer major than the default is; pnpm then reports the requirement itself.
-      [">=9", "^12", "<12.23.0", "use npm", "8", "^9 || >=13"].each do |requirement|
+      [">=9", "^12", "=12", "<= 12", "<12.23.0", "use npm", "8", "^9 || >=13"].each do |requirement|
         context "with #{requirement}" do
           let(:engines_pnpm) { requirement }
 
