@@ -270,7 +270,9 @@ RSpec.describe Dependabot::Hex::FileUpdater::LockfileUpdater do
           "** (Mix) No authenticated organization found for dependabot.\n",
         "with guidance after an unauthenticated organization diagnostic" =>
           "** (Mix) No authenticated organization found for dependabot. " \
-          "Do you want to authenticate it now? [Yn] "
+          "Do you want to authenticate it now? [Yn] ",
+        "with an unknown repository diagnostic" =>
+          '** (Mix) Unknown repository "dependabot", add new repositories with the `mix hex.repo add` task'
       }.each do |description, diagnostic|
         context description do
           let(:error_message) { diagnostic }

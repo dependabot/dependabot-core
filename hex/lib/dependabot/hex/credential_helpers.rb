@@ -39,6 +39,14 @@ module Dependabot
         [ ]*
         (?=\n|\z)
       /x
+      UNKNOWN_REPOSITORY = /
+        (?:\A|\n)
+        (?:\*\*[ ]\(Mix\)[ ])?
+        Unknown[ ]repository[ ]"(?<source>#{AUTHENTICATION_SOURCE})",
+        [ ]add[ ]new[ ]repositories[ ]with[ ]the[ ]`mix[ ]hex\.repo[ ]add`[ ]task
+        [ ]*
+        (?=\n|\z)
+      /x
 
       sig do
         params(
@@ -90,7 +98,8 @@ module Dependabot
         match =
           message.match(UNAUTHENTICATED_ORGANIZATION) ||
           message.match(MISSING_CREDENTIALS) ||
-          message.match(PUBLIC_KEY_DOWNLOAD_AUTHENTICATION_FAILURE)
+          message.match(PUBLIC_KEY_DOWNLOAD_AUTHENTICATION_FAILURE) ||
+          message.match(UNKNOWN_REPOSITORY)
         match&.[](:source)
       end
 
