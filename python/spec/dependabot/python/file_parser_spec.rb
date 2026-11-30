@@ -1,4 +1,5 @@
 # typed: false
+# Sorbet cannot resolve generated parser examples. https://srb.help/7003
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -39,6 +40,133 @@ RSpec.describe Dependabot::Python::FileParser do
     subject(:dependencies) { parser.parse }
 
     its(:length) { is_expected.to eq(5) }
+
+    context "with requirements helper results" do
+      let(:requirements_body) { "requests[security]==2.31.0\n" }
+      let(:helper_record) do
+        {
+          "name" => "requests",
+          "version" => "2.31.0",
+          "markers" => "None",
+          "file" => "requirements.txt",
+          "requirement" => "==2.31.0",
+          "extras" => ["security"]
+        }
+      end
+      let(:helper_result) { [helper_record] }
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_call_original
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+          .with(hash_including(function: "parse_requirements")).and_return(helper_result)
+        allow(parser).to receive(:python_raw_version).and_return("3.13.1")
+      end
+
+      it "preserves Python's dependency name and extras metadata" do
+        expect(dependencies.first).to have_attributes(name: "requests", version: "2.31.0", package_manager: "pip")
+        expect(dependencies.first.metadata).to include(extras: "security")
+        expect(dependencies.first.requirements).to eq(
+          [{
+            requirement: "==2.31.0",
+            file: "requirements.txt",
+            groups: ["dependencies"],
+            source: nil
+          }]
+        )
+      end
+
+      [nil, "None"].each do |marker|
+        context "with #{marker.inspect} as the marker" do
+          let(:helper_record) { super().merge("markers" => marker, "version" => nil, "requirement" => "<3") }
+
+          it "does not filter an unmarked requirement" do
+            expect(dependencies.map(&:name)).to eq(["requests"])
+          end
+        end
+      end
+
+      context "without a marker field" do
+        let(:helper_record) { super().except("markers") }
+
+        it "treats the requirement as unmarked" do
+          expect(dependencies.map(&:name)).to eq(["requests"])
+        end
+      end
+
+      context "with an empty marker and an upper-bound requirement" do
+        let(:helper_record) { super().merge("markers" => "", "requirement" => "<3") }
+
+        it "preserves the existing upper-bound filtering" do
+          expect(dependencies).to be_empty
+        end
+      end
+
+      context "with a missing helper result" do
+        let(:helper_result) { nil }
+
+        it "reports a malformed requirements result" do
+          expect { dependencies }.to raise_error(
+            Dependabot::DependencyFileNotEvaluatable,
+            "parse_requirements result must be an array"
+          )
+        end
+      end
+
+      context "with a malformed record excluded by its marker" do
+        let(:helper_result) do
+          [
+            helper_record,
+            helper_record.merge("name" => "ignored", "markers" => "python_version < \"3.0\"", "extras" => [1])
+          ]
+        end
+
+        it "rejects the complete result before filtering records" do
+          expect { dependencies }.to raise_error(
+            Dependabot::DependencyFileNotEvaluatable,
+            /parse_requirements result\[1\].*extras/
+          )
+        end
+      end
+
+      context "with invalid requirement syntax" do
+        let(:helper_record) { super().merge("requirement" => "not a requirement") }
+
+        it "preserves the requirement evaluation error" do
+          expect { dependencies }.to raise_error(Dependabot::DependencyFileNotEvaluatable)
+        end
+      end
+
+      [
+        ["InstallationError: invalid input", Dependabot::DependencyFileNotEvaluatable],
+        ["Unexpected helper failure", Dependabot::SharedHelpers::HelperSubprocessFailed]
+      ].each do |message, error_class|
+        context "when the helper reports #{message}" do
+          let(:helper_error) do
+            Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: message, error_context: {})
+          end
+
+          before do
+            allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+              .with(hash_including(function: "parse_requirements")).and_raise(helper_error)
+          end
+
+          it "preserves the existing helper error mapping" do
+            expect { dependencies }.to raise_error(error_class, message)
+          end
+        end
+      end
+
+      context "when the helper call itself raises a type error" do
+        before do
+          allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+            .with(hash_including(function: "parse_requirements")).and_raise(TypeError, "unexpected helper type error")
+        end
+
+        it "does not treat it as a malformed result" do
+          expect { dependencies }.to raise_error(TypeError, "unexpected helper type error")
+        end
+      end
+    end
 
     context "with a version specified" do
       describe "the first dependency" do
@@ -214,8 +342,25 @@ RSpec.describe Dependabot::Python::FileParser do
 
         let(:requirements_fixture_name) { "malformed_markers.txt" }
 
-        it "does not return any dependencies" do
-          expect(dependencies).to be_empty
+        # The marker's `~=` operator can't be parsed, so it can't be confidently evaluated.
+        # Rather than silently dropping the dependency, an unparseable python_version clause
+        # now defaults to "satisfied" (see Dependabot::Python::MarkerEvaluator).
+        it "keeps the dependency, since an unparseable python_version clause defaults to satisfied" do
+          expect(dependencies.length).to eq(1)
+
+          dependency = dependencies.first
+
+          expect(dependency).to be_a(Dependabot::Dependency)
+          expect(dependency.name).to eq("arrow")
+          expect(dependency.version).to eq("1.3.0")
+          expect(dependency.requirements).to eq(
+            [{
+              requirement: "==1.3.0",
+              file: "requirements.txt",
+              groups: ["dependencies"],
+              source: nil
+            }]
+          )
         end
       end
     end
@@ -493,6 +638,82 @@ RSpec.describe Dependabot::Python::FileParser do
                   source: nil
                 }
               )
+            end
+          end
+        end
+
+        context "when parsing from requirement roots" do
+          let(:constraints) do
+            Dependabot::DependencyFile.new(
+              name: "constraints.txt",
+              content: "requests==2.0.0\ncertifi==2024.2.2\n"
+            )
+          end
+
+          before { parser.options[:requirement_roots] = true }
+
+          it "uses the referenced constraints file to pin versions without adding its requirements" do
+            expect(dependencies.map(&:name)).to eq(["requests"])
+            expect(dependencies.first.version).to eq("2.0.0")
+            expect(dependencies.first.requirements).to contain_exactly(
+              { requirement: nil, file: "requirements.txt", groups: ["dependencies"], source: nil }
+            )
+          end
+
+          context "when the files reference each other" do
+            let(:constraints) do
+              Dependabot::DependencyFile.new(
+                name: "constraints.txt",
+                content: "-r requirements.txt\nrequests==2.0.0\n"
+              )
+            end
+
+            it "reports the loop rather than parsing nothing" do
+              expect { dependencies }.to raise_error(Dependabot::DependencyFileNotEvaluatable, /recursively references/)
+            end
+
+            context "when another file is a root" do
+              let(:files) { [requirements, constraints, other_requirements] }
+              let(:other_requirements) do
+                Dependabot::DependencyFile.new(name: "requirements-other.txt", content: "certifi==2024.2.2\n")
+              end
+
+              it "reports the loop rather than parsing only that root" do
+                expect { dependencies }
+                  .to raise_error(Dependabot::DependencyFileNotEvaluatable, /recursively references/)
+              end
+            end
+          end
+
+          context "when a pip-compile input is constrained by its own compiled output" do
+            let(:files) { [requirements_in, requirements] }
+            let(:requirements_in) do
+              Dependabot::DependencyFile.new(name: "requirements.in", content: "-c requirements.txt\nrequests\n")
+            end
+            let(:requirements) do
+              Dependabot::DependencyFile.new(
+                name: "requirements.txt",
+                content: "certifi==2024.2.2\nrequests==2.0.0\n"
+              )
+            end
+
+            it "still parses the compiled output, as it is what gets installed" do
+              expect(dependencies.map { |d| [d.name, d.version] })
+                .to contain_exactly(["certifi", "2024.2.2"], ["requests", "2.0.0"])
+            end
+
+            context "when the input is itself only reached through a constraint" do
+              let(:files) { [tests_requirements_in, requirements_in, requirements] }
+              let(:tests_requirements_in) do
+                Dependabot::DependencyFile.new(
+                  name: "requirements-tests.in",
+                  content: "-c requirements.in\npytest==8.3.3\n"
+                )
+              end
+
+              it "uses the compiled output only to pin versions" do
+                expect(dependencies.map(&:name)).to eq(["pytest"])
+              end
             end
           end
         end

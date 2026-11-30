@@ -3,6 +3,7 @@
 
 require "sorbet-runtime"
 require "dependabot/git_commit_checker"
+require "dependabot/package/release_cooldown_options"
 require "dependabot/swift/update_checker"
 require "dependabot/swift/requirement"
 require "dependabot/swift/version"
@@ -24,13 +25,15 @@ module Dependabot
           params(
             dependency: Dependabot::Dependency,
             git_commit_checker: Dependabot::GitCommitChecker,
-            security_advisories: T::Array[Dependabot::SecurityAdvisory]
+            security_advisories: T::Array[Dependabot::SecurityAdvisory],
+            update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions)
           ).void
         end
-        def initialize(dependency:, git_commit_checker:, security_advisories:)
+        def initialize(dependency:, git_commit_checker:, security_advisories:, update_cooldown: nil)
           @dependency = dependency
           @git_commit_checker = git_commit_checker
           @security_advisories = security_advisories
+          @update_cooldown = update_cooldown
         end
 
         sig { returns(T.nilable(Dependabot::Version)) }
@@ -38,16 +41,19 @@ module Dependabot
           tag = latest_resolvable_version_tag
           return nil unless tag
 
-          Version.new(tag.fetch(:version))
+          version = tag.version
+          return nil unless version
+
+          Version.new(version)
         end
 
         # Returns the full tag info including commit_sha for the latest resolvable version
         # Memoized to avoid redundant computation when called from UpdateChecker
-        sig { returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+        sig { returns(T.nilable(Dependabot::GitTagDetails)) }
         def latest_resolvable_version_tag
           @latest_resolvable_version_tag ||= T.let(
             compute_latest_resolvable_version_tag,
-            T.nilable(T::Hash[Symbol, T.untyped])
+            T.nilable(Dependabot::GitTagDetails)
           )
         end
 
@@ -56,16 +62,17 @@ module Dependabot
           return nil unless version_pinned?
 
           tags = git_commit_checker.local_tags_for_allowed_versions
-          relevant_tags = Dependabot::UpdateCheckers::VersionFilters.filter_vulnerable_versions(
-            tags,
+          relevant_versions = Dependabot::UpdateCheckers::VersionFilters.filter_vulnerable_versions(
+            tags.filter_map(&:version),
             security_advisories
           )
+          relevant_tags = tags.select { |tag| (version = tag.version) && relevant_versions.include?(version) }
           relevant_tags = filter_lower_tags(relevant_tags)
 
-          lowest_tag = relevant_tags.min_by { |tag| tag.fetch(:version) }
+          lowest_tag = relevant_tags.min_by { |tag| T.must(tag.version) }
           return nil unless lowest_tag
 
-          Version.new(lowest_tag.fetch(:version))
+          Version.new(T.must(lowest_tag.version))
         end
 
         sig { returns(T::Boolean) }
@@ -86,7 +93,10 @@ module Dependabot
         sig { returns(T::Array[Dependabot::SecurityAdvisory]) }
         attr_reader :security_advisories
 
-        sig { returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+        sig { returns(T.nilable(Dependabot::Package::ReleaseCooldownOptions)) }
+        attr_reader :update_cooldown
+
+        sig { returns(T.nilable(Dependabot::GitTagDetails)) }
         def compute_latest_resolvable_version_tag
           return nil unless version_pinned?
 
@@ -94,10 +104,10 @@ module Dependabot
           # not just check if the absolute latest satisfies it
           return compute_latest_version_in_range if requirement_kind == "versionRange"
 
-          tag = git_commit_checker.local_tag_for_latest_version
+          tag = git_commit_checker.local_tag_for_latest_version(update_cooldown)
           return nil unless tag
 
-          version = tag.fetch(:version)
+          version = tag.version
           return nil unless version_meets_requirements?(version)
 
           tag
@@ -106,20 +116,20 @@ module Dependabot
         # For versionRange requirements, find the highest version that satisfies
         # the explicit upper bound constraint. We don't filter out lower versions here
         # because `can_update?` will decide whether an update is actually needed.
-        sig { returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+        sig { returns(T.nilable(Dependabot::GitTagDetails)) }
         def compute_latest_version_in_range
           requirement = dependency_requirement
           return nil unless requirement
 
           tags = git_commit_checker.local_tags_for_allowed_versions
-          matching_tags = tags.select { |tag| requirement.satisfied_by?(tag.fetch(:version)) }
+          matching_tags = tags.select { |tag| requirement.satisfied_by?(T.must(tag.version)) }
 
-          matching_tags.max_by { |tag| tag.fetch(:version) }
+          matching_tags.max_by { |tag| T.must(tag.version) }
         end
 
         sig { returns(T.nilable(Dependabot::Swift::Requirement)) }
         def dependency_requirement
-          req_string = dependency.requirements.first&.dig(:requirement)
+          req_string = dependency.requirements.first&.requirement_string
           return nil unless req_string
 
           Dependabot::Swift::Requirement.new(req_string)
@@ -129,10 +139,10 @@ module Dependabot
 
         sig { returns(T.nilable(String)) }
         def requirement_kind
-          dependency.requirements.first&.dig(:metadata, :kind)
+          dependency.requirements.first&.metadata_string("kind")
         end
 
-        sig { params(version: T.untyped).returns(T::Boolean) }
+        sig { params(version: Object).returns(T::Boolean) }
         def version_meets_requirements?(version)
           kind = requirement_kind
 
@@ -167,21 +177,24 @@ module Dependabot
         sig { returns(T::Boolean) }
         def package_resolved_requirement?
           dependency.requirements.any? do |req|
-            file = req[:file]
-            file.is_a?(String) && XcodeFileHelpers.xcode_resolved_path?(file)
+            file = req.file
+            file && XcodeFileHelpers.xcode_resolved_path?(file)
           end
         end
 
         sig do
           params(
-            tags: T::Array[T::Hash[Symbol, T.untyped]]
-          ).returns(T::Array[T::Hash[Symbol, T.untyped]])
+            tags: T::Array[Dependabot::GitTagDetails]
+          ).returns(T::Array[Dependabot::GitTagDetails])
         end
         def filter_lower_tags(tags)
           current = current_version
           return tags unless current
 
-          tags.select { |tag| tag.fetch(:version) > current }
+          tags.select do |tag|
+            version = tag.version
+            version && version > current
+          end
         end
 
         sig { returns(T.nilable(Dependabot::Version)) }

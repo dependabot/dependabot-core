@@ -4,9 +4,11 @@
 require "sorbet-runtime"
 
 require "dependabot/dependency_file"
+require "dependabot/errors"
 require "dependabot/shared_helpers"
 require "dependabot/npm_and_yarn/helpers"
 require "dependabot/npm_and_yarn/package_manager"
+require "dependabot/npm_and_yarn/pnpm_error_message"
 require "dependabot/npm_and_yarn/file_updater/npmrc_builder"
 
 module Dependabot
@@ -14,6 +16,12 @@ module Dependabot
     class DependencyGrapher < Dependabot::DependencyGraphers::Base
       class LockfileGenerator
         extend T::Sig
+
+        # URL extraction patterns
+        GENERIC_URL_REGEX = %r{(https?://[^\s"']+)}
+        NETWORK_ERROR_HOST_REGEX = /E(?:NOTFOUND|TIMEDOUT)\s+(\S+)/i
+
+        FALLBACK_SOURCE = "a private registry"
 
         sig do
           params(
@@ -120,7 +128,14 @@ module Dependabot
           # Use --package-lock-only to generate lockfile without installing node_modules
           # Use --ignore-scripts to prevent running any scripts
           # Use --force to ignore platform checks
-          command = "install --package-lock-only --ignore-scripts --force"
+          command_args = [
+            "install",
+            "--package-lock-only",
+            "--ignore-scripts",
+            "--force",
+            *Helpers.npm_allow_flags(dependency_files)
+          ]
+          command = command_args.join(" ")
           Helpers.run_npm_command(command, fingerprint: command)
         end
 
@@ -202,20 +217,51 @@ module Dependabot
             "Failed to generate lockfile with #{package_manager}: #{error.message}"
           )
 
-          # Log more details for debugging
-          if error.message.include?("ERESOLVE")
+          # pnpm 12 hard-wraps long lines, which can cut a registry URL in two
+          message = PnpmErrorMessage.normalize(error.message)
+
+          if message.include?("ERESOLVE")
             Dependabot.logger.error(
               "Dependency resolution failed. This may be due to conflicting peer dependencies."
             )
-          elsif error.message.include?("ENOTFOUND") || error.message.include?("ETIMEDOUT")
+            raise Dependabot::DependencyFileNotResolvable,
+                  "Could not resolve dependencies. This may be due to conflicting peer dependencies."
+          elsif message.include?("ENOTFOUND") || message.include?("ETIMEDOUT")
             Dependabot.logger.error(
               "Network error while generating lockfile. Registry may be unreachable."
             )
-          elsif error.message.include?("401") || error.message.include?("403")
+            raise Dependabot::PrivateSourceTimedOut, extract_network_error_host(message)
+          elsif authentication_error?(message)
             Dependabot.logger.error(
               "Authentication error. Check that credentials are configured correctly."
             )
+            raise Dependabot::PrivateSourceAuthenticationFailure, extract_url(message)
           end
+        end
+
+        sig { params(message: String).returns(T::Boolean) }
+        def authentication_error?(message)
+          message.include?("401") ||
+            message.include?("403") ||
+            message.include?(NpmAndYarn::AUTHENTICATION_TOKEN_NOT_PROVIDED) ||
+            message.include?(NpmAndYarn::AUTHENTICATION_IS_NOT_CONFIGURED) ||
+            message.include?(NpmAndYarn::AUTHENTICATION_HEADER_NOT_PROVIDED) ||
+            message.match?(NpmAndYarn::AUTH_REQUIRED_ERROR)
+        end
+
+        sig { params(message: String).returns(String) }
+        def extract_url(message)
+          match = message.match(GENERIC_URL_REGEX)
+          match ? T.must(match[1]).chomp(":") : FALLBACK_SOURCE
+        end
+
+        sig { params(message: String).returns(String) }
+        def extract_network_error_host(message)
+          match = message.match(NETWORK_ERROR_HOST_REGEX)
+          return T.must(match[1]) if match
+
+          match = message.match(GENERIC_URL_REGEX)
+          match ? T.must(match[1]) : FALLBACK_SOURCE
         end
       end
     end

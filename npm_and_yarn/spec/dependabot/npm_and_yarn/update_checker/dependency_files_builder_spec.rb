@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve the example helper defined only inside an around callback.
+
 require "spec_helper"
 require "dependabot/dependency_file"
 require "dependabot/npm_and_yarn/update_checker/dependency_files_builder"
@@ -76,6 +78,20 @@ RSpec.describe(Dependabot::NpmAndYarn::UpdateChecker::DependencyFilesBuilder) do
 
         expect(Dir.children(".")).to match_array(
           %w(package.json yarn.lock .yarnrc.yml)
+        )
+      end
+    end
+  end
+
+  describe "yarn berry without packageManager or .yarnrc.yml" do
+    let(:project_name) { "yarn_berry/simple_without_package_manager" }
+
+    it "does not write classic yarn configuration" do
+      Dependabot::SharedHelpers.in_a_temporary_directory do
+        builder.write_temporary_dependency_files
+
+        expect(Dir.children(".")).to match_array(
+          %w(package.json yarn.lock)
         )
       end
     end

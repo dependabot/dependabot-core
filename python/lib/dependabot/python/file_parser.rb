@@ -15,12 +15,19 @@ require "dependabot/python/name_normaliser"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/package_manager"
+require "dependabot/python/marker_evaluator"
+require "dependabot/python/requirement_references"
 
 module Dependabot
   module Python
     class FileParser < Dependabot::FileParsers::Base # rubocop:disable Metrics/ClassLength
       extend T::Sig
 
+      require_relative "file_parser/pyproject_document"
+      require_relative "file_parser/poetry_lock"
+      require_relative "file_parser/pep_dependency"
+      require_relative "file_parser/pipfile_document"
+      require_relative "file_parser/pipfile_lock_document"
       require_relative "file_parser/pipfile_files_parser"
       require_relative "file_parser/pyproject_files_parser"
       require_relative "file_parser/setup_file_parser"
@@ -287,21 +294,23 @@ module Dependabot
       sig { returns(DependencySet) }
       def requirement_dependencies
         dependencies = DependencySet.new
-        parsed_requirement_files.each do |dep|
-          # If a requirement has a `<`, `<=` or '==' marker then updating it is
-          # probably blocked. Ignore it.
-          next if blocking_marker?(dep)
+        # If a requirement has a `<`, `<=` or '==' marker then updating it is
+        # probably blocked. Ignore it.
+        unblocked = parsed_requirement_files.reject { |dep| blocking_marker?(dep) }
+        entries, constraints = split_constraints(unblocked)
+        pins = constraint_pins(constraints)
 
-          name = dep["name"]
-          file = dep["file"]
-          version = dep["version"]
+        entries.each do |dep|
+          name = dep.name
+          file = dep.file
+          version = dep.version || pins[NameNormaliser.normalise(name)]
           original_file = get_original_file(file)
 
           requirements =
             if original_file && pip_compile_file_matcher.lockfile_for_pip_compile_file?(original_file) then []
             else
               [{
-                requirement: dep["requirement"],
+                requirement: dep.requirement,
                 file: Pathname.new(file).cleanpath.to_path,
                 source: nil,
                 groups: group_from_filename(file)
@@ -317,10 +326,55 @@ module Dependabot
               version: version&.include?("*") ? nil : version,
               requirements: requirements,
               package_manager: "pip",
-              metadata: extras_metadata(dep["extras"])
+              metadata: extras_metadata(dep.extras)
             )
         end
         dependencies
+      end
+
+      # Without roots every requirements file is parsed as its own manifest, so `-c` entries are kept as
+      # requirements of the constraints file. From roots, they follow pip and only pin versions.
+      sig do
+        params(parsed: T::Array[PepDependency])
+          .returns([T::Array[PepDependency], T::Array[PepDependency]])
+      end
+      def split_constraints(parsed)
+        return [parsed, []] unless requirement_roots
+
+        parsed.partition { |dep| !dep.constraint }
+      end
+
+      sig { params(constraints: T::Array[PepDependency]).returns(T::Hash[String, String]) }
+      def constraint_pins(constraints)
+        constraints.each_with_object({}) do |dep, pins|
+          version = dep.version
+          pins[NameNormaliser.normalise(dep.name)] ||= version if version
+        end
+      end
+
+      # Updates need every file parsed as a manifest so they can update pins in constraints files, so parsing
+      # from roots is opt-in. A root is any requirements file not pulled in by another via `-r`/`-c`, as pip
+      # would only read those through the reference. A reference loop leaves files no root reaches; parse
+      # everything so pip reports it.
+      sig { returns(T.nilable(T::Array[String])) }
+      def requirement_roots
+        return unless options[:requirement_roots]
+
+        references = requirement_files.to_h do |file|
+          [Pathname.new(file.name).cleanpath.to_path, RequirementReferences.paths(file)]
+        end
+        roots = references.keys - references.values.flatten
+        # A root pip-compile input may constrain itself to its own output, which is still installed directly.
+        roots |= roots.filter_map { |name| name.sub(/\.in\z/, ".txt") if name.end_with?(".in") } & references.keys
+        roots if reaches_every_file?(roots, references)
+      end
+
+      sig { params(roots: T::Array[String], references: T::Hash[String, T::Array[String]]).returns(T::Boolean) }
+      def reaches_every_file?(roots, references)
+        reached = T.let(Set.new(roots), T::Set[String])
+        queue = roots.dup
+        references.fetch(T.must(queue.shift), []).each { |path| queue << path if reached.add?(path) } until queue.empty?
+        references.keys.all? { |name| reached.include?(name) }
       end
 
       sig { params(name: T.nilable(String), version: T.nilable(String)).returns(T::Boolean) }
@@ -339,71 +393,29 @@ module Dependabot
         end
       end
 
-      sig { params(dep: T.untyped).returns(T::Boolean) }
+      sig { params(dep: PepDependency).returns(T::Boolean) }
       def blocking_marker?(dep)
-        return false if dep["markers"] == "None"
+        marker = dep.markers
+        return false if marker.nil? || marker == "None"
 
-        marker = dep["markers"]
         version = python_raw_version
 
-        if marker.include?("python_version")
-          !marker_satisfied?(marker, version)
+        if marker.match?(/\bpython(?:_full)?_version\b/)
+          !marker_evaluator.marker_satisfied?(marker: marker, python_version: version)
         else
-          return true if dep["markers"].include?("<")
-          return false if dep["markers"].include?(">")
-          return false if dep["requirement"].nil?
+          return true if marker.include?("<")
+          return false if marker.include?(">")
 
-          dep["requirement"].include?("<")
+          dep.requirement&.include?("<") || false
         end
       end
 
-      sig do
-        params(marker: T.untyped, python_version: T.any(String, Integer, Gem::Version)).returns(T::Boolean)
-      end
-      def marker_satisfied?(marker, python_version)
-        conditions = marker.split(/\s+(and|or)\s+/)
-
-        # Explicitly define the type of result as T::Boolean
-        result = T.let(evaluate_condition(conditions.shift, python_version), T::Boolean)
-
-        until conditions.empty?
-          operator = conditions.shift
-          next_condition = conditions.shift
-          next_result = evaluate_condition(next_condition, python_version)
-
-          result = if operator == "and"
-                     result && next_result
-                   else
-                     result || next_result
-                   end
-        end
-
-        result
-      end
-
-      sig do
-        params(
-          condition: T.untyped,
-          python_version: T.any(String, Integer, Gem::Version)
-        ).returns(T::Boolean)
-      end
-      def evaluate_condition(condition, python_version)
-        operator, version = condition.match(/([<>=!]=?)\s*"?([\d.]+)"?/)&.captures
-
-        case operator
-        when "<"
-          Dependabot::Python::Version.new(python_version) < Dependabot::Python::Version.new(version)
-        when "<="
-          Dependabot::Python::Version.new(python_version) <= Dependabot::Python::Version.new(version)
-        when ">"
-          Dependabot::Python::Version.new(python_version) > Dependabot::Python::Version.new(version)
-        when ">="
-          Dependabot::Python::Version.new(python_version) >= Dependabot::Python::Version.new(version)
-        when "=="
-          Dependabot::Python::Version.new(python_version) == Dependabot::Python::Version.new(version)
-        else
-          false
-        end
+      sig { returns(MarkerEvaluator) }
+      def marker_evaluator
+        @marker_evaluator ||= T.let(
+          MarkerEvaluator.new(non_python_markers_satisfied: true),
+          T.nilable(MarkerEvaluator)
+        )
       end
 
       sig { returns(DependencySet) }
@@ -415,17 +427,18 @@ module Dependabot
         )
       end
 
-      sig { returns(T.untyped) }
+      sig { returns(T::Array[PepDependency]) }
       def parsed_requirement_files
         SharedHelpers.in_a_temporary_directory do
           write_temporary_dependency_files
 
-          requirements = SharedHelpers.run_helper_subprocess(
+          result = SharedHelpers.run_helper_subprocess(
             command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
             function: "parse_requirements",
-            args: [Dir.pwd]
+            args: [Dir.pwd, requirement_roots].compact
           )
 
+          requirements = PepDependency.from_requirements_helper_result(result)
           check_requirements(requirements)
           requirements
         end
@@ -436,12 +449,13 @@ module Dependabot
         raise Dependabot::DependencyFileNotEvaluatable, e.message
       end
 
-      sig { params(requirements: T.untyped).returns(T.untyped) }
+      sig { params(requirements: T::Array[PepDependency]).void }
       def check_requirements(requirements)
         requirements.each do |dep|
-          next unless dep["requirement"]
+          requirement = dep.requirement
+          next unless requirement
 
-          Python::Requirement.new(dep["requirement"].split(","))
+          Python::Requirement.new(requirement.split(","))
         rescue Gem::Requirement::BadRequirementError => e
           raise Dependabot::DependencyFileNotEvaluatable, e.message
         end
@@ -539,7 +553,7 @@ module Dependabot
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def pip_compile_files
-        @pip_compile_files ||= T.let(dependency_files.select { |f| f.name.end_with?(".in") }, T.untyped)
+        @pip_compile_files ||= T.let(dependency_files.select { |f| f.name.end_with?(".in") }, T.nilable(T::Array[Dependabot::DependencyFile]))
       end
 
       sig { returns(Dependabot::Python::PipCompileFileMatcher) }

@@ -1,4 +1,5 @@
 # typed: false
+# Sorbet cannot resolve child-context Python and release fixtures. https://srb.help/7003
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -10,11 +11,20 @@ require "dependabot/uv/update_checker/latest_version_finder"
 RSpec.describe Dependabot::Uv::UpdateChecker::LatestVersionFinder do
   before do
     stub_request(:get, pypi_url)
-      .with(headers: { "Accept" => "text/html" })
-      .to_return(status: 200, body: pypi_response)
+      .with(headers: { "Accept" => registry_accept })
+      .to_return(status: 200, headers: pypi_response_headers, body: pypi_response)
   end
 
   let(:pypi_url) { "https://pypi.org/simple/luigi/" }
+  let(:registry_accept) do
+    if pypi_url.start_with?("https://pypi.org/", "https://pypi.python.org/")
+      "text/html"
+    else
+      "application/vnd.pypi.simple.v1+json, " \
+        "application/vnd.pypi.simple.v1+html;q=0.2, text/html;q=0.01"
+    end
+  end
+  let(:pypi_response_headers) { {} }
   let(:pypi_response) { fixture("pypi", "pypi_simple_response.html") }
   let(:finder) do
     described_class.new(
@@ -141,6 +151,10 @@ RSpec.describe Dependabot::Uv::UpdateChecker::LatestVersionFinder do
       end
 
       it { is_expected.to eq(Gem::Version.new("2.6.0")) }
+
+      it "returns a version with a clean string representation" do
+        expect(latest_version.to_s).to eq("2.6.0")
+      end
     end
 
     context "when the PyPI response includes data-requires-python entries" do
@@ -292,6 +306,28 @@ RSpec.describe Dependabot::Uv::UpdateChecker::LatestVersionFinder do
     context "with a custom index-url" do
       let(:pypi_url) do
         "https://pypi.weasyldev.com/weasyl/source/+simple/luigi/"
+      end
+
+      context "when the index returns PEP 691 JSON" do
+        let(:requirements_fixture_name) { "custom_index.txt" }
+        let(:pypi_response_headers) do
+          { "Content-Type" => "application/vnd.pypi.simple.v1+json" }
+        end
+        let(:pypi_response) do
+          JSON.dump(
+            "meta" => { "api-version" => "1.1" },
+            "name" => dependency_name,
+            "files" => [
+              {
+                "filename" => "luigi-3.0.0-py3-none-any.whl",
+                "url" => "../files/luigi-3.0.0-py3-none-any.whl",
+                "yanked" => false
+              }
+            ]
+          )
+        end
+
+        it { is_expected.to eq(Gem::Version.new("3.0.0")) }
       end
 
       context "when setting in a pip.conf file" do
@@ -701,6 +737,105 @@ RSpec.describe Dependabot::Uv::UpdateChecker::LatestVersionFinder do
       let(:version) { nil }
 
       it { is_expected.to eq(Gem::Version.new("2.5.0")) }
+    end
+  end
+
+  describe "#eligible_releases" do
+    subject(:eligible_versions) do
+      finder.eligible_releases(language_version: language_version)&.map(&:version)
+    end
+
+    let(:ignored_versions) { ["== 2.4.0"] }
+    let(:language_version) { nil }
+
+    it "applies the same release filters used for latest_version" do
+      expect(eligible_versions).to include(Gem::Version.new("2.6.0"))
+      expect(eligible_versions).not_to include(Gem::Version.new("2.4.0"))
+    end
+
+    context "with a detected Python version" do
+      let(:language_version) { "3.11.0" }
+      let(:supported_release) do
+        Dependabot::Package::PackageRelease.new(
+          version: Dependabot::Uv::Version.new("2.5.0"),
+          language: Dependabot::Package::PackageLanguage.new(
+            name: "python",
+            requirement: Dependabot::Uv::Requirement.new(">=3.11")
+          )
+        )
+      end
+      let(:unsupported_release) do
+        Dependabot::Package::PackageRelease.new(
+          version: Dependabot::Uv::Version.new("2.6.0"),
+          language: Dependabot::Package::PackageLanguage.new(
+            name: "python",
+            requirement: Dependabot::Uv::Requirement.new(">=3.12")
+          )
+        )
+      end
+
+      before do
+        allow(finder).to receive(:available_versions)
+          .and_return([supported_release, unsupported_release])
+      end
+
+      it "excludes releases that require a newer Python version" do
+        expect(eligible_versions).to eq([Dependabot::Uv::Version.new("2.5.0")])
+      end
+    end
+  end
+
+  describe "cooldown with an extra index that serves only HTML" do
+    let(:finder) do
+      described_class.new(
+        dependency: dependency,
+        dependency_files: dependency_files,
+        credentials: credentials,
+        ignored_versions: ignored_versions,
+        raise_on_ignored: raise_on_ignored,
+        security_advisories: security_advisories,
+        cooldown_options: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7)
+      )
+    end
+    let(:dependency_name) { "demo" }
+    let(:dependency_version) { "1.0.0" }
+    let(:dependency_requirements) { [{ file: "requirements.txt", requirement: "==1.0.0", groups: [], source: nil }] }
+    let(:dependency_files) do
+      [Dependabot::DependencyFile.new(name: "requirements.txt", content: "demo==1.0.0\n")]
+    end
+    let(:credentials) do
+      [Dependabot::Credential.new(
+        { "type" => "python_index", "index-url" => "https://mirror.example.test/simple" }
+      )]
+    end
+
+    before do
+      allow(Time).to receive(:now).and_return(Time.utc(2024, 6, 15))
+      stub_request(:get, "https://pypi.org/pypi/demo/json").to_return(
+        status: 200,
+        body: JSON.generate(
+          "releases" => {
+            "1.0.0" => [{ "upload_time" => "2024-01-01T00:00:00Z" }],
+            "1.1.0" => [{ "upload_time" => "2024-05-01T00:00:00Z" }],
+            "1.2.0rc1" => [{ "upload_time" => "2024-05-20T00:00:00Z" }],
+            "1.2.0" => [{ "upload_time" => "2024-06-14T00:00:00Z" }]
+          }
+        )
+      )
+      stub_request(:get, "https://mirror.example.test/simple/demo/").to_return(
+        status: 200,
+        headers: { "Content-Type" => "text/html" },
+        body: '<a href="demo-1.0.0.tar.gz">demo-1.0.0.tar.gz</a>' \
+              '<a href="demo-1.1.0.tar.gz">demo-1.1.0.tar.gz</a>' \
+              '<a href="demo-1.2.0.tar.gz">demo-1.2.0.tar.gz</a>'
+      )
+    end
+
+    it "holds back a version in cooldown even though the mirror has no date for it" do
+      expect(finder.latest_version).to eq(Dependabot::Uv::Version.new("1.1.0"))
+      expect(finder.eligible_releases(language_version: nil)&.map(&:version))
+        .not_to include(Dependabot::Uv::Version.new("1.2.0"))
+      expect(dependency.metadata[:cooldown_date_unavailable]).to be_nil
     end
   end
 

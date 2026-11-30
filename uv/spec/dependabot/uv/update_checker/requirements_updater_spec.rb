@@ -1,4 +1,5 @@
 # typed: false
+# Sorbet cannot resolve parameterized its examples. https://srb.help/7003
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -17,7 +18,11 @@ RSpec.describe Dependabot::Uv::UpdateChecker::RequirementsUpdater do
   end
 
   let(:update_strategy) { Dependabot::RequirementsUpdateStrategy::BumpVersions }
-  let(:requirements) { [requirement_txt_req, setup_py_req, setup_cfg_req].compact }
+  let(:requirements) do
+    [requirement_txt_req, setup_py_req, setup_cfg_req]
+      .compact
+      .map { |requirement| Dependabot::DependencyRequirement.create(requirement) }
+  end
   let(:requirement_txt_req) do
     {
       file: "requirements.txt",
@@ -810,6 +815,26 @@ RSpec.describe Dependabot::Uv::UpdateChecker::RequirementsUpdater do
         it "does not update any requirements" do
           expect(updated_requirements).to eq(requirements)
         end
+      end
+    end
+
+    context "when dealing with a nested pyproject.toml dependency" do
+      subject(:updated_requirement) do
+        updated_requirements.find { |r| r[:file] == "packages/example-package/pyproject.toml" }
+      end
+
+      let(:requirements) do
+        [{
+          file: "packages/example-package/pyproject.toml",
+          requirement: "^1.3.0",
+          groups: [],
+          source: nil
+        }]
+      end
+      let(:latest_resolvable_version) { "1.5.0" }
+
+      it "updates the nested requirement like a pyproject dependency" do
+        expect(updated_requirement[:requirement]).to eq("^1.5.0")
       end
     end
   end

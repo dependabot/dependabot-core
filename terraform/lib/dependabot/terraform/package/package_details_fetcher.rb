@@ -3,10 +3,11 @@
 
 require "json"
 require "time"
-require "cgi"
 require "excon"
 require "sorbet-runtime"
 require "dependabot/swift"
+require "dependabot/error_report_context"
+require "dependabot/registry_client"
 
 module Dependabot
   module Terraform
@@ -14,7 +15,6 @@ module Dependabot
       class PackageDetailsFetcher
         extend T::Sig
 
-        RELEASES_URL_GIT = "https://api.github.com/repos/"
         RELEASE_URL_FOR_PROVIDER = "https://registry.terraform.io/v2/providers/"
         RELEASE_URL_FOR_MODULE = "https://registry.terraform.io/v2/modules/"
         APPLICATION_JSON = "JSON"
@@ -23,10 +23,7 @@ module Dependabot
         # https://registry.terraform.io/v2/providers/hashicorp/aws?include=provider-versions
         # https://registry.terraform.io/v2/modules/terraform-aws-modules/iam/aws?include=module-versions
 
-        ELIGIBLE_SOURCE_TYPES = T.let(
-          %w(git provider registry).freeze,
-          T::Array[String]
-        )
+        ELIGIBLE_SOURCE_TYPES = %w(git provider registry).freeze
 
         sig do
           params(
@@ -48,34 +45,6 @@ module Dependabot
         attr_reader :credentials
 
         sig { returns(T::Array[GitTagWithDetail]) }
-        def fetch_tag_and_release_date
-          truncate_github_url = @dependency.name.gsub("github.com/", "")
-          url = RELEASES_URL_GIT + "#{truncate_github_url}/releases"
-          result_lines = T.let([], T::Array[GitTagWithDetail])
-          # Fetch the releases from the GitHub API
-          response = Excon.get(url, headers: { "Accept" => "application/vnd.github.v3+json" })
-          Dependabot.logger.error("Failed call details: #{response.body}") unless response.status == 200
-          return result_lines unless response.status == 200
-
-          # Parse the JSON response
-          releases = JSON.parse(response.body)
-
-          # Extract version names and release dates into a hash
-          releases.map do |release|
-            result_lines << GitTagWithDetail.new(
-              tag: release["tag_name"],
-              release_date: release["published_at"]
-            )
-          end
-
-          # sort the result lines by tag in descending order
-          result_lines = result_lines.sort_by(&:tag).reverse
-          # Log the extracted details for debugging
-          Dependabot.logger.info("Extracted release details: #{result_lines}")
-          result_lines
-        end
-
-        sig { returns(T::Array[GitTagWithDetail]) }
         def fetch_tag_and_release_date_from_provider # rubocop:disable Metrics/AbcSize,Metrics/PerceivedComplexity
           return [] unless dependency_source_details
 
@@ -84,13 +53,15 @@ module Dependabot
           Dependabot.logger.info("Fetching provider release details from URL: #{url}")
           result_lines = T.let([], T::Array[GitTagWithDetail])
           # Fetch the releases from the provider API
-          response = Excon.get(url, headers: { "Accept" => "application/vnd.github.v3+json" })
+          response = Dependabot::RegistryClient.get(url: url, headers: { "Accept" => "application/vnd.github.v3+json" })
           Dependabot.logger.error("Failed call details: #{response.body}") unless response.status == 200
           return result_lines unless response.status == 200
 
           # Parse the JSON response
-          releases = JSON.parse(response.body).fetch("included", [])
-                         .select { |item| item["type"] == "provider-versions" }
+          releases = with_parse_error_context(response, url) do
+            JSON.parse(response.body).fetch("included", [])
+                .select { |item| item["type"] == "provider-versions" }
+          end
           releases = releases.map { |release| release.fetch("attributes", {}) }
           # Check if releases is an array and not empty
           return result_lines unless releases.is_a?(Array) && !releases.empty?
@@ -105,8 +76,6 @@ module Dependabot
           # Sort the result lines by tag in descending order
           result_lines.sort_by(&:tag).reverse
         end
-        # RuboCop:enable Metrics/AbcSize, Metrics/MethodLength
-
         sig { returns(T::Array[GitTagWithDetail]) }
         def fetch_tag_and_release_date_from_module
           return [] unless dependency_source_details
@@ -116,13 +85,15 @@ module Dependabot
           Dependabot.logger.info("Fetching provider release details from URL: #{url}")
           result_lines = T.let([], T::Array[GitTagWithDetail])
           # Fetch the releases from the provider API
-          response = Excon.get(url, headers: { "Accept" => "application/vnd.github.v3+json" })
+          response = Dependabot::RegistryClient.get(url: url, headers: { "Accept" => "application/vnd.github.v3+json" })
           Dependabot.logger.error("Failed call details: #{response.body}") unless response.status == 200
           return result_lines unless response.status == 200
 
           # Parse the JSON response
-          releases = JSON.parse(response.body).fetch("included", [])
-                         .select { |item| item["type"] == "module-versions" }
+          releases = with_parse_error_context(response, url) do
+            JSON.parse(response.body).fetch("included", [])
+                .select { |item| item["type"] == "module-versions" }
+          end
           releases = releases.map { |release| release.fetch("attributes", {}) }
 
           # Extract version names and release dates into result_lines
@@ -134,6 +105,21 @@ module Dependabot
           end
           # Sort the result lines by tag in descending order
           result_lines.sort_by(&:tag).reverse
+        end
+
+        sig do
+          type_parameters(:R)
+            .params(response: Excon::Response, url: String, blk: T.proc.returns(T.type_parameter(:R)))
+            .returns(T.type_parameter(:R))
+        end
+        def with_parse_error_context(response, url, &blk)
+          yield
+        rescue JSON::ParserError => e
+          ErrorReportContext.attach(
+            e,
+            { http_method: "GET", host: ErrorReportContext.host_for(url), http_status: response.status }
+          )
+          raise
         end
 
         sig { returns(T.nilable(T::Hash[T.any(String, Symbol), T.untyped])) }

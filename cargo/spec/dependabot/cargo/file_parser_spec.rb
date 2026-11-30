@@ -1,4 +1,4 @@
-# typed: false
+# typed: true
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -516,6 +516,93 @@ RSpec.describe Dependabot::Cargo::FileParser do
         end
       end
 
+      context "with a registry defined only in an ancestor .cargo/config.toml" do
+        let(:manifest) do
+          Dependabot::DependencyFile.new(
+            name: "Cargo.toml",
+            content: <<~TOML
+              [package]
+              name = "test"
+              version = "0.1.0"
+
+              [dependencies]
+              private-dep = { version = "0.1.0", registry = "my-registry" }
+            TOML
+          )
+        end
+        let(:ancestor_config) do
+          Dependabot::DependencyFile.new(
+            name: "../.cargo/config.toml",
+            support_file: true,
+            content: <<~TOML
+              [registries.my-registry]
+              index = "sparse+https://private.example.com/index/"
+            TOML
+          )
+        end
+        let(:files) { [manifest, ancestor_config] }
+
+        before do
+          stub_request(:get, "https://private.example.com/index/config.json")
+            .to_return(
+              status: 200,
+              body: {
+                "dl" => "https://private.example.com/api/v1/crates",
+                "api" => "https://private.example.com"
+              }.to_json
+            )
+        end
+
+        it "resolves the registry from the ancestor config" do
+          dependency = dependencies.find { |dep| dep.name == "private-dep" }
+          expect(dependency).to be_a(Dependabot::Dependency)
+          expect(dependency.requirements.first[:source]).to include(
+            type: "registry",
+            name: "my-registry",
+            index: "sparse+https://private.example.com/index/"
+          )
+        end
+
+        context "when the registry config request is forbidden" do
+          before do
+            stub_request(:get, "https://private.example.com/index/config.json")
+              .to_return(status: 403, body: "Forbidden")
+          end
+
+          it "raises a PrivateSourceAuthenticationFailure for the registry" do
+            expect { dependencies }.to raise_error(Dependabot::PrivateSourceAuthenticationFailure) do |error|
+              expect(error.source).to eq("https://private.example.com/index/")
+            end
+          end
+        end
+
+        context "when the registry config request fails" do
+          before do
+            stub_request(:get, "https://private.example.com/index/config.json")
+              .to_return(status: 502, body: "")
+          end
+
+          it "raises a PrivateSourceBadResponse for the registry" do
+            expect { dependencies }.to raise_error(Dependabot::PrivateSourceBadResponse)
+          end
+        end
+
+        context "when the registry config is not valid JSON" do
+          before do
+            stub_request(:get, "https://private.example.com/index/config.json")
+              .to_return(status: 200, body: "<html>login</html>")
+          end
+
+          it "attaches only the registry host to the parse error" do
+            expect { dependencies }.to raise_error(JSON::ParserError) do |error|
+              context = T.must(Dependabot::ErrorReportContext.build(error: error))
+              expect(context).to include("host" => "private.example.com", "http-status" => 200)
+              expect(context.values.join).not_to include("config.json")
+            end
+          end
+        end
+      end
+
       context "when the input is unparseable" do
         let(:manifest_fixture_name) { "unparseable" }
 
@@ -713,6 +800,18 @@ RSpec.describe Dependabot::Cargo::FileParser do
                 )
               end
             end
+          end
+        end
+
+        context "with multiple locked versions of a transitive dependency" do
+          let(:manifest_fixture_name) { "multiple_locked_versions" }
+          let(:lockfile_fixture_name) { "multiple_locked_versions" }
+
+          it "retains every locked package identity" do
+            getrandom = dependencies.find { |dependency| dependency.name == "getrandom" }
+
+            expect(getrandom.version).to eq("0.2.17")
+            expect(getrandom.metadata.fetch(:all_versions).map(&:version)).to eq(["0.2.17", "0.4.2"])
           end
         end
 

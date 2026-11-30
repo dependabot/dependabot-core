@@ -18,12 +18,6 @@ RSpec.describe Dependabot::Opentofu::FileParser do
 
   let(:source) { Dependabot::Source.new(provider: "github", repo: "gocardless/bump", directory: "/") }
   let(:files) { project_dependency_files("registry") }
-  let(:file_parser) do
-    described_class.new(
-      dependency_files: files,
-      source: source
-    )
-  end
   let(:source) { Dependabot::Source.new(provider: "github", repo: "gocardless/bump", directory: "/") }
   let(:files) { [] }
 
@@ -869,6 +863,34 @@ RSpec.describe Dependabot::Opentofu::FileParser do
           )
         end
       end
+
+      context "with an early evaluation terragrunt source" do
+        let(:files) { project_dependency_files("terragrunt_early_evaluation") }
+
+        it "is warned and skipped without dropping other dependencies" do
+          expect(Dependabot.logger).to receive(:warn).with(
+            "Cannot parse terragrunt module source with early evaluation in terragrunt.hcl."
+          )
+          expect(dependencies.length).to eq(1)
+          expect(dependencies.first.name).to eq("gruntwork-io/modules-example")
+          expect(dependencies.first.version).to eq("0.0.2")
+        end
+      end
+
+      context "with a terragrunt OCI source" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "oci://example.com/repository-name?tag=v1.0.0" }'
+            )
+          ]
+        end
+
+        it "raises when the source has no URL to name the dependency" do
+          expect { dependencies }.to raise_error(TypeError, "Passed `nil` into T.must")
+        end
+      end
     end
 
     context "when dealing with terraform.lock.hcl files" do
@@ -903,6 +925,75 @@ RSpec.describe Dependabot::Opentofu::FileParser do
               type: "provider",
               registry_hostname: "registry.opentofu.org",
               module_identifier: "hashicorp/http"
+            }
+          }]
+        )
+      end
+    end
+
+    context "with a module version using interpolated local syntax" do
+      let(:files) { project_dependency_files("module_with_interpolated_local_version") }
+
+      it "resolves the interpolated local reference" do
+        dependency = dependencies.find { |d| d.name == "hashicorp/consul/aws" }
+
+        expect(dependency.version).to eq("0.1.0")
+        expect(dependency.requirements).to eq(
+          [{
+            requirement: "0.1.0",
+            groups: [],
+            file: "main.tf",
+            source: {
+              type: "registry",
+              registry_hostname: "registry.opentofu.org",
+              module_identifier: "hashicorp/consul/aws",
+              local_variable: "module_version"
+            }
+          }]
+        )
+      end
+    end
+
+    context "with a module version referencing a local in the same file" do
+      let(:files) { project_dependency_files("module_with_local_version") }
+
+      it "resolves the local and has the right details" do
+        dependency = dependencies.find { |d| d.name == "hashicorp/consul/aws" }
+
+        expect(dependency.version).to eq("0.1.0")
+        expect(dependency.requirements).to eq(
+          [{
+            requirement: "0.1.0",
+            groups: [],
+            file: "main.tf",
+            source: {
+              type: "registry",
+              registry_hostname: "registry.opentofu.org",
+              module_identifier: "hashicorp/consul/aws",
+              local_variable: "module_version"
+            }
+          }]
+        )
+      end
+    end
+
+    context "with a module version referencing a local in a different file" do
+      let(:files) { project_dependency_files("module_with_cross_file_local_version") }
+
+      it "resolves the local and points to the locals file" do
+        dependency = dependencies.find { |d| d.name == "hashicorp/consul/aws" }
+
+        expect(dependency.version).to eq("0.1.0")
+        expect(dependency.requirements).to eq(
+          [{
+            requirement: "0.1.0",
+            groups: [],
+            file: "locals.tf",
+            source: {
+              type: "registry",
+              registry_hostname: "registry.opentofu.org",
+              module_identifier: "hashicorp/consul/aws",
+              local_variable: "module_version"
             }
           }]
         )
@@ -986,6 +1077,30 @@ RSpec.describe Dependabot::Opentofu::FileParser do
       end
     end
 
+    context "with built-in providers" do
+      let(:files) { project_dependency_files("provider_with_builtin_terraform") }
+
+      it "skips providers in built-in namespaces" do
+        expect(dependencies.length).to eq(2)
+        # Should not include any built-in provider (terraform.io/builtin/* or opentofu.org/builtin/*)
+        expect(dependencies.find { |d| d.name == "builtin/terraform" }).to be_nil
+        expect(dependencies.find { |d| d.name == "builtin/example" }).to be_nil
+        # Should include other providers
+        expect(dependencies.find { |d| d.name == "hashicorp/http" }).not_to be_nil
+        expect(dependencies.find { |d| d.name == "hashicorp/aws" }).not_to be_nil
+      end
+
+      it "parses other providers correctly" do
+        http_provider = dependencies.find { |d| d.name == "hashicorp/http" }
+        expect(http_provider.version).to eq("2.1.0")
+        expect(http_provider.requirements.first[:requirement]).to eq("~> 2.0")
+
+        aws_provider = dependencies.find { |d| d.name == "hashicorp/aws" }
+        expect(aws_provider.version).to eq("3.37.0")
+        expect(aws_provider.requirements.first[:requirement]).to eq("3.37.0")
+      end
+    end
+
     context "with a private module with directory suffix" do
       let(:files) { project_dependency_files("private_module_with_dir_suffix") }
 
@@ -1013,6 +1128,179 @@ RSpec.describe Dependabot::Opentofu::FileParser do
           expect(dependency.version).to eq("1.2.3")
           expect(dependency.requirements).to eq(expected_requirements)
         end
+      end
+    end
+
+    context "with an oci module with a tag" do
+      let(:files) { project_dependency_files("modules_oci") }
+
+      let(:expected_requirements) do
+        [{
+          requirement: nil,
+          groups: [],
+          file: "main.tf",
+          source: {
+            type: "oci",
+            digest: nil,
+            tag: "v1.0.0",
+            version: "v1.0.0",
+            artifact_identifier: "example.com/repository-name",
+            subdirectory: nil
+          }
+        }]
+      end
+
+      it "has the right details" do
+        expect(dependencies.length).to eq(1)
+        dependency = dependencies.find { |d| d.source_type == "oci" }
+        expect(dependency).to be_a(Dependabot::Dependency)
+        expect(dependency.version).to eq("v1.0.0")
+        expect(dependency.requirements).to eq(expected_requirements)
+      end
+    end
+
+    context "with an oci module without a tag or digest" do
+      let(:files) { project_dependency_files("modules_oci_no_tag") }
+
+      it "skips the dependency since there is nothing to update" do
+        expect(dependencies.length).to eq(0)
+      end
+    end
+
+    context "with an oci module with empty tag and digest query parameters" do
+      let(:files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "main.tofu",
+            content: 'module "example" { source = "oci://example.com/repository-name?tag=&digest=" }'
+          )
+        ]
+      end
+
+      it "keeps the unpinned dependency and its nil source fields" do
+        expect(dependencies.first.version).to be_nil
+        expect(dependencies.first.requirements.first[:source]).to eq(
+          type: "oci",
+          digest: nil,
+          tag: nil,
+          version: nil,
+          artifact_identifier: "example.com/repository-name",
+          subdirectory: nil
+        )
+      end
+    end
+
+    context "with an oci module with a digest" do
+      let(:files) { project_dependency_files("modules_oci_digest") }
+
+      let(:expected_requirements) do
+        [{
+          requirement: nil,
+          groups: [],
+          file: "main.tf",
+          source: {
+            type: "oci",
+            digest: "sha256:abc123",
+            tag: nil,
+            version: "sha256:abc123",
+            artifact_identifier: "example.com/repository-name",
+            subdirectory: nil
+          }
+        }]
+      end
+
+      it "has the right details" do
+        expect(dependencies.length).to eq(1)
+        dependency = dependencies.find { |d| d.source_type == "oci" }
+        expect(dependency).to be_a(Dependabot::Dependency)
+        expect(dependency.version).to eq("sha256:abc123")
+        expect(dependency.requirements).to eq(expected_requirements)
+      end
+    end
+
+    context "with an oci module that selects a sub-directory" do
+      let(:files) { project_dependency_files("modules_oci_subdir") }
+
+      let(:expected_requirements) do
+        [{
+          requirement: nil,
+          groups: [],
+          file: "main.tf",
+          source: {
+            type: "oci",
+            digest: nil,
+            tag: "v1.2.0",
+            version: "v1.2.0",
+            artifact_identifier: "example.com/repository-name",
+            subdirectory: "modules/vpc"
+          }
+        }]
+      end
+
+      it "splits the bare repository from the sub-directory" do
+        expect(dependencies.length).to eq(1)
+        dependency = dependencies.find { |d| d.source_type == "oci" }
+        expect(dependency).to be_a(Dependabot::Dependency)
+        expect(dependency.version).to eq("v1.2.0")
+        expect(dependency.requirements).to eq(expected_requirements)
+      end
+    end
+
+    context "with an oci module that pins both a tag and a digest" do
+      let(:files) { project_dependency_files("modules_oci_tag_and_digest") }
+
+      it "raises a DependencyFileNotEvaluatable error" do
+        expect { dependencies }.to raise_error(
+          Dependabot::DependencyFileNotEvaluatable,
+          /only one of `tag` or `digest`/
+        )
+      end
+    end
+
+    context "with an oci module pointing at a local registry (host:port)" do
+      let(:files) { project_dependency_files("modules_oci_localhost") }
+
+      let(:expected_requirements) do
+        [{
+          requirement: nil,
+          groups: [],
+          file: "main.tf",
+          source: {
+            type: "oci",
+            digest: nil,
+            tag: "v1.0.0",
+            version: "v1.0.0",
+            artifact_identifier: "localhost:5001/example-module",
+            subdirectory: nil
+          }
+        }]
+      end
+
+      it "parses host:port and the pinned tag" do
+        expect(dependencies.length).to eq(1)
+        dependency = dependencies.find { |d| d.source_type == "oci" }
+        expect(dependency).to be_a(Dependabot::Dependency)
+        expect(dependency.version).to eq("v1.0.0")
+        expect(dependency.requirements).to eq(expected_requirements)
+      end
+    end
+
+    context "with a private module proxy that resolves to Git" do
+      let(:files) { project_dependency_files("private_module_proxy") }
+      let(:proxy_url) do
+        "http://artifactory.dependabot.com/artifactory/tf-modules/azurerm/terraform-azurerm-nsg-rules.v1.1.0"
+      end
+
+      before do
+        stub_request(:get, "#{proxy_url}?opentofu-get=1")
+          .and_return(headers: { "X-OpenTofu-Get" => "git::https://github.com/example/module.git?ref=v1.1.0" })
+      end
+
+      it "keeps the original source URL alongside the resolved source" do
+        expect(dependencies.first.version).to eq("1.1.0")
+        expect(dependencies.first.requirements.first[:source]).to eq(
+          type: "git", url: "https://github.com/example/module.git", branch: nil, ref: "v1.1.0", proxy_url: proxy_url
+        )
       end
     end
 
@@ -1047,89 +1335,37 @@ RSpec.describe Dependabot::Opentofu::FileParser do
         expect(dependencies).to be_empty
       end
     end
-  end
 
-  describe "#source_type" do
-    subject(:source_type) { file_parser.send(:source_type, source_string) }
-
-    let(:file_parser) { described_class.new(dependency_files: files, source: source) }
-
-    let(:files) { project_dependency_files("registry") }
-    let(:source) { Dependabot::Source.new(provider: "github", repo: "gocardless/bump", directory: "/") }
-
-    context "when the source type is known" do
-      let(:source_string) { "github.com/org/repo" }
-
-      it "returns the correct source type" do
-        expect(source_type).to eq(:github)
-      end
-    end
-
-    context "when the source type is a registry" do
-      let(:source_string) { "registry.opentofu.org/hashicorp/aws" }
-
-      it "returns the correct source type" do
-        expect(source_type).to eq(:registry)
-      end
-    end
-
-    context "when the source type is an HTTP archive" do
+    context "with HTTP archive sources" do
       %w(.zip .bz2 .tar.bz2 .tar.tbz2 .tbz2 .gz .tar.gz .tgz .xz .tar.xz .txz).each do |extension|
-        context "with #{extension} extension" do
-          let(:source_string) { "https://example.com/archive#{extension}?ref=v1.0.0" }
+        context "with the #{extension} extension" do
+          let(:url) { "https://example.com/archive#{extension}?ref=v1.0.0" }
+          let(:files) do
+            [Dependabot::DependencyFile.new(name: "main.tofu", content: %(module "example" { source = "#{url}" }))]
+          end
 
-          it "returns the correct source type" do
-            expect(source_type).to eq(:http_archive)
+          it "keeps the archive URL" do
+            expect(dependencies.first.requirements.first[:source]).to eq(type: "http_archive", url: url)
           end
         end
       end
     end
 
-    context "when the source type is an interpolation" do
-      let(:source_string) { "${var.source}" }
-
-      it "returns the correct source type" do
-        expect(source_type).to eq(:interpolation)
+    context "with an OCI source containing interpolation" do
+      let(:files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "main.tofu",
+            content: 'module "example" { source = "oci://${var.registry}/acme/module?tag=1.0.0" }'
+          )
+        ]
       end
-    end
 
-    context "when the source type is an interpolation at the end" do
-      let(:source_string) { "git::https://github.com/username/repo.git//path/to/${var.module_name}" }
-
-      it "returns the correct source type" do
-        expect(source_type).to eq(:interpolation)
-      end
-    end
-
-    context "when the source type is an interpolation at the start" do
-      let(:source_string) { "${var.repo_url}/username/repo.git" }
-
-      it "returns the correct source type" do
-        expect(source_type).to eq(:interpolation)
-      end
-    end
-
-    context "when the source type is an interpolation type with multiple" do
-      let(:source_string) { "git::https://github.com/${var.username}/${var.repo}//path/to/${var.module_name}" }
-
-      it "returns the correct source type" do
-        expect(source_type).to eq(:interpolation)
-      end
-    end
-
-    context "when the source type is a compound interpolation" do
-      let(:source_string) { "test/${var.map[${var.key}']" }
-
-      it "returns the correct source type" do
-        expect(source_type).to eq(:interpolation)
-      end
-    end
-
-    context "when the source type is unknown" do
-      let(:source_string) { "unknown_source" }
-
-      it "returns the correct source type" do
-        expect(source_type).to eq(:registry)
+      it "warns and skips the module" do
+        expect(Dependabot.logger).to receive(:warn).with(
+          "Cannot parse module source name with early evaluation for example in main.tofu."
+        )
+        expect(dependencies).to be_empty
       end
     end
   end

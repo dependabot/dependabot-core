@@ -8,6 +8,7 @@ require "dependabot/file_fetchers"
 require "dependabot/file_fetchers/base"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/requirement_parser"
+require "dependabot/python/requirement_references"
 require "dependabot/python/file_parser/pyproject_files_parser"
 require "dependabot/python/file_parser/python_requirement_parser"
 require "dependabot/errors"
@@ -21,23 +22,10 @@ module Dependabot
 
       abstract!
 
-      CHILD_REQUIREMENT_REGEX = T.let(/^-r\s?(?<path>.*\.(?:txt|in))/, Regexp)
-      CONSTRAINT_REGEX = T.let(/^-c\s?(?<path>.*\.(?:txt|in))/, Regexp)
-      DEPENDENCY_TYPES = T.let(%w(packages dev-packages).freeze, T::Array[String])
-      MAX_FILE_SIZE = T.let(500_000, Integer)
-
-      # Regex patterns for detecting Python requirements.txt manifest variants.
-      # Ported from github/dependency-snapshots-api.
-      #
-      # Matches "requirements" preceded by a hyphen, period, underscore, start-of-string, or slash,
-      # followed by non-whitespace chars and ".txt".
-      # Examples: requirements.txt, requirements.prod.txt, requirements/production.txt
-      REQUIREMENTS_TXT_REGEX = T.let(%r{(?:[-._]|^|/)requirements[^\s]*\.txt$}i, Regexp)
-
-      # More lenient: matches "require" with optional prefix (no dots/whitespace)
-      # and optional hyphen/underscore/slash suffix. Does not match "require" as a substring.
-      # Examples: require.txt, require-test.txt, py3-require.txt, pyenv_require_e2e.txt
-      REQUIRE_TXT_REGEX = T.let(%r{[^\s|.]*require(?:[-_/][^\s|.]*)?\.txt$}i, Regexp)
+      CHILD_REQUIREMENT_REGEX = RequirementReferences::CHILD_REQUIREMENT_REGEX
+      CONSTRAINT_REGEX = RequirementReferences::CONSTRAINT_REGEX
+      DEPENDENCY_TYPES = %w(packages dev-packages).freeze
+      MAX_FILE_SIZE = 500_000
 
       sig { abstract.returns(T::Array[String]) }
       def self.ecosystem_specific_required_files; end
@@ -47,7 +35,7 @@ module Dependabot
         return true if filenames.any? { |name| name.end_with?(".txt", ".in") }
         return true if filenames.include?("requirements")
         return true if filenames.include?("pyproject.toml")
-        return true if filenames.any? { |name| ecosystem_specific_required_files.include?(name) }
+        return true if filenames.intersect?(ecosystem_specific_required_files)
 
         false
       end
@@ -61,7 +49,7 @@ module Dependabot
           languages: {
             python: {
               "raw" => language_version_manager.user_specified_python_version || "unknown",
-              "max" => language_version_manager.python_major_minor || "unknown"
+              "max" => language_version_manager.python_major_minor
             }
           }
         }
@@ -182,7 +170,7 @@ module Dependabot
 
             repo_contents
               .select { |f| f.type == "file" }
-              .select { |f| potential_requirements_file?(f.name) }
+              .select { |f| f.name.end_with?(".txt", ".in") }
               .reject { |f| f.size > MAX_FILE_SIZE }
               .map { |f| fetch_file_from_host(f.name) }
               .select { |f| requirements_file?(f) }
@@ -206,7 +194,7 @@ module Dependabot
 
         repo_contents(dir: relative_reqs_dir)
           .select { |f| f.type == "file" }
-          .select { |f| potential_requirements_file?(File.join(relative_reqs_dir, f.name)) }
+          .select { |f| File.join(relative_reqs_dir, f.name).end_with?(".txt", ".in") }
           .reject { |f| f.size > MAX_FILE_SIZE }
           .map { |f| fetch_file_from_host("#{relative_reqs_dir}/#{f.name}") }
           .select { |f| requirements_file?(f) }
@@ -262,8 +250,7 @@ module Dependabot
           next if previously_fetched_files.map(&:name).include?(path)
           next if file.name == path
 
-          if Dependabot::Experiments.enabled?(:enable_exclude_paths_subdirectory_manifest_files) &&
-             !@exclude_paths.empty? && Dependabot::FileFiltering.exclude_path?(path, @exclude_paths)
+          if !@exclude_paths.empty? && Dependabot::FileFiltering.exclude_path?(path, @exclude_paths)
             raise Dependabot::DependencyFileNotEvaluatable,
                   "Cannot process requirements: '#{file.name}' references excluded file '#{path}'. " \
                   "Please either remove the reference from '#{file.name}' " \
@@ -390,24 +377,6 @@ module Dependabot
           end
 
         uneditable_reqs + editable_reqs
-      end
-
-      # Checks if a filename matches known Python requirements.txt naming patterns.
-      sig { params(path: String).returns(T::Boolean) }
-      def requirements_txt_filename?(path)
-        path.match?(REQUIREMENTS_TXT_REGEX) || path.match?(REQUIRE_TXT_REGEX)
-      end
-
-      # When the feature flag is enabled, only considers .txt files whose names match
-      # requirements patterns (plus all .in files). When disabled, falls back to the
-      # original behavior of accepting any .txt or .in file.
-      sig { params(path: String).returns(T::Boolean) }
-      def potential_requirements_file?(path)
-        unless Dependabot::Experiments.enabled?(:python_requirements_file_name_filtering)
-          return path.end_with?(".txt", ".in")
-        end
-
-        path.end_with?(".in") || requirements_txt_filename?(path)
       end
 
       sig { params(path: String).returns(String) }

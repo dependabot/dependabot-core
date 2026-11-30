@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve the child-context-only file_name and file_content fixtures.
+
 require "spec_helper"
 require "dependabot/dependency_file"
 require "dependabot/swift/file_parser/pbxproj_parser"
@@ -166,7 +168,9 @@ RSpec.describe Dependabot::Swift::FileParser::PbxprojParser do
 
       it "parses prerelease versions" do
         req = parser.parse["github.com/apple/swift-nio"]
-        expect(req[:requirement]).to eq(">= 2.54.0.pre.beta.1, < 3.0.0.0")
+        # Rendered in canonical SemVer form (not the RubyGems-normalized "2.54.0.pre.beta.1")
+        # because boundaries are parsed as Swift::Version.
+        expect(req[:requirement]).to eq(">= 2.54.0-beta.1, < 3.0.0.0")
         expect(req[:requirement_string]).to eq("from: \"2.54.0-beta.1\"")
         expect(req[:kind]).to eq("upToNextMajorVersion")
       end

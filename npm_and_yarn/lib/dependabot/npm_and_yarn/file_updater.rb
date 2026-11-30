@@ -5,8 +5,12 @@ require "dependabot/file_updaters"
 require "dependabot/file_updaters/base"
 require "dependabot/file_updaters/vendor_updater"
 require "dependabot/file_updaters/artifact_updater"
+require "dependabot/errors"
+require "dependabot/package/release_cooldown_options"
+require "dependabot/update_checkers/cooldown_calculation"
 require "dependabot/npm_and_yarn/dependency_files_filterer"
 require "dependabot/npm_and_yarn/sub_dependency_files_filterer"
+require "dependabot/npm_and_yarn/version"
 require "sorbet-runtime"
 
 module Dependabot
@@ -22,21 +26,39 @@ module Dependabot
 
       class NoChangeError < StandardError
         extend T::Sig
+        include Dependabot::HasSentryContext
 
-        sig { params(message: String, error_context: T::Hash[Symbol, T.untyped]).void }
+        sig { params(message: String, error_context: T::Hash[Symbol, T.anything]).void }
         def initialize(message:, error_context:)
           super(message)
           @error_context = error_context
         end
 
-        sig { returns(T::Hash[Symbol, T.untyped]) }
+        sig { override.returns(T::Hash[Symbol, T.anything]) }
         def sentry_context
           { extra: @error_context }
         end
       end
 
+      # Separate classes per package manager so error reports are grouped
+      # per package manager instead of rolled up into one issue.
+      class NpmNoChangeError < NoChangeError; end
+      class YarnNoChangeError < NoChangeError; end
+      class PnpmNoChangeError < NoChangeError; end
+
+      NO_CHANGE_ERROR_CLASSES = T.let(
+        {
+          "npm" => NpmNoChangeError,
+          "yarn" => YarnNoChangeError,
+          "pnpm" => PnpmNoChangeError
+        }.freeze,
+        T::Hash[String, T.class_of(NoChangeError)]
+      )
+
       sig { override.returns(T::Array[DependencyFile]) }
       def updated_dependency_files
+        Helpers.dependency_files = dependency_files
+        Helpers.activate_npm_version_selector(dependency_files)
         updated_files = T.let([], T::Array[DependencyFile])
 
         updated_files += updated_manifest_files
@@ -49,7 +71,7 @@ module Dependabot
         handle_pnpm_support_file_no_change!(updated_files)
 
         if updated_files.none?
-          raise NoChangeError.new(
+          raise no_change_error_class.new(
             message: "No files were updated! Package manager: #{detected_package_manager}",
             error_context: error_context(updated_files: updated_files)
           )
@@ -57,7 +79,7 @@ module Dependabot
 
         sorted_updated_files = updated_files.sort_by(&:name)
         if sorted_updated_files == filtered_dependency_files.sort_by(&:name)
-          raise NoChangeError.new(
+          raise no_change_error_class.new(
             message: "Updated files are unchanged! Package manager: #{detected_package_manager}",
             error_context: error_context(updated_files: updated_files)
           )
@@ -67,6 +89,11 @@ module Dependabot
       end
 
       private
+
+      sig { returns(T.class_of(NoChangeError)) }
+      def no_change_error_class
+        NO_CHANGE_ERROR_CLASSES.fetch(detected_package_manager, NoChangeError)
+      end
 
       sig { params(updated_files: T::Array[DependencyFile]).void }
       def handle_pnpm_support_file_no_change!(updated_files)
@@ -135,7 +162,7 @@ module Dependabot
         pnp_updater.updated_files(base_directory: base_dir, only_paths: [".pnp.cjs", ".pnp.data.json"]).each do |file|
           updated_files << file
         end
-        T.unsafe(vendor_updater).updated_vendor_cache_files(base_directory: base_dir).each do |file|
+        vendor_updater.updated_vendor_cache_files(base_directory: base_dir).each do |file|
           updated_files << file
         end
         install_state_updater.updated_files(base_directory: base_dir).each do |file|
@@ -149,7 +176,11 @@ module Dependabot
       sig { returns(String) }
       def vendor_cache_dir
         @vendor_cache_dir ||= T.let(
-          Helpers.fetch_yarnrc_yml_value("cacheFolder", "./.yarn/cache"),
+          Helpers.fetch_yarnrc_yml_value(
+            "cacheFolder",
+            "./.yarn/cache",
+            dependency_files: dependency_files
+          ),
           T.nilable(String)
         )
       end
@@ -157,7 +188,11 @@ module Dependabot
       sig { returns(String) }
       def install_state_path
         @install_state_path ||= T.let(
-          Helpers.fetch_yarnrc_yml_value("installStatePath", "./.yarn/install-state.gz"),
+          Helpers.fetch_yarnrc_yml_value(
+            "installStatePath",
+            "./.yarn/install-state.gz",
+            dependency_files: dependency_files
+          ),
           T.nilable(String)
         )
       end
@@ -209,7 +244,7 @@ module Dependabot
         raise DependencyFileNotFound.new(nil, "package.json not found.") unless get_original_file("package.json")
       end
 
-      sig { params(updated_files: T::Array[DependencyFile]).returns(T::Hash[Symbol, T.untyped]) }
+      sig { params(updated_files: T::Array[DependencyFile]).returns(T::Hash[Symbol, T.anything]) }
       def error_context(updated_files:)
         {
           dependencies: dependencies.map(&:to_h),
@@ -433,6 +468,80 @@ module Dependabot
           )
       end
 
+      # The number of days from the dependabot.yml `cooldown` config to apply as
+      # a release-age floor for *transitive* dependencies. npm, pnpm and yarn each
+      # enforce this natively at install time, which is the only point at which
+      # Dependabot can constrain the versions the package manager resolves for the
+      # transitive tree. Returns nil for security updates (which must never be
+      # blocked by a release-age gate) or when no positive cooldown is configured.
+      #
+      # The native gates are a single global value per invocation, so they cannot
+      # express per-semver-type days or include/exclude patterns. Passing a value
+      # stricter than the rule that selected a version makes the package manager
+      # refuse the install it was just asked to perform, which surfaces as a skipped
+      # update or a hung resolver (dependabot/dependabot-core#15937). The gate is
+      # therefore the *smallest* of the per-update cooldown days, so it never
+      # exceeds the window any of the selected versions was approved under.
+      #
+      # The smallest is deliberately the opposite of the highest-wins rule in
+      # `Helpers.higher_release_age_gate`: that reconciles two *competing* policies
+      # (ours and the user's), whereas these are all windows we applied ourselves,
+      # and taking the highest would reject the update selected under the shortest.
+      #
+      # A global flag cannot express `include`/`exclude`, and selection gives an
+      # excluded dependency a zero-day window, so any gate at all could reject a
+      # version it approved. The gate is therefore skipped unless every dependency
+      # in the invocation is cooldown-included.
+      sig { returns(T.nilable(Integer)) }
+      def cooldown_release_age_days
+        return nil if options.fetch(:security_updates_only, false)
+
+        cooldown = T.cast(
+          options[:update_cooldown],
+          T.nilable(Dependabot::Package::ReleaseCooldownOptions)
+        )
+        return nil if cooldown.nil?
+        return nil if dependencies.empty?
+        return nil unless dependencies.all? { |dep| cooldown.included?(dep.name) }
+
+        days = dependencies.map { |dep| selection_cooldown_days(cooldown, dep) }.min
+        days&.positive? ? days : nil
+      end
+
+      # The cooldown window the update checker applied when it selected this
+      # dependency's target version, so the native gate can never reject a version
+      # Dependabot itself chose. Falls back to `default_days` for versions we cannot
+      # parse, matching how `CooldownCalculation` treats an unknown current version.
+      sig do
+        params(
+          cooldown: Dependabot::Package::ReleaseCooldownOptions,
+          dependency: Dependabot::Dependency
+        ).returns(Integer)
+      end
+      def selection_cooldown_days(cooldown, dependency)
+        new_version = parsed_version(dependency.version)
+        return cooldown.default_days if new_version.nil?
+
+        semver_days = Dependabot::UpdateCheckers::CooldownCalculation.cooldown_days_for(
+          cooldown,
+          parsed_version(dependency.previous_version),
+          new_version
+        )
+
+        # A dependency absent from the lockfile is selected under `default_days`,
+        # because the checker has no current version, yet `previous_version` is
+        # later inferred from the manifest requirement. Capping keeps the gate from
+        # exceeding whichever of the two windows selection actually used.
+        [semver_days, cooldown.default_days].min
+      end
+
+      sig { params(version: T.nilable(String)).returns(T.nilable(Dependabot::NpmAndYarn::Version)) }
+      def parsed_version(version)
+        return nil unless version && Dependabot::NpmAndYarn::Version.correct?(version)
+
+        Dependabot::NpmAndYarn::Version.new(version)
+      end
+
       sig { returns(Dependabot::NpmAndYarn::FileUpdater::YarnLockfileUpdater) }
       def yarn_lockfile_updater
         @yarn_lockfile_updater ||= T.let(
@@ -440,7 +549,9 @@ module Dependabot
             dependencies: dependencies,
             dependency_files: dependency_files,
             repo_contents_path: repo_contents_path,
-            credentials: credentials
+            credentials: credentials,
+            security_updates_only: options.fetch(:security_updates_only, false) ? true : false,
+            release_age_days: cooldown_release_age_days
           ),
           T.nilable(Dependabot::NpmAndYarn::FileUpdater::YarnLockfileUpdater)
         )
@@ -453,7 +564,9 @@ module Dependabot
             dependencies: dependencies,
             dependency_files: dependency_files,
             repo_contents_path: repo_contents_path,
-            credentials: credentials
+            credentials: credentials,
+            security_updates_only: options.fetch(:security_updates_only, false) ? true : false,
+            release_age_days: cooldown_release_age_days
           ),
           T.nilable(Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater)
         )
@@ -469,7 +582,9 @@ module Dependabot
           lockfile: file,
           dependencies: dependencies,
           dependency_files: dependency_files,
-          credentials: credentials
+          credentials: credentials,
+          security_updates_only: options.fetch(:security_updates_only, false) ? true : false,
+          release_age_days: cooldown_release_age_days
         )
       end
 

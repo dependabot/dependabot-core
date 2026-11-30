@@ -54,24 +54,22 @@ internal static class SdkProjectDiscovery
         "web.config",
     };
 
-    // these are the targets that are necessary to evaluate for a single restore operation
-    private static readonly ImmutableArray<string> SingleRestoreTargetNames =
+    private static readonly ImmutableArray<string> DiscoveryTargetNames =
     [
-        "Restore",
         "ResolveProjectReferences",
         "GenerateBuildDependencyFile"
     ];
 
-    // these targets are required to evaluate a legacy project with a single operation
-    private static readonly ImmutableArray<string> LegacyProjectSingleRestoreTargetNames = ["ResolveProjectReferences"];
+    private static readonly ImmutableArray<string> LegacyProjectDiscoveryTargetNames = ["ResolveProjectReferences"];
+
+    private const string TargetFrameworksPropertyName = "TargetFrameworks";
 
     // this property evaluates to a version number in an SDK-style project and is unset or empty otherwise
     private const string NETCoreSdkVersionPropertyName = "NETCoreSdkVersion";
 
-    // this seems to be the maximum number of TFMs that can be restored in parallel without running into race conditions
-    private const int MaximumParallelTargetFrameworkRestores = 2;
+    private const int MaximumParallelTargetFrameworkEvaluations = 2;
 
-    public static async Task<ImmutableArray<ProjectDiscoveryResult>> DiscoverAsync(string repoRootPath, string workspacePath, string startingProjectPath, ExperimentsManager experimentsManager, ILogger logger)
+    public static async Task<ImmutableArray<ProjectDiscoveryResult>> DiscoverAsync(string repoRootPath, string workspacePath, string startingProjectPath, ExperimentsManager experimentsManager, string? solutionDir, ILogger logger)
     {
         var extension = Path.GetExtension(startingProjectPath)?.ToLowerInvariant();
         switch (extension)
@@ -119,54 +117,93 @@ internal static class SdkProjectDiscovery
         Dictionary<string, HashSet<string>> additionalFiles = new(PathComparer.Instance);
         //    projectPath  additionalFiles
 
+        var startingProjectProperties = await MSBuildHelper.GetProjectPropertiesAsync(
+            startingProjectPath,
+            [TargetFrameworksPropertyName, NETCoreSdkVersionPropertyName],
+            logger
+        );
+        var projectTfms = MSBuildHelper.ParseProjectTargetFrameworks(startingProjectProperties?.GetValueOrDefault(TargetFrameworksPropertyName));
+        var netCoreSdkVersionValue = startingProjectProperties?.GetValueOrDefault(NETCoreSdkVersionPropertyName);
+        var isLegacyProject = string.IsNullOrEmpty(netCoreSdkVersionValue);
+        var requiredTargets = isLegacyProject
+            ? LegacyProjectDiscoveryTargetNames
+            : DiscoveryTargetNames;
+
         // due to how MSBuild handles multi-TFM projects with target platforms we may need to process each TFM separately
         // we detect that by determining if there are multiple target frameworks specified and if any of them have a platform suffix (e.g., `-windows`, `-android`, etc)
         // alternately, if there are too many target frameworks specified, they must be handled individually
-        var projectTfms = await MSBuildHelper.GetProjectTargetFrameworksAsync(startingProjectPath, logger);
         var hasPlatformTfms = projectTfms.Any(tfm => tfm.Contains('-'));
-        var requiresIndividualRestores = hasPlatformTfms || projectTfms.Length > MaximumParallelTargetFrameworkRestores;
-        if (!requiresIndividualRestores)
+        var requiresIndividualEvaluations = hasPlatformTfms || projectTfms.Length > MaximumParallelTargetFrameworkEvaluations;
+        var useDirectEvaluation = requiresIndividualEvaluations;
+        if (!requiresIndividualEvaluations)
         {
-            logger.Info($"Performing single restore for project {startingProjectPath}");
-            projectTfms = [string.Empty]; // a single restore can handle everything, but we need to loop at least once and an empty TFM is our signal to not specify anything
+            logger.Info($"Performing single evaluation for project {startingProjectPath}");
+            projectTfms = [string.Empty]; // an empty TFM lets the outer build evaluate all target frameworks
+            var actualTargets = await MSBuildHelper.GetProjectTargetsAsync(startingProjectPath, logger);
+            useDirectEvaluation = requiredTargets.All(actualTargets.Contains);
         }
         else
         {
-            logger.Info($"Performing individual restores for project {startingProjectPath} using target frameworks {string.Join(", ", projectTfms)}");
+            logger.Info($"Performing individual evaluations for project {startingProjectPath} using target frameworks {string.Join(", ", projectTfms)}");
+        }
+
+        var commonArgs = new List<string>() { startingProjectPath };
+        commonArgs.Add($"/p:ProjectReferenceBuildTargets=\"{string.Join(";", requiredTargets)}\"");
+        var dependencyDiscoveryTargetingPacksPropsPath = MSBuildHelper.GetFileFromRuntimeDirectory("DependencyDiscoveryTargetingPacks.props");
+        var dependencyDiscoveryTargetsPath = MSBuildHelper.GetFileFromRuntimeDirectory("DependencyDiscovery.targets");
+        commonArgs.Add($"/p:CustomBeforeMicrosoftCommonProps={dependencyDiscoveryTargetingPacksPropsPath}");
+        commonArgs.Add($"/p:CustomAfterMicrosoftCommonCrossTargetingTargets={dependencyDiscoveryTargetsPath}");
+        commonArgs.Add($"/p:CustomAfterMicrosoftCommonTargets={dependencyDiscoveryTargetsPath}");
+        if (solutionDir is not null)
+        {
+            var normalizedSolutionDir = $"{solutionDir.TrimEnd('/', Path.DirectorySeparatorChar)}/";
+            commonArgs.Add($"/p:SolutionDir={normalizedSolutionDir}");
+        }
+        commonArgs.Add("/p:TreatWarningsAsErrors=false");
+        commonArgs.Add("/p:MSBuildTreatWarningsAsErrors=false");
+
+        async Task<(int ExitCode, string Output, string Error)> RunMSBuildAsync(List<string> args)
+        {
+            var result = await ProcessEx.RunDotnetMSBuildSafelyAsync(args, startingProjectDirectory);
+            if (result.ExitCode != 0 && result.Output.Contains("error : Object reference not set to an instance of an object."))
+            {
+                // https://github.com/NuGet/Home/issues/11761#issuecomment-1105218996
+                args.Add("/RestoreProperty:__Unused__=__Unused__");
+                result = await ProcessEx.RunDotnetMSBuildSafelyAsync(args, startingProjectDirectory);
+            }
+
+            MSBuildHelper.ThrowOnError(result.Output);
+            MSBuildHelper.ThrowOnError(result.Error);
+            return result;
+        }
+
+        if (!isLegacyProject)
+        {
+            // Restore the graph before inner builds introduce a TargetFramework global property.
+            var (exitCode, stdOut, stdErr) = await RunMSBuildAsync([.. commonArgs, "/t:Restore"]);
+            if (exitCode != 0)
+            {
+                logger.Warn($"Error restoring dependencies.\nSTDOUT:\n{stdOut}\nSTDERR:\n{stdErr}");
+                if (stdErr.Contains("A compatible .NET SDK was not found."))
+                {
+                    throw new Exception("Missing SDK, check global.json locations vs. job directories.");
+                }
+            }
         }
 
         foreach (var tfm in projectTfms)
         {
-            var isIndividualTfmRestore = !string.IsNullOrEmpty(tfm);
+            var isIndividualTfmEvaluation = !string.IsNullOrEmpty(tfm);
 
             // create a binlog
             var binLogPath = Path.Combine(Path.GetTempPath(), $"msbuild_{Guid.NewGuid():d}.binlog");
             try
             {
-                // when using single restore, we can directly invoke the relevant targets...
-                var args = new List<string>() { startingProjectPath };
+                var args = new List<string>(commonArgs);
 
-                // ...but determining what the relevant targets are can be complicated
-
-                // For SDK-style projects  the targets `Restore`, `ResolveProjectReferences`, and `GenerateBuildDependencyFile`
-                // are necessary.  If the project has a single target framework, those magic targets will all be present and can
-                // be directly invoked, but if the project has multiple target frameworks, those targets will _NOT_ be directly
-                // present and we instead have to invoke the `Build` target and specify the three magic values as `InnerTargets`.
-
-                // If the project is legacy then those three magic targets will not be present, but we shouldn't use the `Build`
-                // and `InnerTargets` trick because that's an SDK-only mechanism, so we instead only need to invoke
-                // `ResolveProjectReferences` to gather all `PackageReference` items and further down we re-build the transitive
-                // dependency set.  Without the legacy project check, we could incorrectly invoke `Build` which eventually tries
-                // to call `csc.exe` which is unnecessary and can be slow.
-                var netCoreSdkVersionValue = await MSBuildHelper.GetProjectPropertyAsync(startingProjectPath, NETCoreSdkVersionPropertyName, logger);
-                var isLegacyProject = string.IsNullOrEmpty(netCoreSdkVersionValue);
-                var requiredTargets = isLegacyProject
-                    ? LegacyProjectSingleRestoreTargetNames
-                    : SingleRestoreTargetNames;
-
-                var actualTargets = await MSBuildHelper.GetProjectTargetsAsync(startingProjectPath, logger);
-                var useDirectRestore = requiredTargets.All(actualTargets.Contains);
-                if (useDirectRestore || isIndividualTfmRestore)
+                // Cross-targeting SDK builds dispatch discovery targets through InnerTargets.
+                // Legacy projects must invoke their targets directly to avoid compiling them.
+                if (useDirectEvaluation)
                 {
                     // directly call the required targets
                     args.Add($"/t:{string.Join(",", requiredTargets)}");
@@ -178,39 +215,28 @@ internal static class SdkProjectDiscovery
                     args.Add($"/p:InnerTargets=\"{string.Join(";", requiredTargets)}\"");
                 }
 
-                // inject various props and targets to help with discovery
-                var dependencyDiscoveryTargetingPacksPropsPath = MSBuildHelper.GetFileFromRuntimeDirectory("DependencyDiscoveryTargetingPacks.props");
-                var dependencyDiscoveryTargetsPath = MSBuildHelper.GetFileFromRuntimeDirectory("DependencyDiscovery.targets");
-                args.Add($"/p:CustomBeforeMicrosoftCommonProps={dependencyDiscoveryTargetingPacksPropsPath}");
-                args.Add($"/p:CustomAfterMicrosoftCommonCrossTargetingTargets={dependencyDiscoveryTargetsPath}");
-                args.Add($"/p:CustomAfterMicrosoftCommonTargets={dependencyDiscoveryTargetsPath}");
-
-                if (isIndividualTfmRestore)
+                if (isIndividualTfmEvaluation)
                 {
                     args.Add($"/p:TargetFramework={tfm}");
                 }
 
-                // if using CPM and a project also sets TreatWarningsAsErrors to true, this can cause discovery to fail; explicitly don't allow that
-                args.Add("/p:TreatWarningsAsErrors=false");
-                args.Add("/p:MSBuildTreatWarningsAsErrors=false");
                 args.Add($"/bl:{binLogPath}");
 
-                var (exitCode, stdOut, stdErr) = await ProcessEx.RunDotnetMSBuildSafelyAsync(args, startingProjectDirectory);
-                if (exitCode != 0 && stdOut.Contains("error : Object reference not set to an instance of an object."))
-                {
-                    // https://github.com/NuGet/Home/issues/11761#issuecomment-1105218996
-                    // Due to a bug in NuGet, there can be a null reference exception thrown and adding this command line argument will work around it,
-                    // but this argument can't always be added; it can cause problems in other instances, so we're taking the approach of not using it
-                    // unless we have to.
-                    args.Add("/RestoreProperty:__Unused__=__Unused__");
-                    (exitCode, stdOut, stdErr) = await ProcessEx.RunDotnetMSBuildSafelyAsync(args, startingProjectDirectory);
-                }
-
-                MSBuildHelper.ThrowOnError(stdOut);
+                var (exitCode, stdOut, stdErr) = await RunMSBuildAsync(args);
                 if (exitCode != 0)
                 {
                     // log error, but still try to resolve what we can
                     logger.Warn($"  Error determining dependencies from `{startingProjectPath}`:\nSTDOUT:\n{stdOut}\nSTDERR:\n{stdErr}");
+                }
+
+                if (!File.Exists(binLogPath))
+                {
+                    if (stdErr.Contains("A compatible .NET SDK was not found."))
+                    {
+                        throw new Exception("Missing SDK, check global.json locations vs. job directories.");
+                    }
+
+                    throw new FileNotFoundException("Dependency discovery didn't produce a log file.");
                 }
 
                 var buildRoot = BinaryLog.ReadBuild(binLogPath);
@@ -435,6 +461,7 @@ internal static class SdkProjectDiscovery
                 packagesPerProject,
                 explicitPackageVersionsPerProject,
                 experimentsManager,
+                solutionDir,
                 logger
             );
         }
@@ -513,6 +540,12 @@ internal static class SdkProjectDiscovery
             {
                 if (propertiesForProject.TryGetValue("ProjectAssetsFile", out var assetsFilePath))
                 {
+                    if (!File.Exists(assetsFilePath))
+                    {
+                        // A failed restore can leave no assets; retain dependencies discovered from the build.
+                        return null;
+                    }
+
                     var assetsContent = File.ReadAllText(assetsFilePath);
                     var assets = JsonDocument.Parse(assetsContent).RootElement;
                     return assets;
@@ -630,7 +663,113 @@ internal static class SdkProjectDiscovery
                 .ThenBy(d => d.Version)
                 .ToImmutableArray();
 
-            // others
+            // extract dependency graph from project.assets.json
+            var dependencyGraphBuilder = new Dictionary<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase);
+            if (assetsJson.Value is { } assetsForGraph &&
+                assetsForGraph.TryGetProperty("targets", out var graphTargets))
+            {
+                foreach (var tfmObject in graphTargets.EnumerateObject())
+                {
+                    // Build a complete lookup of package name -> resolved version for this TFM.
+                    // This must be a separate pass because the dependency resolution below needs to
+                    // look up any package by name, including ones that appear later in the enumeration.
+                    var resolvedVersions = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var packageObject in tfmObject.Value.EnumerateObject())
+                    {
+                        var parts = packageObject.Name.Split('/');
+                        if (parts.Length == 2)
+                        {
+                            resolvedVersions[parts[0]] = parts[1];
+                        }
+                    }
+
+                    // Now that all resolved versions are known, build the dependency graph edges.
+                    foreach (var packageObject in tfmObject.Value.EnumerateObject())
+                    {
+                        var parts = packageObject.Name.Split('/');
+                        if (parts.Length == 2)
+                        {
+                            var packageName = parts[0];
+                            var packageVersion = parts[1];
+                            var graphKey = $"{packageName}/{packageVersion}";
+                            var depEntries = packageObject.Value.TryGetProperty("dependencies", out var deps)
+                                ? deps.EnumerateObject()
+                                    .Where(d => resolvedVersions.ContainsKey(d.Name))
+                                    .Select(d => $"{d.Name}/{resolvedVersions[d.Name]}")
+                                : [];
+                            if (!dependencyGraphBuilder.TryGetValue(graphKey, out var existing))
+                            {
+                                dependencyGraphBuilder[graphKey] = depEntries
+                                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                                    .ToImmutableArray();
+                            }
+                            else
+                            {
+                                dependencyGraphBuilder[graphKey] = existing
+                                    .Union(depEntries, StringComparer.OrdinalIgnoreCase)
+                                    .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                                    .ToImmutableArray();
+                            }
+                        }
+                    }
+                }
+            }
+
+            var dependencyGraph = dependencyGraphBuilder.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase);
+
+            var frameworkFallbacks = ImmutableDictionary.CreateBuilder<string, TargetFrameworkFallback>(StringComparer.OrdinalIgnoreCase);
+            var centralVersionsByFramework = ImmutableDictionary.CreateBuilder<string, ImmutableDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            var versionOverridesByFramework = ImmutableDictionary.CreateBuilder<string, ImmutableDictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+            if (assetsJson.Value is { } assetsForFallbacks &&
+                assetsForFallbacks.TryGetProperty("project", out var restoreProject) &&
+                restoreProject.TryGetProperty("frameworks", out var restoreFrameworks))
+            {
+                foreach (var restoreFramework in restoreFrameworks.EnumerateObject())
+                {
+                    var targetFramework = restoreFramework.Value.TryGetProperty("targetAlias", out var alias)
+                        ? alias.GetString() ?? restoreFramework.Name
+                        : restoreFramework.Name;
+                    var evaluatedCentralVersions = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.OrdinalIgnoreCase);
+                    if (restoreFramework.Value.TryGetProperty("centralPackageVersions", out var centralVersions))
+                    {
+                        foreach (var centralVersion in centralVersions.EnumerateObject())
+                        {
+                            if (centralVersion.Value.GetString() is { } versionRange)
+                            {
+                                evaluatedCentralVersions[centralVersion.Name] = versionRange;
+                            }
+                        }
+                    }
+
+                    centralVersionsByFramework[targetFramework] = evaluatedCentralVersions.ToImmutable();
+                    var evaluatedVersionOverrides = ImmutableDictionary.CreateBuilder<string, string>(StringComparer.OrdinalIgnoreCase);
+                    if (restoreFramework.Value.TryGetProperty("dependencies", out var directDependencies))
+                    {
+                        foreach (var directDependency in directDependencies.EnumerateObject())
+                        {
+                            if (directDependency.Value.TryGetProperty("versionOverride", out var versionOverride) &&
+                                versionOverride.GetString() is { } overrideRange)
+                            {
+                                evaluatedVersionOverrides[directDependency.Name] = overrideRange;
+                            }
+                        }
+                    }
+
+                    versionOverridesByFramework[targetFramework] = evaluatedVersionOverrides.ToImmutable();
+                    if (restoreFramework.Value.TryGetProperty("imports", out var imports))
+                    {
+                        var fallbackImports = imports.EnumerateArray()
+                            .Select(import => import.GetString())
+                            .OfType<string>()
+                            .ToImmutableArray();
+                        var assetTargetFallback = restoreFramework.Value.TryGetProperty("assetTargetFallback", out var assetFallback)
+                            && assetFallback.ValueKind == JsonValueKind.True;
+                        frameworkFallbacks[targetFramework] = new(fallbackImports, assetTargetFallback);
+                    }
+                }
+            }
+
+            // other values
             var projectProperties = resolvedProperties[projectPath];
             var referenced = referencedProjects.GetOrAdd(projectPath, () => new(PathComparer.Instance))
                 .Select(p => Path.GetRelativePath(projectFullDirectory, p).NormalizePathToUnix())
@@ -643,23 +782,68 @@ internal static class SdkProjectDiscovery
                 .Select(p => p.NormalizePathToUnix())
                 .OrderBy(p => p)
                 .ToImmutableArray();
-            var useCpmTransitivePinning =
-                projectProperties.TryGetValue("ManagePackageVersionsCentrally", out var useCpmString) &&
-                bool.TryParse(useCpmString, out var useCpm) &&
-                useCpm &&
-                projectProperties.TryGetValue("CentralPackageTransitivePinningEnabled", out var useTransitivePinningString) &&
-                bool.TryParse(useTransitivePinningString, out var useTransitivePinning) &&
-                useTransitivePinning;
+
+            // package management special values
+            var projectLevelCpm = GetBooleanPropertyFromProjectProperties(projectProperties, "ManagePackageVersionsCentrally");
+            var projectLevelCpmWithPinning =
+                projectLevelCpm &&
+                GetBooleanPropertyFromProjectProperties(projectProperties, "CentralPackageTransitivePinningEnabled");
+            var centralPackageVersions = GetBooleanPropertyFromProjectProperties(projectProperties, "UsingMicrosoftCentralPackageVersionsSdk");
+            var packageManagementKind =
+                projectLevelCpmWithPinning ? PackageManagementKind.CentralPackageManagementWithTransitivePinning :
+                projectLevelCpm ? PackageManagementKind.CentralPackageManagement :
+                centralPackageVersions ? PackageManagementKind.CentralPackageVersions :
+                PackageManagementKind.Default;
+            var packageManagementFile = packageManagementKind switch
+            {
+                PackageManagementKind.CentralPackageVersions => GetStringPropertyFromProjectProperties(projectProperties, "CentralPackagesFile"),
+                PackageManagementKind.CentralPackageManagement or
+                PackageManagementKind.CentralPackageManagementWithTransitivePinning => GetStringPropertyFromProjectProperties(projectProperties, "DirectoryPackagesPropsPath"),
+                _ => null,
+            };
+
+            // If a repo has an incomplete setup of package management, it's possible we detect it but then get an
+            // empty string for the special file path.  The fix is to explicitly check for that and not just a null
+            // value.  A check below will then autocorrect to default package management since that's what's really
+            // being used.
+            if (!string.IsNullOrWhiteSpace(packageManagementFile))
+            {
+                packageManagementFile = Path.GetRelativePath(projectFullDirectory, packageManagementFile).NormalizePathToUnix();
+            }
+
+            if (packageManagementKind != PackageManagementKind.Default && string.IsNullOrWhiteSpace(packageManagementFile))
+            {
+                logger.Warn($"Project [{projectRelativePath}] detected package management kind of {packageManagementKind} but no package management file found; forcing management kind to {PackageManagementKind.Default}.");
+                packageManagementKind = PackageManagementKind.Default;
+            }
+
+            // check for NoWarn containing NU1701
+            var noWarnValue = GetStringPropertyFromProjectProperties(projectProperties, "NoWarn");
+            var hasNoWarnNU1701 = false;
+            if (noWarnValue is not null)
+            {
+                var noWarnCodes = noWarnValue.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                if (noWarnCodes.Contains("NU1701", StringComparer.OrdinalIgnoreCase))
+                {
+                    hasNoWarnNU1701 = true;
+                }
+            }
 
             var projectDiscoveryResult = new ProjectDiscoveryResult()
             {
                 FilePath = projectRelativePath,
                 Dependencies = dependencies,
                 TargetFrameworks = tfms,
+                TargetFrameworkFallbacks = frameworkFallbacks.ToImmutable(),
+                CentralPackageVersions = centralVersionsByFramework.ToImmutable(),
+                PackageReferenceVersionOverrides = versionOverridesByFramework.ToImmutable(),
                 ReferencedProjectPaths = referenced,
                 ImportedFiles = imported,
                 AdditionalFiles = additional,
-                CentralPackageTransitivePinningEnabled = useCpmTransitivePinning,
+                PackageManagementKind = packageManagementKind,
+                PackageManagementSpecialFileRelativePath = packageManagementFile,
+                HasNoWarnNU1701 = hasNoWarnNU1701,
+                DependencyGraph = dependencyGraph,
             };
             projectDiscoveryResults.Add(projectDiscoveryResult);
         }
@@ -697,6 +881,7 @@ internal static class SdkProjectDiscovery
         Dictionary<string, Dictionary<string, Dictionary<string, string>>> packagesPerProject,
         Dictionary<string, Dictionary<string, Dictionary<string, string>>> explicitPackageVersionsPerProject,
         ExperimentsManager experimentsManager,
+        string? solutionDir,
         ILogger logger
     )
     {
@@ -719,8 +904,14 @@ internal static class SdkProjectDiscovery
 
             var tempProjectPath = await MSBuildHelper.CreateTempProjectAsync(tempDirectory, repoRootPath, projectPath, targetFrameworks, topLevelDependencies, logger);
             var tempProjectDirectory = Path.GetDirectoryName(tempProjectPath)!;
-            var rediscoveredDependencies = await DiscoverAsync(tempProjectDirectory, tempProjectDirectory, tempProjectPath, experimentsManager, logger);
-            var rediscoveredDependenciesForThisProject = rediscoveredDependencies.Single(); // we started with a single temp project, this will be the only result
+            var rediscoveredDependencies = await DiscoverAsync(tempProjectDirectory, tempProjectDirectory, tempProjectPath, experimentsManager, solutionDir, logger);
+            var tempProjectFileName = Path.GetFileName(tempProjectPath);
+            var rediscoveredDependenciesForThisProject = rediscoveredDependencies.FirstOrDefault(r => PathComparer.Instance.Equals(r.FilePath, tempProjectFileName));
+            if (rediscoveredDependenciesForThisProject is null)
+            {
+                logger.Warn($"Unable to rediscover packages for legacy project {projectPath}; using original package set.");
+                return packagesPerProject;
+            }
 
             // re-build packagesPerProject
             var rebuiltPackagesPerProject = packagesPerProject.ToDictionary(PathComparer.Instance); // shallow copy
@@ -958,5 +1149,17 @@ internal static class SdkProjectDiscovery
         }
 
         return tfm;
+    }
+
+    private static bool GetBooleanPropertyFromProjectProperties(Dictionary<string, string> projectProperties, string propertyName)
+    {
+        return projectProperties.TryGetValue(propertyName, out var propertyStringValue) &&
+            bool.TryParse(propertyStringValue, out var propertyValue) &&
+            propertyValue;
+    }
+
+    private static string? GetStringPropertyFromProjectProperties(Dictionary<string, string> projectProperties, string propertyName)
+    {
+        return projectProperties.TryGetValue(propertyName, out var propertyValue) ? propertyValue : null;
     }
 }
