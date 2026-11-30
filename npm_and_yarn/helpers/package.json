@@ -34,7 +34,7 @@
     "eslint": "^10.8.1",
     "eslint-config-prettier": "^10.1.8",
     "globals": "^17.11.0",
-    "jest": "^30.4.2",
+    "jest": "^30.5.2",
     "prettier": "^3.9.6",
     "ts-jest": "^29.4.12",
     "typescript": "^5.8.0",
