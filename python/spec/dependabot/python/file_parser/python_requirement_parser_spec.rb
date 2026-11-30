@@ -97,6 +97,61 @@ RSpec.describe Dependabot::Python::FileParser::PythonRequirementParser do
       end
     end
 
+    context "with a setup.cfg file" do
+      let(:files) { [setup_cfg] }
+      let(:setup_cfg) do
+        Dependabot::DependencyFile.new(name: "setup.cfg", content: setup_cfg_body)
+      end
+      let(:setup_cfg_body) { "[options]\npython_requires = >=3.11,<3.12\n" }
+
+      it { is_expected.to eq([">=3.11,<3.12"]) }
+
+      context "without python_requires" do
+        let(:setup_cfg_body) { "[options]\ninstall_requires = django\n" }
+
+        it { is_expected.to eq([]) }
+      end
+
+      context "with an invalid requirement" do
+        let(:setup_cfg_body) { "[options]\npython_requires = invalid\n" }
+
+        it { is_expected.to eq([]) }
+      end
+
+      context "with an empty requirement" do
+        let(:setup_cfg_body) { "[options]\npython_requires = \n" }
+
+        it { is_expected.to eq([]) }
+      end
+
+      context "with python_requires outside the options section" do
+        let(:setup_cfg_body) { "[options]\ninstall_requires = django\n[metadata]\npython_requires = >=3.11\n" }
+
+        it { is_expected.to eq([]) }
+      end
+
+      context "with a commented-out requirement" do
+        let(:setup_cfg_body) { "[options]\n# python_requires = >=3.11\n" }
+
+        it { is_expected.to eq([]) }
+      end
+
+      context "with whitespace and a colon separator" do
+        let(:setup_cfg_body) { "[options]\n  Python_Requires : >=3.11, <3.12 \r\n" }
+
+        it { is_expected.to eq([">=3.11, <3.12"]) }
+      end
+
+      context "with a Python requirement in setup.py as well" do
+        let(:files) { [setup_cfg, setup_py] }
+        let(:setup_py) do
+          Dependabot::DependencyFile.new(name: "setup.py", content: 'setup(python_requires=">=3.12")')
+        end
+
+        it { is_expected.to eq([">=3.12", ">=3.11,<3.12"]) }
+      end
+    end
+
     context "with a pyproject.toml file" do
       let(:files) { [pyproject] }
       let(:pyproject) do

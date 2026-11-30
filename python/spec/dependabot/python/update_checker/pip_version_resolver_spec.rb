@@ -83,6 +83,30 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       it { is_expected.to eq(Gem::Version.new("3.2.4")) }
     end
 
+    context "with a Python constraint in setup.cfg" do
+      let(:dependency_files) { [requirements_file, setup_cfg] }
+      let(:requirements_file) do
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: "Django==5.2.0\n")
+      end
+      let(:setup_cfg) do
+        Dependabot::DependencyFile.new(name: "setup.cfg", content: "[options]\npython_requires = >=3.11,<3.12\n")
+      end
+      let(:dependency_version) { "5.2.0" }
+      let(:dependency_requirements) do
+        [{ file: "requirements.txt", requirement: "==5.2.0", groups: [], source: nil }]
+      end
+      let(:pypi_response) do
+        <<~HTML
+          <html><body>
+          <a href="https://files.pythonhosted.org/Django-5.2.1.tar.gz" data-requires-python="&gt;=3.10">Django-5.2.1.tar.gz</a>
+          <a href="https://files.pythonhosted.org/Django-6.0.tar.gz" data-requires-python="&gt;=3.12">Django-6.0.tar.gz</a>
+          </body></html>
+        HTML
+      end
+
+      it { is_expected.to eq(Gem::Version.new("5.2.1")) }
+    end
+
     context "with a .python-version file" do
       let(:dependency_files) { [requirements_file, python_version_file] }
       let(:python_version_content) { "3.11.0\n" }
