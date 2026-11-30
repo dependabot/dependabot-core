@@ -145,7 +145,7 @@ module Dependabot
     YARNRC_ENV_NOT_FOUND_REGEX = /Usage Error: Environment variable not found \((?<token>.*)\) in (?<filename>.*?) /
     YARNRC_EAI_AGAIN = /getaddrinfo EAI_AGAIN/
     YARNRC_ENOENT = /Internal Error: ENOENT/
-    YARNRC_ENOENT_REGEX = /Internal Error: ENOENT: no such file or directory, stat '(?<filename>.*?)'/
+    YARNRC_ENOENT_REGEX = /Internal Error: ENOENT: no such file or directory, (?:\w+) '(?<filename>.*?)'/
 
     # if not package found with specified version
     YARN_PACKAGE_NOT_FOUND = /MessageError: Couldn't find any versions for "(?<pkg>.*?)" that matches "(?<ver>.*?)"/
@@ -579,12 +579,11 @@ module Dependabot
           patterns: [YARNRC_ENOENT],
           handler: lambda { |message, _error, _params|
             error_message = message.gsub(/[[:space:]]+/, " ").strip
-            filename = error_message.match(YARNRC_ENOENT_REGEX).named_captures["filename"]
+            filename = error_message.match(YARNRC_ENOENT_REGEX)&.named_captures&.fetch("filename", nil)
 
-            Dependabot::DependencyFileNotResolvable.new(
-              "Internal error while resolving dependency." \
-              "File not found \"#{filename.split('/').last}\""
-            )
+            message = "Internal error while resolving dependency."
+            message += "File not found \"#{filename.split('/').last}\"" if filename && !filename.empty?
+            Dependabot::DependencyFileNotResolvable.new(message)
           },
           in_usage: false,
           matchfn: nil
