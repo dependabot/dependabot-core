@@ -6,6 +6,7 @@ require "open3"
 require "dependabot/errors"
 require "dependabot/shared_helpers"
 require "dependabot/python/file_parser"
+require "dependabot/python/native_helpers"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/requirement"
 
@@ -152,12 +153,15 @@ module Dependabot
           content = dependency_files.find { |f| f.name == "setup.cfg" }&.content
           return unless content
 
-          options = content.split(/(?=^[ \t]*\[)/).find { |section| section.match?(/\A[ \t]*\[options\]/) }
-          req = options&.match(/^[ \t]*python_requires[ \t]*[=:][ \t]*(?<req>[^\r\n]*)/i)&.[](:req)&.strip
-          return if req.nil? || req.empty?
+          requirement = SharedHelpers.run_helper_subprocess(
+            command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
+            function: "parse_setup_cfg_python_requirement",
+            args: [content]
+          )
+          return unless requirement.is_a?(String)
 
-          requirement_class.new(req.split(","))
-          req
+          requirement_class.new(requirement)
+          requirement
         rescue Gem::Requirement::BadRequirementError
           nil
         end

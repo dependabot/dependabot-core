@@ -142,6 +142,42 @@ RSpec.describe Dependabot::Python::FileParser::PythonRequirementParser do
         it { is_expected.to eq([">=3.11, <3.12"]) }
       end
 
+      context "with a multiline requirement" do
+        let(:setup_cfg_body) { "[options]\npython_requires = >=3.11,\n    <3.12\n" }
+
+        it { is_expected.to eq([">=3.11, <3.12"]) }
+      end
+
+      context "with the requirement on the following line" do
+        let(:setup_cfg_body) { "[options]\npython_requires =\n    >=3.11,<3.12\n" }
+
+        it { is_expected.to eq([">=3.11,<3.12"]) }
+      end
+
+      context "with a dependency named python_requires" do
+        let(:setup_cfg_body) { "[options]\ninstall_requires =\n    python_requires==3.11\n" }
+
+        it { is_expected.to eq([]) }
+      end
+
+      context "with a continuation that resembles a Python requirement" do
+        let(:setup_cfg_body) { "[options]\ninstall_requires = django\n  python_requires = >=3.11,<3.12\n" }
+
+        it { is_expected.to eq([]) }
+      end
+
+      context "with a bare version that is not a valid specifier" do
+        let(:setup_cfg_body) { "[options]\npython_requires = 3.11\n" }
+
+        it { is_expected.to eq([]) }
+      end
+
+      context "with malformed configuration" do
+        let(:setup_cfg_body) { "[options]\npython_requires = >=3.11\npython_requires = <3.12\n" }
+
+        it { is_expected.to eq([]) }
+      end
+
       context "with a Python requirement in setup.py as well" do
         let(:files) { [setup_cfg, setup_py] }
         let(:setup_py) do
