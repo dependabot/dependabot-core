@@ -439,12 +439,12 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
     it "checks the local npm binary directly instead of Corepack's unqualified default" do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-        .with("npm -v", fingerprint: "npm -v")
+        .with("npm -v", fingerprint: "npm -v", stderr_to_stdout: false)
         .and_return("12.2.0\n")
 
       expect(described_class.npm_version).to eq(Dependabot::NpmAndYarn::Version.new("12.2.0"))
       expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
-        .with("npm -v", fingerprint: "npm -v")
+        .with("npm -v", fingerprint: "npm -v", stderr_to_stdout: false)
     end
   end
 
@@ -617,8 +617,20 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
                "You can find the latest version at https://nodejs.org/.\n12.2.0\n"
       allow(described_class).to receive(:node_env).and_return(nil)
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-        .with("npm -v", fingerprint: "npm -v")
+        .with("npm -v", fingerprint: "npm -v", stderr_to_stdout: false)
         .and_return(output)
+
+      expect(described_class.local_package_manager_version("npm")).to eq("12.2.0")
+    end
+
+    it "parses stdout when stderr contains a warning split across reads" do
+      script = '$stderr.write("Warning: " + ("x" * 131_072)); puts "12.2.0"'
+      allow(described_class).to receive(:node_env).and_return(nil)
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+        .with("npm -v", any_args)
+        .and_wrap_original do |run_command, _command, **options|
+          run_command.call([RbConfig.ruby, "-e", script], **options)
+        end
 
       expect(described_class.local_package_manager_version("npm")).to eq("12.2.0")
     end
@@ -1246,7 +1258,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         # Mock for `local_package_manager_version("npm")`
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
           "npm -v",
-          fingerprint: "npm -v"
+          fingerprint: "npm -v",
+          stderr_to_stdout: false
         ).and_return("10.8.2")
 
         # Mock for `package_manager_activate("npm", "10.8.2")`
@@ -1301,7 +1314,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         # Mock for `local_package_manager_version("npm")`
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
           "npm -v",
-          fingerprint: "npm -v"
+          fingerprint: "npm -v",
+          stderr_to_stdout: false
         ).and_return("10.8.2")
 
         # Mock for `package_manager_version("npm")`
@@ -1367,10 +1381,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         ).and_return("10.0.0")
 
         # It must not fall back to the locally installed npm version
-        expect(Dependabot::SharedHelpers).not_to receive(:run_shell_command).with(
-          "npm -v",
-          fingerprint: "npm -v"
-        )
+        expect(Dependabot::SharedHelpers).not_to receive(:run_shell_command).with("npm -v", any_args)
 
         result = described_class.install("npm", "10.0.0", env: private_registry_env)
         expect(result).to eq("10.0.0")
@@ -1387,7 +1398,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         # Fallback: npm -v returns the container's installed version
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
           "npm -v",
-          fingerprint: "npm -v"
+          fingerprint: "npm -v",
+          stderr_to_stdout: false
         ).and_return("11.9.0")
 
         # Fallback must use the same private registry env vars

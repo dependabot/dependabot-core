@@ -1107,6 +1107,7 @@ module Dependabot
         output = Dependabot::SharedHelpers.run_shell_command(
           "#{name} -v",
           fingerprint: "#{name} -v",
+          stderr_to_stdout: false,
           **(env ? { env: env } : {})
         )
         version = version_from_output(output)
