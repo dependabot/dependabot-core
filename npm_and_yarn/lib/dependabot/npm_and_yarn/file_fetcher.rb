@@ -85,6 +85,12 @@ module Dependabot
 
       sig { override.returns(T::Array[DependencyFile]) }
       def fetch_files # rubocop:disable Metrics/AbcSize, Metrics/PerceivedComplexity
+        patterns = begin
+          parsed_package_json.workspace_patterns
+        rescue TypeError => e
+          raise Dependabot::DependencyFileNotParseable.new(package_json.path, e.message)
+        end
+
         Helpers.dependency_files = node_runtime_files
         raise_if_bun_lock_misconfigured_as_npm!
 
@@ -94,7 +100,7 @@ module Dependabot
         fetched_files += yarn_files if yarn_version
         fetched_files += pnpm_files if pnpm_version
         fetched_files += lerna_files
-        fetched_files += workspace_package_jsons
+        fetched_files += workspace_package_jsons(patterns)
         fetched_files += path_dependencies(fetched_files)
 
         # When no package manager version is detected at all (no lockfile, no
@@ -479,9 +485,9 @@ module Dependabot
         @lerna_json = T.let(fetch_support_file(LERNA_JSON_FILENAME), T.nilable(DependencyFile))
       end
 
-      sig { returns(T::Array[DependencyFile]) }
-      def workspace_package_jsons
-        @workspace_package_jsons ||= T.let(fetch_workspace_package_jsons, T.nilable(T::Array[DependencyFile]))
+      sig { params(patterns: T::Array[String]).returns(T::Array[DependencyFile]) }
+      def workspace_package_jsons(patterns)
+        @workspace_package_jsons ||= T.let(fetch_workspace_package_jsons(patterns), T.nilable(T::Array[DependencyFile]))
       end
 
       sig { returns(T::Array[DependencyFile]) }
@@ -630,14 +636,8 @@ module Dependabot
         [parts.join("/"), value]
       end
 
-      sig { returns(T::Array[DependencyFile]) }
-      def fetch_workspace_package_jsons
-        patterns = begin
-          parsed_package_json.workspace_patterns
-        rescue TypeError => e
-          raise Dependabot::DependencyFileNotParseable.new(package_json.path, e.message)
-        end
-
+      sig { params(patterns: T::Array[String]).returns(T::Array[DependencyFile]) }
+      def fetch_workspace_package_jsons(patterns)
         workspace_paths(patterns).filter_map do |workspace|
           fetch_package_json_if_present(workspace)
         end

@@ -71,19 +71,17 @@ module Dependabot
       sig { returns(T::Array[String]) }
       def workspace_patterns
         value = @data["workspaces"]
-        patterns = if value.is_a?(Hash)
-                     object_hash(value, "workspaces").values_at("packages", "nohoist").flatten.compact
-                   elsif value.is_a?(Array)
-                     value
-                   else
-                     return []
-                   end
-
-        patterns.each_with_index.map do |raw_pattern, index|
-          pattern = T.cast(raw_pattern, Object)
-          raise TypeError, "#{@path}: workspaces[#{index}] must be a string" unless pattern.is_a?(String)
-
-          pattern
+        if value.is_a?(Hash)
+          workspaces = object_hash(value, "workspaces")
+          %w(packages nohoist).flat_map do |field|
+            flattened_workspace_patterns(workspaces[field], "workspaces.#{field}")
+          end
+        elsif value.is_a?(Array)
+          value.each_with_index.map do |pattern, index|
+            workspace_pattern(T.cast(pattern, Object), "workspaces[#{index}]")
+          end
+        else
+          []
         end
       end
 
@@ -152,6 +150,23 @@ module Dependabot
       end
 
       private
+
+      sig { params(value: Object, field: String).returns(T::Array[String]) }
+      def flattened_workspace_patterns(value, field)
+        return [] if value.nil?
+        return [workspace_pattern(value, field)] unless value.is_a?(Array)
+
+        value.each_with_index.flat_map do |pattern, index|
+          flattened_workspace_patterns(T.cast(pattern, Object), "#{field}[#{index}]")
+        end
+      end
+
+      sig { params(value: Object, field: String).returns(String) }
+      def workspace_pattern(value, field)
+        raise TypeError, "#{@path}: #{field} must be a string" unless value.is_a?(String)
+
+        value
+      end
 
       sig { returns([String, ObjectHash]) }
       def catalog_fields

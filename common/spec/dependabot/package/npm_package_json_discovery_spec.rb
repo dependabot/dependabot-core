@@ -47,6 +47,35 @@ RSpec.describe Dependabot::Package::NpmPackageJson do
     end
   end
 
+  context "with a malformed nohoist pattern" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "workspaces" => { "packages" => ["packages/*"], "nohoist" => [false] } } }
+
+    it "reports the original field and index" do
+      expect { document.workspace_patterns }
+        .to raise_error(TypeError, "#{file.path}: workspaces.nohoist[0] must be a string")
+    end
+  end
+
+  context "with nested object-form workspace patterns" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "workspaces" => { "packages" => [nil, ["packages/*", false]] } } }
+
+    it "retains original indexes before flattening and skipping nil" do
+      expect { document.workspace_patterns }
+        .to raise_error(TypeError, "#{file.path}: workspaces.packages[1][1] must be a string")
+    end
+  end
+
+  context "with tolerated object-form workspace values" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "workspaces" => { "packages" => [nil, ["packages/*"]], "nohoist" => "**/example" } } }
+
+    it "preserves flattening, nil skips and scalar patterns" do
+      expect(document.workspace_patterns).to eq(["packages/*", "**/example"])
+    end
+  end
+
   it "returns only string dependency requirements for discovery" do
     expect(document.dependency_requirements("dependencies")).to eq("local" => "file:../local")
     expect(document.dependency_requirements("devDependencies")).to eq({})
