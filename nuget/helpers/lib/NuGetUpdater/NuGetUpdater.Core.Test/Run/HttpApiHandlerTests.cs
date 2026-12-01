@@ -97,6 +97,47 @@ public class HttpApiHandlerTests
     }
 
     [Fact]
+    public async Task JobTokenIsSentAsTheAuthorizationHeader()
+    {
+        // arrange
+        string? authorizationHeader = null;
+        using var http = TestHttpServer.CreateTestRequestServer(request =>
+        {
+            authorizationHeader = request.Headers["Authorization"];
+            return (200, Array.Empty<byte>());
+        });
+        var handler = new HttpApiHandler(http.BaseUrl, "TEST-ID", "TEST-TOKEN", static _ => Task.CompletedTask);
+
+        // act
+        await handler.IncrementMetric(new() { Metric = "test" });
+
+        // assert
+        Assert.Equal("TEST-TOKEN", authorizationHeader);
+    }
+
+    [Fact]
+    public async Task NoAuthorizationHeaderIsSentWithoutAJobToken()
+    {
+        // arrange
+        var requestCount = 0;
+        string? authorizationHeader = null;
+        using var http = TestHttpServer.CreateTestRequestServer(request =>
+        {
+            requestCount++;
+            authorizationHeader = request.Headers["Authorization"];
+            return (200, Array.Empty<byte>());
+        });
+        var handler = new HttpApiHandler(http.BaseUrl, "TEST-ID", jobToken: null, static _ => Task.CompletedTask);
+
+        // act
+        await handler.IncrementMetric(new() { Metric = "test" });
+
+        // assert
+        Assert.Equal(1, requestCount);
+        Assert.Null(authorizationHeader);
+    }
+
+    [Fact]
     public async Task ApiCallsAreAutomaticallyRetriedWhenTheServerThrowsAnError()
     {
         // arrange
