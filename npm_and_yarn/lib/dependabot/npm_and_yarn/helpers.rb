@@ -1104,11 +1104,13 @@ module Dependabot
       sig { params(name: String).returns(String) }
       def self.local_package_manager_version(name)
         env = node_env
-        version = Dependabot::SharedHelpers.run_shell_command(
+        output = Dependabot::SharedHelpers.run_shell_command(
           "#{name} -v",
           fingerprint: "#{name} -v",
+          stderr_to_stdout: false,
           **(env ? { env: env } : {})
-        ).strip
+        )
+        version = version_from_output(output)
         register_package_manager_version(name, version)
         version
       end
