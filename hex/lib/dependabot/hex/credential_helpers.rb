@@ -39,6 +39,16 @@ module Dependabot
         [ ]*
         (?=\n|\z)
       /x
+      # Hex prints the alias as it was added, quoted with Elixir's inspect, so it can hold characters such as `+`.
+      # inspect escapes quotes, backslashes and non-printable characters; such aliases are left unmatched.
+      UNKNOWN_REPOSITORY = /
+        (?:\A|\n)
+        (?:\*\*[ ]\(Mix\)[ ])?
+        Unknown[ ]repository[ ]"(?<source>[^"\\\r\n]+)",
+        [ ]add[ ]new[ ]repositories[ ]with[ ]the[ ]`mix[ ]hex\.repo[ ]add`[ ]task
+        [ ]*
+        (?=\n|\z)
+      /x
 
       sig do
         params(
@@ -90,7 +100,8 @@ module Dependabot
         match =
           message.match(UNAUTHENTICATED_ORGANIZATION) ||
           message.match(MISSING_CREDENTIALS) ||
-          message.match(PUBLIC_KEY_DOWNLOAD_AUTHENTICATION_FAILURE)
+          message.match(PUBLIC_KEY_DOWNLOAD_AUTHENTICATION_FAILURE) ||
+          message.match(UNKNOWN_REPOSITORY)
         match&.[](:source)
       end
 
