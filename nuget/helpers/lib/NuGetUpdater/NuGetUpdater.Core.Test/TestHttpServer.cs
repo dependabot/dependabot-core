@@ -11,13 +11,13 @@ namespace NuGetUpdater.Core.Test
 {
     public class TestHttpServer : IDisposable
     {
-        private readonly Func<string, string, (int, byte[]?)> _requestHandler;
+        private readonly Func<HttpListenerRequest, (int, byte[]?)> _requestHandler;
         private readonly HttpListener _listener;
         private bool _runServer = true;
 
         public string BaseUrl { get; }
 
-        private TestHttpServer(string baseurl, Func<string, string, (int, byte[]?)> requestHandler)
+        private TestHttpServer(string baseurl, Func<HttpListenerRequest, (int, byte[]?)> requestHandler)
         {
             BaseUrl = baseurl;
             _requestHandler = requestHandler;
@@ -44,7 +44,7 @@ namespace NuGetUpdater.Core.Test
             while (_runServer)
             {
                 var context = await _listener.GetContextAsync();
-                var (statusCode, response) = _requestHandler(context.Request.HttpMethod, context.Request.Url!.AbsoluteUri);
+                var (statusCode, response) = _requestHandler(context.Request);
                 context.Response.StatusCode = statusCode;
                 if (response is not null)
                 {
@@ -63,6 +63,11 @@ namespace NuGetUpdater.Core.Test
         }
 
         public static TestHttpServer CreateTestServer(Func<string, string, (int, byte[]?)> requestHandler)
+        {
+            return CreateTestRequestServer(request => requestHandler(request.HttpMethod, request.Url!.AbsoluteUri));
+        }
+
+        public static TestHttpServer CreateTestRequestServer(Func<HttpListenerRequest, (int, byte[]?)> requestHandler)
         {
             // static lock to ensure the port is not recycled after `FindFreePort()` and before we can start the real server
             lock (PortGate)
