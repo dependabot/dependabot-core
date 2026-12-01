@@ -610,6 +610,20 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "::local_package_manager_version" do
+    it "ignores npm's Node.js compatibility warning before the version" do
+      output = "npm warn cli npm v12.2.0 does not support Node.js v20.20.2. " \
+               "This version of npm supports the following node versions: `^22.22.2 || ^24.15.0 || >=26.0.0`. " \
+               "You can find the latest version at https://nodejs.org/.\n12.2.0\n"
+      allow(described_class).to receive(:node_env).and_return(nil)
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+        .with("npm -v", fingerprint: "npm -v")
+        .and_return(output)
+
+      expect(described_class.local_package_manager_version("npm")).to eq("12.2.0")
+    end
+  end
+
   describe "::version_from_output" do
     it "returns the version when it is the only output" do
       expect(described_class.version_from_output("12.10.1\n")).to eq("12.10.1")
