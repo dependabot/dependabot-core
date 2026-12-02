@@ -223,6 +223,96 @@ RSpec.describe Dependabot::Swift::FileUpdater::XcprojUpdater do
       end
     end
 
+    context "with comments" do
+      sig { returns(T.nilable(String)) }
+      let(:xcproj_content) do
+        <<~JSON
+          {
+            "packages": [
+              // {
+              //   "kind": "remote",
+              //   "repository": "https://github.com/apple/swift-nio.git",
+              //   "version": { "version": "2.40.0" },
+              // },
+              {
+                "kind": "remote",
+                "repository": "https://github.com/apple/swift-nio.git",
+                /* held back until {NIO-1 is fixed */
+                "version": {
+                  // "version": "2.40.0",
+                  "up-to-next-major-version": "2.54.0",
+                },
+              }, {
+                "kind": "remote",
+                "repository": "https://github.com/swiftlang/swift-syntax.git",
+                "version": {
+                  "version-range-min": "600.0.0-prerelease-2024-06-12",
+                  // 601 drops the macros we use
+                  "version-range-max": "601.0.0",
+                },
+              },
+            ],
+          }
+        JSON
+      end
+
+      context "when they contain keys, braces and a whole package" do
+        sig { returns(T::Array[Dependabot::Dependency]) }
+        let(:dependencies) { [dependency("github.com/apple/swift-nio", "3.0.0")] }
+
+        it "updates the requirement and leaves the comments alone" do
+          expect(changed_lines(T.must(xcproj_content), updated_content)).to eq(
+            [[
+              "        \"up-to-next-major-version\": \"2.54.0\",\n",
+              "        \"up-to-next-major-version\": \"3.0.0\",\n"
+            ]]
+          )
+        end
+      end
+
+      context "when one sits between version-range-min and version-range-max" do
+        sig { returns(T::Array[Dependabot::Dependency]) }
+        let(:dependencies) { [dependency("github.com/swiftlang/swift-syntax", "600.0.1")] }
+
+        it "keeps the pair, so that the comment is not lost" do
+          expect(changed_lines(T.must(xcproj_content), updated_content)).to eq(
+            [[
+              "        \"version-range-min\": \"600.0.0-prerelease-2024-06-12\",\n",
+              "        \"version-range-min\": \"600.0.1\",\n"
+            ]]
+          )
+        end
+      end
+    end
+
+    context "with a repository written with escaped slashes" do
+      # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+      sig { returns(T.nilable(String)) }
+      let(:xcproj_content) do
+        <<~JSON
+          {
+            "packages": [
+              {
+                "kind": "remote",
+                "repository": "https:\\/\\/github.com\\/apple\\/swift-nio.git",
+                "version": {
+                  "up-to-next-major-version": "2.54.0",
+                },
+              },
+            ],
+          }
+        JSON
+      end
+
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      let(:dependencies) { [dependency("github.com/apple/swift-nio", "2.60.0")] }
+      # rubocop:enable RSpec/ScatteredLet
+
+      it "matches the dependency" do
+        expect(updated_content).to include("\"up-to-next-major-version\": \"2.60.0\"")
+      end
+    end
+
     context "without content" do
       # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
       sig { returns(T.nilable(String)) }

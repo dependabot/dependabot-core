@@ -1,6 +1,7 @@
 # typed: strong
 # frozen_string_literal: true
 
+require "json"
 require "sorbet-runtime"
 require "dependabot/dependency"
 require "dependabot/dependency_file"
@@ -22,17 +23,30 @@ module Dependabot
       class XcprojUpdater
         extend T::Sig
 
+        # [from, to, text]: the characters from...to are replaced with text.
+        Edit = T.type_alias { [Integer, Integer, String] }
+
+        # A string or a comment. Looking for both in one pass is what tells the
+        # "//" of a repository URL from a comment, and a quote in a comment from
+        # the start of a string.
+        STRING_OR_COMMENT = %r{"(?:[^"\\]|\\.)*"|//[^\n]*|/\*.*?\*/}m
+        # Stands in for the text of a comment while the file is searched. To the
+        # patterns below it is whitespace, and the file itself cannot contain it
+        # (JSON allows it neither between values nor in a string), so it also
+        # shows where a comment was.
+        COMMENT_FILLER = "\v"
+
         # An object nested at most one level deep. A package is one of these: its
         # only nested object is the version constraint, which holds strings only.
         # Properties are looked up inside the object, so their order does not
         # matter (Xcode writes "kind", "repository", "version", but other tools
         # and hand edits may not).
         PACKAGE_OBJECT = /\{(?:[^{}]|\{[^{}]*\})*\}/m
-        REPOSITORY_VALUE = /"repository"\s*:\s*"(?<url>[^"]+)"/
-        VERSION_OBJECT = /(?<open>"version"\s*:\s*\{)(?<constraint>[^}]*)(?<close>\})/m
+        REPOSITORY_VALUE = /"repository"\s*:\s*(?<url>"(?:[^"\\]|\\.)*")/
+        VERSION_OBJECT = /"version"\s*:\s*\{(?<constraint>[^}]*)\}/m
 
         SINGLE_VERSION_KEYS = %w(version up-to-next-major-version up-to-next-minor-version version-range-min).freeze
-        VERSION_RANGE_PATTERN = /("version-range"\s*:\s*")[^"]*?(\.\.<)/
+        VERSION_RANGE_PATTERN = /"version-range"\s*:\s*"(?<value>[^"]*?)\.\.</
         VERSION_RANGE_PAIR_PATTERN = /
             "version-range-min"\s*:\s*"(?<min>[^"]*)"\s*,\s*
             "version-range-max"\s*:\s*"(?<max>[^"]*)"
@@ -61,14 +75,20 @@ module Dependabot
           end
 
           dep_lookup = dependencies.to_h { |dep| [dep.name, dep] }
+          updated = +""
+          copied = 0
 
-          content.gsub(PACKAGE_OBJECT) do
-            package = T.must(Regexp.last_match(0))
-            url = package[REPOSITORY_VALUE, :url]
-            version = url && dep_lookup[normalize_url(url)]&.version
+          without_comments(content).scan(PACKAGE_OBJECT) do
+            package = T.must(Regexp.last_match)
+            edit = package_edit(T.must(package[0]), dep_lookup)
+            next unless edit
 
-            version ? update_package(package, version) : package
+            start = package.begin(0)
+            updated << T.must(content[copied...(start + edit[0])]) << edit[2]
+            copied = start + edit[1]
           end
+
+          updated << T.must(content[copied..])
         end
 
         private
@@ -79,12 +99,41 @@ module Dependabot
         sig { returns(T::Array[Dependabot::Dependency]) }
         attr_reader :dependencies
 
-        sig { params(package: String, target_version: String).returns(String) }
-        def update_package(package, target_version)
-          package.sub(VERSION_OBJECT) do
-            match = T.must(Regexp.last_match)
-            "#{match[:open]}#{update_constraint(T.must(match[:constraint]), target_version)}#{match[:close]}"
+        # Xcode reads the file as JSON5, so it may hold comments. Packages are
+        # looked for in a copy without them, where nothing in a comment can pass
+        # for a key or a brace. Offsets are the same in both, so what is found in
+        # the copy is replaced in the original.
+        sig { params(content: String).returns(String) }
+        def without_comments(content)
+          content.gsub(STRING_OR_COMMENT) do |token|
+            token.start_with?('"') ? token : COMMENT_FILLER * token.length
           end
+        end
+
+        sig do
+          params(package: String, dep_lookup: T::Hash[String, Dependabot::Dependency]).returns(T.nilable(Edit))
+        end
+        def package_edit(package, dep_lookup)
+          url = decode_string(package[REPOSITORY_VALUE, :url])
+          version = url && dep_lookup[normalize_url(url)]&.version
+          constraint = VERSION_OBJECT.match(package)
+          return unless version && constraint
+
+          edit = constraint_edit(T.must(constraint[:constraint]), version)
+          return unless edit
+
+          offset = constraint.begin(:constraint)
+          [offset + edit[0], offset + edit[1], edit[2]]
+        end
+
+        # The URL as XcprojParser reads it. A JSON string may escape characters
+        # ("https:\/\/..."), which would otherwise not match the dependency.
+        sig { params(literal: T.nilable(String)).returns(T.nilable(String)) }
+        def decode_string(literal)
+          value = T.cast(literal && JSON.parse(literal), Object)
+          value if value.is_a?(String)
+        rescue JSON::ParserError
+          nil
         end
 
         sig { params(url: String).returns(String) }
@@ -95,41 +144,35 @@ module Dependabot
         # Same rules as PbxprojUpdater: exact versions are replaced, the lower
         # bound of every other version requirement is raised, and branch or
         # revision requirements are left alone.
-        sig { params(constraint: String, target_version: String).returns(String) }
-        def update_constraint(constraint, target_version)
-          return constraint if constraint.match?(/"(?:branch|revision)"\s*:/)
+        sig { params(constraint: String, target_version: String).returns(T.nilable(Edit)) }
+        def constraint_edit(constraint, target_version)
+          return if constraint.match?(/"(?:branch|revision)"\s*:/)
 
           key = SINGLE_VERSION_KEYS.find { |k| constraint.match?(/"#{Regexp.escape(k)}"\s*:/) }
+          return version_range_pair_edit(constraint, target_version) if key == "version-range-min"
 
-          if key == "version-range-min"
-            update_version_range_pair(constraint, target_version)
-          elsif key
-            replace_value(constraint, key, target_version)
-          else
-            constraint.sub(VERSION_RANGE_PATTERN) { "#{Regexp.last_match(1)}#{target_version}#{Regexp.last_match(2)}" }
-          end
+          value = if key
+                    constraint.match(/"#{Regexp.escape(key)}"\s*:\s*"(?<value>[^"]*)"/)
+                  else
+                    VERSION_RANGE_PATTERN.match(constraint)
+                  end
+          [value.begin(:value), value.end(:value), target_version] if value
         end
 
         # Xcode only uses the version-range-min / version-range-max pair when a
         # bound is not a plain dotted number, and writes "version-range":
-        # "MIN..<MAX" otherwise. Keep that canonical form after the update.
-        sig { params(constraint: String, target_version: String).returns(String) }
-        def update_version_range_pair(constraint, target_version)
-          constraint.sub(VERSION_RANGE_PAIR_PATTERN) do
-            match = T.must(Regexp.last_match)
-            max_version = T.must(match[:max])
-            if basic_version?(target_version) && basic_version?(max_version)
-              "\"version-range\": \"#{target_version}..<#{max_version}\""
-            else
-              replace_value(T.must(match[0]), "version-range-min", target_version)
-            end
-          end
-        end
+        # "MIN..<MAX" otherwise. Keep that canonical form after the update,
+        # unless a comment between the two keys would be lost with them.
+        sig { params(constraint: String, target_version: String).returns(T.nilable(Edit)) }
+        def version_range_pair_edit(constraint, target_version)
+          pair = VERSION_RANGE_PAIR_PATTERN.match(constraint)
+          return unless pair
 
-        sig { params(constraint: String, key: String, value: String).returns(String) }
-        def replace_value(constraint, key, value)
-          constraint.sub(/("#{Regexp.escape(key)}"\s*:\s*")[^"]*(")/) do
-            "#{Regexp.last_match(1)}#{value}#{Regexp.last_match(2)}"
+          max_version = T.must(pair[:max])
+          if basic_version?(target_version) && basic_version?(max_version) && !pair.to_s.include?(COMMENT_FILLER)
+            [pair.begin(0), pair.end(0), "\"version-range\": \"#{target_version}..<#{max_version}\""]
+          else
+            [pair.begin(:min), pair.end(:min), target_version]
           end
         end
 
