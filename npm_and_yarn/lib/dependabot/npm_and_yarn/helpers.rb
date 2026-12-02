@@ -979,15 +979,25 @@ module Dependabot
         components = directory_components(directory)
         return true if depth.zero? || depth > components.size
 
-        patterns = pnpm_workspace_packages(workspace_file.content.to_s)
+        patterns = readable_pnpm_workspace_packages(workspace_file.content.to_s)
         return true if patterns.nil?
-        return true if patterns.any? { |pattern| pattern.match?(/[?*+@!]\(/) }
 
         relative = components.last(depth).join("/")
         excluded, included = patterns.partition { |pattern| pattern.start_with?("!") }
         included.any? { |pattern| pnpm_workspace_pattern_matches?(pattern, relative) } &&
           excluded.none? { |pattern| pnpm_workspace_pattern_matches?(pattern.delete_prefix("!"), relative) }
       end
+
+      # The `packages` patterns, or nil when they cannot be read or use extglob syntax (`!(test)`, `@(a|b)`), which
+      # File.fnmatch does not support
+      sig { params(content: String).returns(T.nilable(T::Array[String])) }
+      def self.readable_pnpm_workspace_packages(content)
+        patterns = pnpm_workspace_packages(content)
+        return if patterns.nil? || patterns.any? { |pattern| pattern.match?(/[?*+@!]\(/) }
+
+        patterns
+      end
+      private_class_method :readable_pnpm_workspace_packages
 
       # The `packages` patterns, [] when there are none, or nil when they cannot be read.
       sig { params(content: String).returns(T.nilable(T::Array[String])) }
