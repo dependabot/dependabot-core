@@ -1413,6 +1413,33 @@ RSpec.describe Dependabot::Python::DependencyGrapher do
         expect(resolved_dependencies.fetch("pkg:pypi/urllib3@2.8.0").runtime).to be(false)
       end
     end
+
+    context "when poetry.lock pins a second version of a direct dependency only for a subdependency" do
+      let(:pyproject_toml) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: fixture("pyproject_files", "poetry_subdependency_locked_version.toml"),
+          directory: "/"
+        )
+      end
+
+      let(:poetry_lock_file) do
+        Dependabot::DependencyFile.new(
+          name: "poetry.lock",
+          content: fixture("poetry_locks", "poetry_subdependency_locked_version.lock"),
+          directory: "/"
+        )
+      end
+
+      let(:dependency_files) { [pyproject_toml, poetry_lock_file] }
+
+      it "reports only the version that pyproject.toml allows as a direct dependency" do
+        resolved_dependencies = grapher.resolved_dependencies
+
+        expect(resolved_dependencies.fetch("pkg:pypi/urllib3@1.26.20").direct).to be(true)
+        expect(resolved_dependencies.fetch("pkg:pypi/urllib3@2.8.0").direct).to be(false)
+      end
+    end
   end
 
   # Regression: multiple independent pip-compile manifests stacked in a single directory.

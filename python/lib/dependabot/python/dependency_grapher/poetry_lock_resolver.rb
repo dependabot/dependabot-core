@@ -9,6 +9,7 @@ require "dependabot/dependency_graphers/base"
 require "dependabot/python/file_parser/poetry_lock"
 require "dependabot/python/file_parser/pyproject_document"
 require "dependabot/python/name_normaliser"
+require "dependabot/python/requirement"
 require "dependabot/python/version"
 
 module Dependabot
@@ -69,7 +70,7 @@ module Dependabot
 
               resolved[purl] = Dependabot::DependencyGraphers::ResolvedDependency.new(
                 package_url: purl,
-                direct: dependency.top_level?,
+                direct: direct?(dependency, locked_dependency),
                 runtime: runtime?(dependency, locked_dependency),
                 dependencies: children.map(&purl_for).uniq
               )
@@ -78,6 +79,29 @@ module Dependabot
         end
 
         private
+
+        # The file parser merges the requirements of all locked versions of a name, so a version that only a
+        # subdependency needs would look like a direct dependency. A locked version is direct only if a requirement in
+        # pyproject.toml allows it.
+        sig { params(dependency: Dependabot::Dependency, locked_dependency: Dependabot::Dependency).returns(T::Boolean) }
+        def direct?(dependency, locked_dependency)
+          return dependency.top_level? if locked_dependency.equal?(dependency) || !dependency.top_level?
+
+          version = locked_dependency.version
+          return true unless version && Python::Version.correct?(version)
+
+          dependency.requirements.any? { |requirement| allows?(requirement.requirement, Python::Version.new(version)) }
+        end
+
+        # Git and path sources have no requirement, and a requirement that we cannot parse may allow the version.
+        sig { params(requirement: T.nilable(T.any(String, Symbol)), version: Python::Version).returns(T::Boolean) }
+        def allows?(requirement, version)
+          return true unless requirement.is_a?(String)
+
+          Python::Requirement.requirements_array(requirement).any? { |req| req.satisfied_by?(version) }
+        rescue Gem::Requirement::BadRequirementError
+          true
+        end
 
         # The file parser merges the groups of all locked versions of a name, so a version that only a dev group
         # installs would look like a production version. We use the groups that the lockfile gives for each version.
