@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve child-context-only files fixtures and callback-local helper methods.
+
 require "spec_helper"
 require "dependabot/source"
 require "dependabot/dependency_file"
@@ -33,21 +35,501 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
     )
   end
 
-  # Variable to control the enabling feature flag for the corepack fix
-  let(:enable_corepack_for_npm_and_yarn) { true }
-
-  before do
-    allow(Dependabot::Experiments).to receive(:enabled?)
-      .with(:enable_corepack_for_npm_and_yarn).and_return(enable_corepack_for_npm_and_yarn)
-    allow(Dependabot::Experiments).to receive(:enabled?)
-      .with(:enable_private_registry_for_corepack).and_return(true)
-  end
-
   after do
     Dependabot::Experiments.reset!
   end
 
   it_behaves_like "a dependency file parser"
+
+  describe "lockfile lookup presence" do
+    let(:locked_entries) { { "chalk" => {} } }
+    let(:files) do
+      [
+        Dependabot::DependencyFile.new(
+          name: "package.json",
+          content: { "dependencies" => { "chalk" => "1.0.0" } }.to_json
+        ),
+        Dependabot::DependencyFile.new(
+          name: "package-lock.json",
+          content: { "lockfileVersion" => 1, "dependencies" => locked_entries }.to_json
+        )
+      ]
+    end
+
+    it "does not use the manifest version for an unresolved locked entry" do
+      expect(parser.parse).to be_empty
+    end
+
+    context "without a matching locked entry" do
+      let(:locked_entries) { {} }
+
+      it "uses the exact manifest version" do
+        expect(parser.parse.first).to have_attributes(name: "chalk", version: "1.0.0")
+      end
+    end
+
+    context "with malformed lookup data" do
+      let(:locked_entries) { { "chalk" => { "version" => "1.0.0", "resolved" => false } } }
+
+      it "reports the lockfile field" do
+        expect { parser.parse }
+          .to raise_error(Dependabot::DependencyFileNotParseable, /chalk\.resolved must be a string or nil/)
+      end
+    end
+  end
+
+  describe ".each_dependency compatibility" do
+    it "keeps raw values and section order for updater callers" do
+      json = {
+        "dependencies" => { "first" => "1.0.0", "raw" => { "version" => "2.0.0" }, "missing" => nil },
+        "devDependencies" => { "first" => "3.0.0" }
+      }
+      yielded = []
+
+      described_class.each_dependency(json) { |name, requirement, type| yielded << [name, requirement, type] }
+
+      expect(yielded).to eq(
+        [
+          ["first", "1.0.0", "dependencies"],
+          ["raw", { "version" => "2.0.0" }, "dependencies"],
+          ["missing", nil, "dependencies"],
+          ["first", "3.0.0", "devDependencies"]
+        ]
+      )
+    end
+
+    it "allows callers to update the original dependency map during iteration" do
+      json = { "dependencies" => { "first" => "1.0.0", "second" => "2.0.0" } }
+      yielded = []
+
+      described_class.each_dependency(json) do |name, requirement, type|
+        yielded << requirement
+        json[type]["second"] = "3.0.0" if name == "first"
+      end
+
+      expect(yielded).to eq(["1.0.0", "3.0.0"])
+      expect(json["dependencies"]["second"]).to eq("3.0.0")
+    end
+  end
+
+  describe "package.json read boundaries" do
+    let(:manifest) { { "name" => "root", "dependencies" => { "chalk" => "0.3.0" } } }
+    let(:manifest_content) { JSON.dump(manifest) }
+    let(:package_file) { Dependabot::DependencyFile.new(name: "package.json", content: manifest_content) }
+    let(:files) { [package_file] }
+
+    it "parses an exact dependency without a lockfile" do
+      expect(parser.parse.map(&:name)).to eq(["chalk"])
+    end
+
+    context "with malformed dependency containers" do
+      let(:manifest) { { "dependencies" => [["chalk", "0.3.0"]] } }
+
+      it "rejects the container with file and field context" do
+        expect { parser.parse }
+          .to raise_error(TypeError, "#{package_file.path}: dependencies must be an object")
+      end
+    end
+
+    context "when a dependency is declared in a support file as well" do
+      let(:manifest) { { "name" => "root", "dependencies" => { "chalk" => "1.0.0", "debug" => "2.0.0" } } }
+      let(:support_file) do
+        Dependabot::DependencyFile.new(
+          name: "../shared/package.json",
+          content: JSON.dump(
+            "name" => "shared",
+            "dependencies" => { "chalk" => "2.0.0", "lodash" => "4.0.0" }
+          ),
+          support_file: true
+        )
+      end
+      let(:files) { [package_file, support_file] }
+
+      it "keeps the dependency with only the requirement of the file that is updated" do
+        chalk = parser.parse.find { |dep| dep.name == "chalk" }
+
+        expect(chalk.requirements.map { |req| [req.file, req.requirement_string] })
+          .to eq([["package.json", "1.0.0"]])
+      end
+
+      it "removes support-file declarations from all versions" do
+        chalk = parser.parse.find { |dep| dep.name == "chalk" }
+        version_requirements = chalk.metadata[:all_versions].map(&:requirements).map do |requirements|
+          requirements.map { |req| [req.file, req.requirement_string] }
+        end
+
+        expect(version_requirements).to eq([[["package.json", "1.0.0"]]])
+      end
+
+      it "leaves out a dependency that is only declared in the support file" do
+        expect(parser.parse.map(&:name)).to contain_exactly("chalk", "debug")
+      end
+
+      context "with a lockfile-only version" do
+        let(:files) do
+          [
+            package_file,
+            support_file,
+            Dependabot::DependencyFile.new(
+              name: "package-lock.json",
+              content: {
+                "lockfileVersion" => 1,
+                "dependencies" => {
+                  "chalk" => {
+                    "version" => "1.0.0",
+                    "dependencies" => { "chalk" => { "version" => "0.5.0" } }
+                  }
+                }
+              }.to_json
+            )
+          ]
+        end
+
+        it "preserves lockfile-only versions in all versions metadata" do
+          chalk = parser.parse.find { |dep| dep.name == "chalk" }
+          versions = chalk.metadata[:all_versions].to_h { |version| [version.version, version.requirements] }
+
+          expect(versions.keys).to contain_exactly("0.5.0", "1.0.0")
+          expect(versions["0.5.0"]).to be_empty
+          expect(versions["1.0.0"].map(&:file)).to eq(["package.json"])
+        end
+      end
+
+      context "when the support file has the lower version" do
+        let(:manifest) { { "name" => "root", "dependencies" => { "chalk" => "2.0.0" } } }
+        let(:support_file) do
+          Dependabot::DependencyFile.new(
+            name: "../shared/package.json",
+            content: JSON.dump("name" => "shared", "dependencies" => { "chalk" => "1.0.0" }),
+            support_file: true
+          )
+        end
+
+        it "keeps the version of the file that is updated" do
+          expect(parser.parse.find { |dep| dep.name == "chalk" }.version).to eq("2.0.0")
+        end
+
+        context "when the lockfile also has its own copy of that version" do
+          # chalk 1.0.0 is installed for the support package and, independently, under debug
+          let(:manifest) do
+            {
+              "name" => "root",
+              "dependencies" => { "chalk" => "2.0.0", "debug" => "2.0.0", "shared" => "file:../shared" }
+            }
+          end
+          let(:files) do
+            [
+              package_file,
+              support_file,
+              Dependabot::DependencyFile.new(
+                name: "package-lock.json",
+                content: {
+                  "name" => "root",
+                  "lockfileVersion" => 3,
+                  "packages" => {
+                    "" => { "name" => "root", "dependencies" => manifest["dependencies"] },
+                    "../shared" => { "name" => "shared", "dependencies" => { "chalk" => "1.0.0" } },
+                    "../shared/node_modules/chalk" => { "version" => "1.0.0" },
+                    "node_modules/chalk" => { "version" => "2.0.0" },
+                    "node_modules/debug" => { "version" => "2.0.0", "dependencies" => { "chalk" => "1.0.0" } },
+                    "node_modules/debug/node_modules/chalk" => { "version" => "1.0.0" },
+                    "node_modules/shared" => { "resolved" => "../shared", "link" => true }
+                  }
+                }.to_json
+              )
+            ]
+          end
+
+          it "keeps that version in all versions, without the support file's requirement" do
+            chalk = parser.parse.find { |dep| dep.name == "chalk" }
+            versions = chalk.metadata[:all_versions].to_h do |version|
+              [version.version, version.requirements.map { |req| [req.file, req.requirement_string] }]
+            end
+
+            expect(versions).to eq("2.0.0" => [["package.json", "2.0.0"]], "1.0.0" => [])
+          end
+
+          context "when that copy is only used in development" do
+            let(:manifest) do
+              {
+                "name" => "root",
+                "dependencies" => { "chalk" => "2.0.0" },
+                "devDependencies" => { "debug" => "2.0.0", "shared" => "file:../shared" }
+              }
+            end
+            let(:files) do
+              [
+                package_file,
+                support_file,
+                Dependabot::DependencyFile.new(
+                  name: "package-lock.json",
+                  content: {
+                    "name" => "root",
+                    "lockfileVersion" => 3,
+                    "packages" => {
+                      "" => {
+                        "name" => "root",
+                        "dependencies" => manifest["dependencies"],
+                        "devDependencies" => manifest["devDependencies"]
+                      },
+                      "../shared" => { "name" => "shared", "dev" => true, "dependencies" => { "chalk" => "1.0.0" } },
+                      "../shared/node_modules/chalk" => { "version" => "1.0.0", "dev" => true },
+                      "node_modules/chalk" => { "version" => "2.0.0" },
+                      "node_modules/debug" => {
+                        "version" => "2.0.0", "dev" => true, "dependencies" => { "chalk" => "1.0.0" }
+                      },
+                      "node_modules/debug/node_modules/chalk" => { "version" => "1.0.0", "dev" => true },
+                      "node_modules/shared" => { "resolved" => "../shared", "link" => true, "dev" => true }
+                    }
+                  }.to_json
+                )
+              ]
+            end
+
+            it "keeps the lockfile's development-only metadata for that copy" do
+              chalk = parser.parse.find { |dep| dep.name == "chalk" }
+              copy = chalk.metadata[:all_versions].find { |version| version.version == "1.0.0" }
+
+              expect(copy.subdependency_metadata).to eq([{ production: false }])
+              expect(copy).not_to be_production
+            end
+          end
+        end
+      end
+    end
+
+    context "when the project is named like one of its own dependencies" do
+      let(:manifest) { { "name" => "next", "dependencies" => { "next" => "13.3.0", "chalk" => "0.3.0" } } }
+
+      it "parses it as a dependency from the registry, which npm installs like any other" do
+        expect(parser.parse.map(&:name)).to contain_exactly("next", "chalk")
+        expect(parser.parse.find { |dep| dep.name == "next" }.requirements.map(&:requirement_string))
+          .to eq(["13.3.0"])
+      end
+
+      context "with a yarn lockfile" do
+        let(:files) do
+          [
+            package_file,
+            Dependabot::DependencyFile.new(name: "yarn.lock", content: "# yarn lockfile v1\n")
+          ]
+        end
+
+        it "still leaves it out" do
+          expect(parser.parse.map(&:name)).to eq(["chalk"])
+        end
+      end
+
+      context "when another package in the workspace has that name" do
+        let(:manifest) { { "name" => "root", "dependencies" => { "next" => "13.3.0", "chalk" => "0.3.0" } } }
+        let(:files) do
+          [
+            package_file,
+            Dependabot::DependencyFile.new(name: "packages/next/package.json", content: JSON.dump("name" => "next"))
+          ]
+        end
+
+        it "still leaves it out, as it refers to that package" do
+          expect(parser.parse.map(&:name)).to eq(["chalk"])
+        end
+      end
+    end
+
+    context "with a flat manifest and malformed dependencies" do
+      let(:manifest) { { "flat" => true, "dependencies" => [] } }
+
+      it "skips the manifest before inspecting dependencies" do
+        expect(parser.parse).to be_empty
+      end
+    end
+
+    context "with missing, null, and false dependency sections" do
+      let(:manifest) { { "dependencies" => nil, "devDependencies" => false } }
+
+      it "finds no dependencies" do
+        expect(parser.parse).to be_empty
+      end
+    end
+
+    context "with a workspace package" do
+      let(:manifest) { { "dependencies" => { "chalk" => "0.3.0", "member" => "1.0.0" } } }
+      let(:member_name) { "member" }
+      let(:files) do
+        [
+          package_file,
+          Dependabot::DependencyFile.new(
+            name: "packages/member/package.json",
+            content: JSON.dump("name" => member_name)
+          )
+        ]
+      end
+
+      it "excludes the workspace package from registry updates" do
+        expect(parser.parse.map(&:name)).to eq(["chalk"])
+      end
+
+      context "with a non-string workspace name" do
+        let(:member_name) { 123 }
+
+        it "does not match the dependency name" do
+          expect(parser.parse.map(&:name)).to contain_exactly("chalk", "member")
+        end
+      end
+    end
+
+    context "with invalid JSON" do
+      let(:manifest_content) { "{" }
+
+      it "preserves the parsing error for dependency extraction" do
+        expect { parser.parse }.to raise_error(JSON::ParserError)
+      end
+
+      it "preserves the file error for package-manager detection" do
+        expect { parser.ecosystem }.to raise_error(Dependabot::DependencyFileNotParseable)
+      end
+    end
+  end
+
+  describe "#ecosystem" do
+    let(:files) { project_dependency_files("npm6/simple") }
+
+    before do
+      allow(Dependabot::NpmAndYarn::Helpers).to receive(:node_version).and_return("20.0.0")
+    end
+
+    it "builds package-manager metadata from the typed manifest config" do
+      expect(parser.ecosystem.package_manager.name).to eq("npm")
+    end
+
+    context "with npm-shrinkwrap.json fixtures" do
+      let(:installed_npm) { "11.17.0" }
+
+      before do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_version).and_return(installed_npm)
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_install)
+      end
+
+      after { Dependabot::NpmAndYarn::Helpers.npm_version_selector = nil }
+
+      context "when both npm-shrinkwrap.json and package-lock.json exist" do
+        let(:files) { project_dependency_files("npm8/shrinkwrap_and_package_lock") }
+
+        it "gives npm-shrinkwrap.json precedence and routes the project to npm 11" do
+          parser.ecosystem
+
+          expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+            .with("npm", "11", env: nil)
+          expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to eq("11")
+        end
+      end
+
+      context "when only a nested npm-shrinkwrap.json exists next to a root package-lock.json" do
+        let(:installed_npm) { "12.2.0" }
+        let(:files) { project_dependency_files("npm8/nested_shrinkwrap_root_package_lock") }
+
+        it "does not route the whole project to npm 11" do
+          parser.ecosystem
+
+          expect(Dependabot::NpmAndYarn::Helpers).not_to have_received(:package_manager_install)
+            .with("npm", "11", env: nil)
+          expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).not_to eq("11")
+        end
+      end
+
+      context "when engines.npm is open-ended" do
+        let(:installed_npm) { "12.2.0" }
+        let(:files) { project_dependency_files("npm8/shrinkwrap_engines_open_ended") }
+
+        it "keeps the project on npm 11 instead of the npm 12 the range selects" do
+          parser.ecosystem
+
+          expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+            .with("npm", "11", env: nil)
+          expect(Dependabot::NpmAndYarn::Helpers).not_to have_received(:package_manager_install)
+            .with("npm", "12", env: nil)
+        end
+      end
+
+      context "when engines.npm requires npm 12 or higher" do
+        let(:files) { project_dependency_files("npm8/shrinkwrap_engines_npm12") }
+
+        it "raises instead of ignoring the shrinkwrap or the engines range" do
+          expect { parser.ecosystem }.to raise_error(Dependabot::ToolFeatureNotSupported)
+          expect(Dependabot::NpmAndYarn::Helpers).not_to have_received(:package_manager_install)
+        end
+      end
+
+      context "when packageManager pins npm 12 or higher" do
+        let(:files) { project_dependency_files("npm8/shrinkwrap_pinned_npm12") }
+
+        it "raises instead of running npm 12 against the shrinkwrap" do
+          expect { parser.ecosystem }.to raise_error(Dependabot::ToolFeatureNotSupported)
+          expect(Dependabot::NpmAndYarn::Helpers).not_to have_received(:package_manager_install)
+        end
+      end
+    end
+
+    context "when the manifest specifies an npm engine range" do
+      let(:files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: { "engines" => { "npm" => "^10" } }.to_json
+          ),
+          Dependabot::DependencyFile.new(
+            name: "package-lock.json",
+            content: { "lockfileVersion" => 3, "packages" => {} }.to_json
+          )
+        ]
+      end
+
+      before do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_version).and_return("11.17.0")
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_install)
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:register_npm_version_selector).and_call_original
+      end
+
+      around do |example|
+        helpers = Dependabot::NpmAndYarn::Helpers
+        previous_selector = helpers.npm_version_selector
+        previous_directory_selector = helpers.npm_version_selector_for("/")
+
+        begin
+          example.run
+        ensure
+          helpers.npm_version_selector = previous_selector
+          helpers.register_npm_version_selector("/", previous_directory_selector)
+        end
+      end
+
+      it "activates the selected npm major for the update process" do
+        parser.ecosystem
+
+        expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+          .with("npm", "10", env: nil)
+        expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to eq("10")
+        expect(Dependabot::NpmAndYarn::Helpers).to have_received(:register_npm_version_selector).with("/", "10")
+      end
+
+      it "does not register the npm selector for a subsequently parsed Yarn directory" do
+        parser.ecosystem
+        yarn_files = project_dependency_files("yarn/simple")
+        yarn_parser = described_class.new(
+          dependency_files: yarn_files,
+          source: source,
+          credentials: credentials
+        )
+        yarn_package_manager_helper = yarn_parser.send(:package_manager_helper)
+        allow(yarn_parser).to receive(:package_manager_helper).and_return(yarn_package_manager_helper)
+        expect(yarn_package_manager_helper).not_to receive(:setup)
+
+        expect(yarn_parser.ecosystem.package_manager.name).to eq("yarn")
+
+        Dependabot::NpmAndYarn::Helpers.activate_npm_version_selector(yarn_files)
+        expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to be_nil
+      end
+    end
+  end
 
   describe "parse" do
     subject(:dependencies) { parser.parse }
@@ -1711,6 +2193,30 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
             expect(dependencies[index].version).to eq(expected[:version])
             expect(dependencies[index].requirements).to eq(expected[:requirements])
           end
+        end
+      end
+
+      context "when a catalogued dependency also resolves to an older transitive version" do
+        subject(:globals) { top_level_dependencies.find { |dep| dep.name == "globals" } }
+
+        let(:files) { project_dependency_files("pnpm/catalog_duplicate_versions") }
+
+        # globals is catalogued at ^17.11.0 and resolves to 17.11.0, but @eslint/eslintrc
+        # pins a second copy at 14.0.0. Reporting the transitive version here makes the
+        # updater try to bump a dependency that is already current, which yields no file
+        # change at all.
+        it "reports the catalogued version, not the transitive one" do
+          expect(globals.version).to eq("17.11.0")
+        end
+
+        it "keeps the catalog requirement" do
+          expect(globals.requirements).to eq(
+            [{ requirement: "^17.11.0", file: "pnpm-workspace.yaml", groups: ["dependencies"], source: nil }]
+          )
+        end
+
+        it "still sees both resolutions" do
+          expect(globals.metadata[:all_versions].map(&:version)).to contain_exactly("14.0.0", "17.11.0")
         end
       end
     end

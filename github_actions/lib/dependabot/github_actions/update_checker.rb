@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "sorbet-runtime"
@@ -7,6 +7,7 @@ require "dependabot/errors"
 require "dependabot/git_metadata_fetcher"
 require "dependabot/github_actions/constants"
 require "dependabot/github_actions/containing_branch_finder"
+require "dependabot/github_actions/repository_cloner"
 require "dependabot/github_actions/lockfile/reader"
 require "dependabot/github_actions/requirement"
 require "dependabot/github_actions/version"
@@ -52,14 +53,14 @@ module Dependabot
       sig { override.returns(T.nilable(Dependabot::Version)) }
       def lowest_security_fix_version
         @lowest_security_fix_version ||= T.let(
-          T.must(latest_version_finder).lowest_security_fix_release&.fetch(:version),
+          T.must(latest_version_finder).lowest_security_fix_release&.version,
           T.nilable(Dependabot::Version)
         )
       end
 
       sig { override.returns(T::Boolean) }
       def up_to_date?
-        super && !onboarded_requirements_changed?
+        super && !relevant_requirements_changed?
       end
 
       sig { override.returns(T::Array[Dependabot::DependencyRequirement]) }
@@ -82,14 +83,34 @@ module Dependabot
         return true if super
         return false unless requirements_to_unlock == :own
 
-        onboarded_requirements_changed?
+        relevant_requirements_changed?
       end
 
       sig { returns(T::Boolean) }
-      def onboarded_requirements_changed?
+      def relevant_requirements_changed?
         dependency.requirements.zip(updated_requirements).any? do |current, updated|
-          onboarded_requirement?(current) && current != updated
+          next false unless updated
+
+          current != updated && (onboarded_requirement?(current) || tag_to_sha_requirement?(current, updated))
         end
+      end
+
+      sig do
+        params(
+          current: Dependabot::DependencyRequirement,
+          updated: Dependabot::DependencyRequirement
+        ).returns(T::Boolean)
+      end
+      def tag_to_sha_requirement?(current, updated)
+        return false unless pin_to_sha?
+
+        current_ref = current.source_string("ref")
+        updated_ref = updated.source_string("ref")
+        return false unless current_ref && updated_ref
+        return false unless version_class.correct?(current_ref)
+        return false if Dependabot::GithubActions::Version.path_based?(current_ref)
+
+        git_commit_checker.ref_looks_like_commit_sha?(updated_ref)
       end
 
       # A requirement is "onboarded" when the repo carries an `actions.lock` that is
@@ -220,7 +241,7 @@ module Dependabot
               SharedHelpers.in_a_temporary_directory(File.dirname(source.repo)) do |temp_dir|
                 repo_contents_path = File.join(temp_dir, File.basename(source.repo))
 
-                SharedHelpers.run_shell_command("git clone --no-recurse-submodules #{url} #{repo_contents_path}")
+                RepositoryCloner.clone(url: T.must(url), path: repo_contents_path)
 
                 Dir.chdir(repo_contents_path) do
                   ref_branch = ContainingBranchFinder.find(
@@ -246,11 +267,12 @@ module Dependabot
         # TODO: Support Docker sources
         return unless git_commit_checker.git_dependency?
 
-        git_source = source && symbolize_source(source)
+        git_source = git_source_for(source)
+        current_ref = git_source&.fetch(:ref, nil)
         finder = onboarded ? latest_version_finder_for(git_source) : T.must(latest_version_finder)
 
         if vulnerable? && (new_tag = finder.lowest_security_fix_release)
-          return new_tag.fetch(:tag)
+          return ref_for_release(new_tag.details, current_ref: current_ref)
         end
 
         source_git_commit_checker = git_helper.git_commit_checker_for(git_source)
@@ -258,7 +280,7 @@ module Dependabot
         # Return the git tag if updating a pinned version
         if source_git_commit_checker.pinned_ref_looks_like_version? &&
            (new_tag = finder.latest_version_tag_respecting_cooldown)
-          return new_tag.fetch(:tag)
+          return ref_for_release(new_tag, current_ref: current_ref)
         end
 
         # Return the pinned git commit if one is available
@@ -269,6 +291,32 @@ module Dependabot
 
         # Otherwise we can't update the ref
         nil
+      end
+
+      sig { returns(T::Boolean) }
+      def pin_to_sha?
+        T.cast(options.fetch(:github_actions_pin_to_sha, false), T::Boolean)
+      end
+
+      sig do
+        params(
+          release: Dependabot::GitTagDetails,
+          current_ref: T.nilable(String)
+        ).returns(String)
+      end
+      def ref_for_release(release, current_ref:)
+        return release.tag unless pin_to_sha?
+        return release.tag if current_ref && Dependabot::GithubActions::Version.path_based?(current_ref)
+
+        T.must(release.commit_sha)
+      end
+
+      sig do
+        params(source: T.nilable(Dependabot::DependencyRequirement::ObjectHash))
+          .returns(T.nilable(GitSource))
+      end
+      def git_source_for(source)
+        source && symbolize_source(source)
       end
 
       sig do
@@ -310,7 +358,7 @@ module Dependabot
 
         if source_checker.local_tag_for_pinned_sha
           new_tag = finder.latest_version_tag_respecting_cooldown
-          new_tag&.fetch(:commit_sha)
+          new_tag&.commit_sha
         else
           # Keep SHA rewrites aligned with the checker decision (including cooldown filtering).
           latest = finder.latest_release_version

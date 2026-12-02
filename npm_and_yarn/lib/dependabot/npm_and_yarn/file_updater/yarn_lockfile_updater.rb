@@ -13,7 +13,7 @@ require "dependabot/npm_and_yarn/native_helpers"
 require "dependabot/shared_helpers"
 require "dependabot/errors"
 
-# rubocop:disable Metrics/ClassLength
+# rubocop:disable-next Metrics/ClassLength
 module Dependabot
   module NpmAndYarn
     class FileUpdater < Dependabot::FileUpdaters::Base
@@ -455,12 +455,10 @@ module Dependabot
             SharedHelpers.run_helper_subprocess(
               command: NativeHelpers.helper_path,
               function: "yarn:update",
-              args: T.unsafe(
-                [
-                  Dir.pwd,
-                  top_level_dependency_updates
-                ]
-              )
+              args: [
+                Dir.pwd,
+                top_level_dependency_updates
+              ]
             ),
             T::Hash[String, String]
           )
@@ -728,7 +726,7 @@ module Dependabot
             NpmAndYarn::FileParser.new(
               dependency_files: [lockfile, *package_files],
               source: nil,
-              credentials: T.unsafe(credentials)
+              credentials: credentials
             ).parse
         end
 
@@ -831,7 +829,7 @@ module Dependabot
           yarnrc_global_registry =
             T.must(T.must(yarnrc_file).content)
              .lines.find { |line| line.match?(regex) }
-                   &.match(regex)
+             &.match(regex)
              &.named_captures
              &.fetch("registry")
 
@@ -845,7 +843,7 @@ module Dependabot
         sig { returns(String) }
         def yarnrc_content
           NpmrcBuilder.new(
-            credentials: T.unsafe(credentials),
+            credentials: credentials,
             dependency_files: dependency_files
           ).yarnrc_content
         end
@@ -969,7 +967,7 @@ module Dependabot
                                      "[#{code}]: #{error_message}"
                                    end
 
-          raise  create_error(handler, modified_error_message, error, params)
+          raise create_error(handler, modified_error_message, error, params)
         end
       end
 
@@ -1109,4 +1107,3 @@ module Dependabot
     end
   end
 end
-# rubocop:enable Metrics/ClassLength

@@ -3,11 +3,13 @@
 
 require "json"
 require "sorbet-runtime"
+require "dependabot/errors"
 require "dependabot/experiments"
 require "dependabot/logger"
 require "dependabot/file_fetchers"
 require "dependabot/file_fetchers/base"
 require "dependabot/file_filtering"
+require "dependabot/package/npm_package_json"
 require "dependabot/npm_and_yarn/helpers"
 require "dependabot/npm_and_yarn/package_manager"
 require "dependabot/npm_and_yarn/file_parser"
@@ -35,6 +37,7 @@ module Dependabot
       )
       PATH_DEPENDENCY_CLEAN_REGEX = /^file:|^link:/
       DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org"
+      BUN_LOCKFILE_NAME = "bun.lock"
 
       sig { override.params(filenames: T::Array[String]).returns(T::Boolean) }
       def self.required_files_in?(filenames)
@@ -55,7 +58,7 @@ module Dependabot
         begin
           SharedHelpers.with_git_configured(credentials: credentials) do
             Dir.chdir(@git_lfs_cloned_repo_contents_path) do
-              cache_dir = Helpers.fetch_yarnrc_yml_value("cacheFolder", "./yarn/cache")
+              cache_dir = Helpers.fetch_yarnrc_yml_value("cacheFolder", "./.yarn/cache")
               SharedHelpers.run_shell_command("git lfs pull --include .yarn,#{cache_dir}")
             end
             @git_lfs_cloned_repo_contents_path
@@ -67,6 +70,7 @@ module Dependabot
 
       sig { override.returns(T.nilable(T::Hash[Symbol, T.untyped])) }
       def ecosystem_versions
+        Helpers.dependency_files = node_runtime_files
         package_managers = {}
 
         package_managers["npm"] = npm_version if npm_version
@@ -81,14 +85,22 @@ module Dependabot
 
       sig { override.returns(T::Array[DependencyFile]) }
       def fetch_files # rubocop:disable Metrics/AbcSize, Metrics/PerceivedComplexity
-        fetched_files = T.let([], T::Array[DependencyFile])
-        fetched_files << package_json
+        patterns = begin
+          parsed_package_json.workspace_patterns
+        rescue TypeError => e
+          raise Dependabot::DependencyFileNotParseable.new(package_json.path, e.message)
+        end
+
+        Helpers.dependency_files = node_runtime_files
+        raise_if_bun_lock_misconfigured_as_npm!
+
+        fetched_files = node_runtime_files.dup
         fetched_files << T.must(npmrc) if npmrc && !scope_overrides_npmrc?
         fetched_files += npm_files if npm_version
         fetched_files += yarn_files if yarn_version
         fetched_files += pnpm_files if pnpm_version
         fetched_files += lerna_files
-        fetched_files += workspace_package_jsons
+        fetched_files += workspace_package_jsons(patterns)
         fetched_files += path_dependencies(fetched_files)
 
         # When no package manager version is detected at all (no lockfile, no
@@ -104,14 +116,22 @@ module Dependabot
 
         # Filter excluded files from final collection
         filtered_files = fetched_files.uniq.reject do |file|
-          Dependabot::Experiments.enabled?(:enable_exclude_paths_subdirectory_manifest_files) &&
-            !@exclude_paths.empty? && Dependabot::FileFiltering.exclude_path?(file.name, @exclude_paths)
+          !@exclude_paths.empty? && Dependabot::FileFiltering.exclude_path?(file.name, @exclude_paths)
         end
 
         filtered_files
       end
 
       private
+
+      sig { returns(T::Array[DependencyFile]) }
+      def node_runtime_files
+        @node_runtime_files ||= T.let(
+          [package_json, *%w(.nvmrc .node-version).filter_map { |name| fetch_support_file(name) }]
+            .reject { |file| Dependabot::FileFiltering.exclude_path?(file.name, @exclude_paths) },
+          T.nilable(T::Array[DependencyFile])
+        )
+      end
 
       sig { returns(T::Array[DependencyFile]) }
       def npm_files
@@ -180,17 +200,9 @@ module Dependabot
         end
 
         known_registries = []
-        FileParser::JsonLock.new(T.must(package_lock)).parsed.fetch(
-          "dependencies",
-          {}
-        ).each do |dependency_name, details|
-          resolved = details.fetch("resolved", DEFAULT_NPM_REGISTRY)
-
-          begin
-            uri = URI.parse(resolved)
-          rescue URI::InvalidURIError
-            next
-          end
+        FileParser::JsonLock.new(T.must(package_lock)).legacy_dependencies.each do |dependency_name, details|
+          uri = details.registry_uri(DEFAULT_NPM_REGISTRY)
+          next unless uri
 
           next unless uri.scheme && uri.host
 
@@ -240,9 +252,11 @@ module Dependabot
         content = NpmAndYarn::FileUpdater::NpmrcBuilder.npmrc_content_from_credentials(wrapped_credentials)
         return unless content
 
+        policy_lines = NpmAndYarn::FileUpdater::NpmrcBuilder.policy_lines(npmrc&.content)
+
         Dependabot::DependencyFile.new(
           name: ".npmrc",
-          content: content,
+          content: [content, *policy_lines].reject(&:empty?).join("\n"),
           directory: directory
         )
       end
@@ -305,6 +319,29 @@ module Dependabot
         !npm_version && !yarn_version && !pnpm_version
       end
 
+      # Without this check, a bun-managed project misconfigured as "npm" would silently get a
+      # PR that bumps package.json without updating bun.lock (dependabot-core#14223).
+      sig { void }
+      def raise_if_bun_lock_misconfigured_as_npm!
+        return unless no_package_manager_detected?
+        return unless bun_lock
+
+        raise Dependabot::MisconfiguredTooling.new(
+          "Bun",
+          "This project has a `#{BUN_LOCKFILE_NAME}` file but no `package-lock.json`, `yarn.lock` or " \
+          "`pnpm-lock.yaml`, which means it is managed by Bun. Dependabot's `npm_and_yarn` ecosystem " \
+          "cannot update `#{BUN_LOCKFILE_NAME}`. Set `package-ecosystem: \"bun\"` in your dependabot.yml " \
+          "for this directory so Dependabot can update this project's dependencies correctly."
+        )
+      end
+
+      sig { returns(T.nilable(DependencyFile)) }
+      def bun_lock
+        return @bun_lock if defined?(@bun_lock)
+
+        @bun_lock ||= T.let(fetch_file_if_present(BUN_LOCKFILE_NAME), T.nilable(DependencyFile))
+      end
+
       sig { returns(T.nilable(T.any(Integer, String))) }
       def npm_version
         @npm_version ||= T.let(package_manager_helper.setup(NpmPackageManager::NAME), T.nilable(T.any(Integer, String)))
@@ -330,7 +367,7 @@ module Dependabot
       def package_manager_helper
         @package_manager_helper ||= T.let(
           PackageManagerHelper.new(
-            parsed_package_json,
+            parsed_package_json.package_manager_config,
             lockfiles,
             registry_config_files,
             credentials
@@ -342,7 +379,7 @@ module Dependabot
       sig { returns(T::Hash[Symbol, T.nilable(Dependabot::DependencyFile)]) }
       def lockfiles
         {
-          npm: package_lock || shrinkwrap,
+          npm: shrinkwrap || package_lock,
           yarn: yarn_lock,
           pnpm: pnpm_lock
         }
@@ -448,9 +485,9 @@ module Dependabot
         @lerna_json = T.let(fetch_support_file(LERNA_JSON_FILENAME), T.nilable(DependencyFile))
       end
 
-      sig { returns(T::Array[DependencyFile]) }
-      def workspace_package_jsons
-        @workspace_package_jsons ||= T.let(fetch_workspace_package_jsons, T.nilable(T::Array[DependencyFile]))
+      sig { params(patterns: T::Array[String]).returns(T::Array[DependencyFile]) }
+      def workspace_package_jsons(patterns)
+        @workspace_package_jsons ||= T.let(fetch_workspace_package_jsons(patterns), T.nilable(T::Array[DependencyFile]))
       end
 
       sig { returns(T::Array[DependencyFile]) }
@@ -486,8 +523,7 @@ module Dependabot
           next if fetched_files.map(&:name).include?(cleaned_name)
 
           # Skip excluded path dependencies
-          if Dependabot::Experiments.enabled?(:enable_exclude_paths_subdirectory_manifest_files) &&
-             !@exclude_paths.empty? && Dependabot::FileFiltering.exclude_path?(cleaned_name, @exclude_paths)
+          if !@exclude_paths.empty? && Dependabot::FileFiltering.exclude_path?(cleaned_name, @exclude_paths)
             Dependabot.logger.warn(
               "Skipping excluded path dependency '#{cleaned_name}' for package '#{name}'. " \
               "This file is excluded by exclude_paths configuration: #{@exclude_paths}"
@@ -558,35 +594,15 @@ module Dependabot
         current_depth = File.join(directory, file.name).split("/").count { |path| !path.empty? }
         path_to_directory = "../" * current_depth
 
-        dep_types = FileParser::DEPENDENCY_TYPES
-        parsed_manifest = JSON.parse(T.must(file.content))
-        dependency_objects = parsed_manifest.values_at(*dep_types).compact
-        # Fetch yarn "file:" path "resolutions" so the lockfile can be resolved
-        resolution_objects = parsed_manifest.values_at("resolutions").compact
-        manifest_objects = dependency_objects + resolution_objects
-
-        raise Dependabot::DependencyFileNotParseable, file.path unless manifest_objects.all?(Hash)
-
-        resolution_deps = resolution_objects.flat_map(&:to_a)
-                                            .map do |path, value|
-          # skip dependencies that contain invalid values
-          # such as inline comments, null, etc.
-
-          unless value.is_a?(String)
-            Dependabot.logger.warn(
-              "File fetcher: Skipping dependency \"#{path}\" " \
-              "with value: \"#{value}\""
-            )
-
-            next
-          end
-
+        manifest = Dependabot::Package::NpmPackageJson.from_file(file)
+        dependencies = FileParser::DEPENDENCY_TYPES.flat_map { |type| manifest.dependency_requirements(type).to_a }
+        resolution_deps = manifest.resolutions.map do |path, value|
           convert_dependency_path_to_name(path, value)
         end
 
         path_starts = PATH_DEPENDENCY_STARTS
-        (dependency_objects.flat_map(&:to_a) + resolution_deps)
-          .select { |_, v| v.is_a?(String) && v.start_with?(*path_starts) }
+        (dependencies + resolution_deps)
+          .select { |_, value| value.start_with?(*path_starts) }
           .map do |name, path|
             path = path.gsub(PATH_DEPENDENCY_CLEAN_REGEX, "")
             raise PathDependenciesNotReachable, "#{name} at #{path}" if path.start_with?("/", "#{path_to_directory}..")
@@ -594,8 +610,8 @@ module Dependabot
             path = File.join(current_dir, path) unless current_dir.nil?
             [name, Pathname.new(path).cleanpath.to_path]
           end
-      rescue JSON::ParserError
-        raise Dependabot::DependencyFileNotParseable, file.path
+      rescue JSON::ParserError, TypeError => e
+        raise Dependabot::DependencyFileNotParseable.new(file.path, e.message)
       end
       # rubocop:enable Metrics/AbcSize
       # rubocop:enable Metrics/PerceivedComplexity
@@ -620,11 +636,9 @@ module Dependabot
         [parts.join("/"), value]
       end
 
-      sig { returns(T::Array[DependencyFile]) }
-      def fetch_workspace_package_jsons
-        return [] unless parsed_package_json["workspaces"]
-
-        workspace_paths(parsed_package_json["workspaces"]).filter_map do |workspace|
+      sig { params(patterns: T::Array[String]).returns(T::Array[DependencyFile]) }
+      def fetch_workspace_package_jsons(patterns)
+        workspace_paths(patterns).filter_map do |workspace|
           fetch_package_json_if_present(workspace)
         end
       end
@@ -727,8 +741,7 @@ module Dependabot
         file = File.join(workspace, MANIFEST_FILENAME)
 
         # Skip excluded workspace packages
-        if Dependabot::Experiments.enabled?(:enable_exclude_paths_subdirectory_manifest_files) &&
-           !@exclude_paths.empty? && Dependabot::FileFiltering.exclude_path?(file, @exclude_paths)
+        if !@exclude_paths.empty? && Dependabot::FileFiltering.exclude_path?(file, @exclude_paths)
           Dependabot.logger.info(
             "Skipping excluded workspace package '#{file}' from workspace '#{workspace}'. " \
             "This file is excluded by exclude_paths configuration: #{@exclude_paths}"
@@ -751,14 +764,11 @@ module Dependabot
         glob.match?(/!\([^)]*\)/) && glob.gsub(/(!\(([^)]*)\))/, '\2')
       end
 
-      sig { returns(T.untyped) }
+      sig { returns(Dependabot::Package::NpmPackageJson) }
       def parsed_package_json
-        parsed = JSON.parse(T.must(package_json.content))
-        raise Dependabot::DependencyFileNotParseable, package_json.path unless parsed.is_a?(Hash)
-
-        parsed
-      rescue JSON::ParserError
-        raise Dependabot::DependencyFileNotParseable, package_json.path
+        Dependabot::Package::NpmPackageJson.from_file(package_json)
+      rescue JSON::ParserError, TypeError => e
+        raise Dependabot::DependencyFileNotParseable.new(package_json.path, e.message)
       end
 
       sig { returns(T.untyped) }
@@ -783,7 +793,9 @@ module Dependabot
       def parsed_pnpm_workspace_yaml
         return {} unless pnpm_workspace_yaml
 
-        YAML.safe_load(T.must(T.must(pnpm_workspace_yaml).content), aliases: true)
+        parsed = YAML.safe_load(T.must(T.must(pnpm_workspace_yaml).content), aliases: true)
+        # A file with only comments (or a bare scalar) parses to something other than a mapping
+        parsed.is_a?(Hash) ? parsed : {}
       rescue Psych::SyntaxError, Psych::BadAlias
         raise Dependabot::DependencyFileNotParseable, T.must(pnpm_workspace_yaml).path
       end
@@ -843,8 +855,10 @@ module Dependabot
         if repo_contents_path.nil?
           Dependabot.logger.info("Repository contents path is nil")
         elsif Dir.exist?(T.must(repo_contents_path))
-          Dir.chdir(T.must(repo_contents_path)) do
-            FileUtils.mkdir_p(".yarn/cache")
+          project_path = File.join(T.must(repo_contents_path), directory)
+          Dir.chdir(Dir.exist?(project_path) ? project_path : T.must(repo_contents_path)) do
+            cache_dir = Helpers.fetch_yarnrc_yml_value("cacheFolder", "./.yarn/cache")
+            FileUtils.mkdir_p(cache_dir)
           end
         else
           Dependabot.logger.info("Repository contents path does not exist")

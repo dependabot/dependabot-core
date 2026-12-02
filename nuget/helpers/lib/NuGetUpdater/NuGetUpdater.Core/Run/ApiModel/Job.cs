@@ -3,8 +3,6 @@ using System.IO.Enumeration;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
-using Microsoft.Extensions.FileSystemGlobbing;
-
 using NuGet.Versioning;
 
 using NuGetUpdater.Core.Analyze;
@@ -102,25 +100,101 @@ public sealed record Job
         return existingPullRequests;
     }
 
-    public Tuple<string?, ImmutableArray<PullRequestDependency>>? GetExistingPullRequestForDependencies(IEnumerable<Dependency> dependencies, bool considerVersions)
+    public DependencyGroup? ResolveDependencyGroupToRefresh()
     {
-        if (dependencies.Any(d => d.Version is null))
+        if (DependencyGroupToRefresh is null)
         {
             return null;
         }
 
-        string CreateIdentifier(string dependencyName, string dependencyVersion)
+        var exactGroup = FindConfiguredDependencyGroup(DependencyGroupToRefresh);
+        if (exactGroup is not null)
         {
-            return $"{dependencyName}/{(considerVersions ? dependencyVersion : null)}";
+            return exactGroup.IsGroupedByDependencyName ? null : exactGroup;
         }
 
-        var desiredDependencySet = dependencies.Select(d => CreateIdentifier(d.Name, d.Version!)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var dynamicParent = DependencyGroups
+            .Where(g => g.IsGroupedByDependencyName)
+            .Where(g => DependencyGroupToRefresh.StartsWith($"{g.Name}/", StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(g => g.Name.Length)
+            .FirstOrDefault();
+        if (dynamicParent is null)
+        {
+            return null;
+        }
+
+        var dependencyName = DependencyGroupToRefresh[(dynamicParent.Name.Length + 1)..];
+        if (dependencyName.Length == 0 ||
+            (Dependencies.Length > 0 && !Dependencies.Contains(dependencyName, StringComparer.OrdinalIgnoreCase)))
+        {
+            return null;
+        }
+
+        return dynamicParent.CreateDependencyNameSubgroup(dependencyName, DependencyGroupToRefresh);
+    }
+
+    public DependencyGroup? FindConfiguredDependencyGroup(string name)
+    {
+        return DependencyGroups.FirstOrDefault(g => g.Name == name) ??
+            DependencyGroups.FirstOrDefault(g => g.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public Tuple<string?, ImmutableArray<PullRequestDependency>>? GetExistingPullRequestForDependencies(
+        IEnumerable<ReportedDependencyWithDirectory> dependencies,
+        bool considerVersions,
+        bool treatEmptyDirectoryAsWildcard = false)
+    {
+        return GetExistingPullRequestForDependencies(dependencies, considerVersions, dependencyGroupName: null, matchGroupName: false, treatEmptyDirectoryAsWildcard);
+    }
+
+    public Tuple<string?, ImmutableArray<PullRequestDependency>>? GetExistingGroupPullRequestForDependencies(
+        IEnumerable<ReportedDependencyWithDirectory> dependencies,
+        bool considerVersions,
+        string dependencyGroupName)
+    {
+        return GetExistingPullRequestForDependencies(dependencies, considerVersions, dependencyGroupName, matchGroupName: true, treatEmptyDirectoryAsWildcard: false);
+    }
+
+    private Tuple<string?, ImmutableArray<PullRequestDependency>>? GetExistingPullRequestForDependencies(
+        IEnumerable<ReportedDependencyWithDirectory> dependencies,
+        bool considerVersions,
+        string? dependencyGroupName,
+        bool matchGroupName,
+        bool treatEmptyDirectoryAsWildcard)
+    {
+        var desiredDependencies = dependencies.ToArray();
+        if (desiredDependencies.Any(d => d.Version is null))
+        {
+            return null;
+        }
+
+        bool NamesAndVersionsMatch(ReportedDependencyWithDirectory desiredDependency, PullRequestDependency existingDependency)
+        {
+            return desiredDependency.Name.Equals(existingDependency.DependencyName, StringComparison.OrdinalIgnoreCase) &&
+                (!considerVersions ||
+                    desiredDependency.Version!.Equals(existingDependency.DependencyVersion?.ToString(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        bool DependenciesMatch(ReportedDependencyWithDirectory desiredDependency, PullRequestDependency existingDependency)
+        {
+            return NamesAndVersionsMatch(desiredDependency, existingDependency) &&
+                (existingDependency.Directory is null ||
+                    (treatEmptyDirectoryAsWildcard && existingDependency.Directory.Length == 0) ||
+                    desiredDependency.Directory.Equals(existingDependency.Directory, StringComparison.Ordinal));
+        }
+
         var existingPullRequests = GetAllExistingPullRequests();
         var existingPullRequest = existingPullRequests
             .FirstOrDefault(pr =>
             {
-                var prDependencySet = pr.Item2.Select(d => CreateIdentifier(d.DependencyName, d.DependencyVersion.ToString())).ToHashSet(StringComparer.OrdinalIgnoreCase);
-                return prDependencySet.SetEquals(desiredDependencySet);
+                if (matchGroupName &&
+                    !string.Equals(pr.Item1, dependencyGroupName, StringComparison.OrdinalIgnoreCase))
+                {
+                    return false;
+                }
+
+                return desiredDependencies.All(desired => pr.Item2.Any(existing => DependenciesMatch(desired, existing))) &&
+                    pr.Item2.All(existing => desiredDependencies.Any(desired => DependenciesMatch(desired, existing)));
             });
         return existingPullRequest;
     }
@@ -128,7 +202,7 @@ public sealed record Job
     public bool IsDependencyIgnoredByNameOnly(string dependencyName)
     {
         var packageNamesToIgnore = IgnoreConditions
-            .Where(c => (c.UpdateTypes ?? []).Length == 0 && c.VersionRequirement is null) // ignoring by name means there can't be any qualification
+            .Where(c => c.IsUnconditionalIgnore())
             .Select(c => c.DependencyName)
             .ToArray();
         var isIgnored = packageNamesToIgnore
@@ -151,15 +225,9 @@ public sealed record Job
         bool IsAllowed(AllowedUpdate allowedUpdate)
         {
             // check name restriction, if any
-            if (allowedUpdate.DependencyName is not null)
+            if (!allowedUpdate.MatchesDependencyName(dependency.Name))
             {
-                var matcher = new Matcher(StringComparison.OrdinalIgnoreCase)
-                    .AddInclude(allowedUpdate.DependencyName);
-                var result = matcher.Match(dependency.Name);
-                if (!result.HasMatches)
-                {
-                    return false;
-                }
+                return false;
             }
 
             var isSecurityUpdate = allowedUpdate.UpdateType == UpdateType.Security || SecurityUpdatesOnly;
@@ -170,7 +238,9 @@ public sealed record Job
                     // try to match to existing PR
                     var dependencyVersion = NuGetVersion.Parse(dependency.Version);
                     var existingPullRequests = GetAllExistingPullRequests()
-                        .Where(pr => pr.Item2.Any(d => d.DependencyName.Equals(dependency.Name, StringComparison.OrdinalIgnoreCase) && d.DependencyVersion >= dependencyVersion))
+                        .Where(pr => pr.Item2.Any(d => d.DependencyName.Equals(dependency.Name, StringComparison.OrdinalIgnoreCase) &&
+                            d.DependencyVersion is not null &&
+                            d.DependencyVersion >= dependencyVersion))
                         .ToArray();
                     if (existingPullRequests.Length > 0)
                     {

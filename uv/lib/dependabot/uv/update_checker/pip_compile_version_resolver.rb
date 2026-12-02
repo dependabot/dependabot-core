@@ -24,7 +24,7 @@ module Dependabot
       # This class does version resolution for pip-compile. Its approach is:
       # - Unlock the dependency we're checking in the requirements.in file
       # - Run `pip-compile` and see what the result is
-      # rubocop:disable Metrics/ClassLength
+      # rubocop:disable-next Metrics/ClassLength
       class PipCompileVersionResolver
         extend T::Sig
 
@@ -417,7 +417,8 @@ module Dependabot
             content: T.must(file.content),
             dependency_name: dependency.name,
             old_requirement: req.requirement_string,
-            new_requirement: updated_req
+            new_requirement: updated_req,
+            dependency_file_name: file.name
           ).updated_content
         end
 
@@ -595,7 +596,6 @@ module Dependabot
           dependency_files.select { |f| f.name.end_with?("setup.cfg") }
         end
       end
-      # rubocop:enable Metrics/ClassLength
     end
 
     class PipCompileErrorHandler

@@ -5,6 +5,8 @@
 
 require "cgi/escape"
 require "dependabot/dependency"
+require "dependabot/package/npm_lockfile_details"
+require "dependabot/package/npm_package_json"
 require "dependabot/file_parsers"
 require "dependabot/file_parsers/base"
 require "dependabot/shared_helpers"
@@ -56,20 +58,18 @@ module Dependabot
       end
 
       sig { override.returns(T::Array[Dependency]) }
-      def parse # rubocop:disable Metrics/PerceivedComplexity
+      def parse
+        Helpers.dependency_files = dependency_files
+        locked = lockfile_dependencies
         dependency_set = DependencySet.new
         dependency_set += manifest_dependencies
-        dependency_set += lockfile_dependencies
+        dependency_set += locked
         dependency_set += workspace_catalog_dependencies if pnpm_workspace_yml
 
         dependencies = Helpers.dependencies_with_all_versions_metadata(dependency_set)
 
-        dependencies.reject do |dep|
+        dependencies.filter_map { |dep| without_support_file_requirements(dep, locked) }.reject do |dep|
           reqs = dep.requirements
-
-          # Ignore dependencies defined in support files, since we don't want PRs for those
-          support_reqs = reqs.select { |r| support_package_files.any? { |f| f.name == r.file } }
-          next true if support_reqs.any?
 
           # TODO: Currently, Dependabot can't handle dependencies that have both
           # a git source *and* a non-git source. Fix that!
@@ -83,12 +83,22 @@ module Dependabot
 
       sig { returns(Ecosystem) }
       def ecosystem
+        Helpers.dependency_files = dependency_files
         @ecosystem ||= T.let(
-          Ecosystem.new(
-            name: ECOSYSTEM,
-            package_manager: package_manager_helper.package_manager,
-            language: package_manager_helper.language
-          ),
+          begin
+            package_manager = package_manager_helper.package_manager
+            npm_selector = if package_manager.name == NpmPackageManager::NAME
+                             package_manager_helper.setup(package_manager.name)
+                             Helpers.npm_version_selector
+                           end
+            Helpers.register_npm_version_selector(package_json.directory, npm_selector)
+
+            Ecosystem.new(
+              name: ECOSYSTEM,
+              package_manager: package_manager,
+              language: package_manager_helper.language
+            )
+          end,
           T.nilable(Ecosystem)
         )
       end
@@ -99,7 +109,7 @@ module Dependabot
       def package_manager_helper
         @package_manager_helper ||= T.let(
           PackageManagerHelper.new(
-            parsed_package_json,
+            package_json_document.package_manager_config,
             lockfiles,
             registry_config_files,
             credentials
@@ -111,7 +121,7 @@ module Dependabot
       sig { returns(T::Hash[Symbol, T.nilable(Dependabot::DependencyFile)]) }
       def lockfiles
         {
-          npm: package_lock || shrinkwrap,
+          npm: shrinkwrap || package_lock,
           yarn: yarn_lock,
           pnpm: pnpm_lock
         }
@@ -126,9 +136,9 @@ module Dependabot
         }
       end
 
-      sig { returns(T.untyped) }
-      def parsed_package_json
-        JSON.parse(T.must(package_json.content))
+      sig { returns(Dependabot::Package::NpmPackageJson) }
+      def package_json_document
+        Dependabot::Package::NpmPackageJson.from_file(package_json)
       rescue JSON::ParserError
         raise Dependabot::DependencyFileNotParseable, package_json.path
       end
@@ -142,12 +152,11 @@ module Dependabot
         )
       end
 
+      # Only the source-root shrinkwrap shadows the root package-lock.json; nested (e.g. Lerna package) ones don't
       sig { returns(T.nilable(Dependabot::DependencyFile)) }
       def shrinkwrap
         @shrinkwrap ||= T.let(
-          dependency_files.find do |f|
-            f.name.end_with?(NpmPackageManager::SHRINKWRAP_LOCKFILE_NAME)
-          end,
+          dependency_files.find { |f| f.name == NpmPackageManager::SHRINKWRAP_LOCKFILE_NAME },
           T.nilable(Dependabot::DependencyFile)
         )
       end
@@ -227,16 +236,14 @@ module Dependabot
         dependency_set = DependencySet.new
 
         package_files.each do |file|
-          json = JSON.parse(T.must(file.content))
+          manifest = Dependabot::Package::NpmPackageJson.from_file(file)
 
           # TODO: Currently, Dependabot can't handle flat dependency files
           # (and will error at the FileUpdater stage, because the
           # UpdateChecker doesn't take account of flat resolution).
-          next if json["flat"]
+          next if manifest.flat?
 
-          self.class.each_dependency(json) do |name, requirement, type|
-            next unless requirement.is_a?(String)
-
+          manifest.each_dependency do |name, requirement, type|
             # Skip dependencies using Yarn workspace cross-references as requirements
             next if requirement.start_with?("workspace:", "catalog:")
 
@@ -295,7 +302,7 @@ module Dependabot
       end
 
       sig do
-        params(file: DependencyFile, type: T.untyped, name: String, requirement: String)
+        params(file: DependencyFile, type: String, name: String, requirement: String)
           .returns(T.nilable(Dependency))
       end
       def build_dependency(file:, type:, name:, requirement:)
@@ -318,7 +325,7 @@ module Dependabot
 
         return if lockfile_details && !version
         return if ignore_requirement?(requirement)
-        return if workspace_package_names.include?(name)
+        return if workspace_package_name?(name, file)
 
         # TODO: Handle aliased packages:
         # https://github.com/dependabot/dependabot-core/pull/1115
@@ -450,18 +457,37 @@ module Dependabot
         match[1]
       end
 
-      sig { returns(T::Array[String]) }
-      def workspace_package_names
-        @workspace_package_names ||= T.let(
-          package_files.filter_map do |f|
-            JSON.parse(T.must(f.content))["name"]
+      sig { returns(T::Hash[String, String]) }
+      def workspace_package_names_by_file
+        @workspace_package_names_by_file ||= T.let(
+          package_files.each_with_object({}) do |f, names|
+            name = Dependabot::Package::NpmPackageJson.from_file(f).name
+            names[f.name] = name if name
           end,
-          T.nilable(T::Array[String])
+          T.nilable(T::Hash[String, String])
         )
       end
 
+      # A dependency named like a package in the workspace refers to that package, which is not on the registry.
+      # A package with the name of one of its own dependencies cannot be referring to itself: npm installs that
+      # dependency from the registry like any other.
+      sig { params(name: String, file: Dependabot::DependencyFile).returns(T::Boolean) }
+      def workspace_package_name?(name, file)
+        workspace_package_names_by_file.any? do |file_name, package_name|
+          next false unless package_name == name
+          next true unless file_name == file.name
+
+          !npm_project?
+        end
+      end
+
+      sig { returns(T::Boolean) }
+      def npm_project?
+        package_manager_helper.package_manager.name == NpmPackageManager::NAME
+      end
+
       sig do
-        params(requirement: String, lockfile_details: T.nilable(T::Hash[String, T.untyped]))
+        params(requirement: String, lockfile_details: T.nilable(Dependabot::Package::NpmLockfileDetails))
           .returns(T.nilable(T.any(String, Integer, Gem::Version)))
       end
       def version_for(requirement, lockfile_details)
@@ -483,10 +509,10 @@ module Dependabot
         end
       end
 
-      sig { params(lockfile_details: T.nilable(T::Hash[String, T.untyped])).returns(T.nilable(String)) }
+      sig { params(lockfile_details: T.nilable(Dependabot::Package::NpmLockfileDetails)).returns(T.nilable(String)) }
       def git_revision_for(lockfile_details)
-        version = T.cast(lockfile_details&.fetch("version", nil), T.nilable(String))
-        resolved = T.cast(lockfile_details&.fetch("resolved", nil), T.nilable(String))
+        version = lockfile_details&.version
+        resolved = lockfile_details&.resolved
         [
           version&.split("#")&.last,
           resolved&.split("#")&.last,
@@ -526,11 +552,11 @@ module Dependabot
       end
 
       sig do
-        params(lockfile_details: T.nilable(T::Hash[String, T.untyped]))
+        params(lockfile_details: T.nilable(Dependabot::Package::NpmLockfileDetails))
           .returns(T.nilable(T.any(String, Integer, Gem::Version)))
       end
       def lockfile_version_for(lockfile_details)
-        semver_version_for(lockfile_details&.fetch("version", ""))
+        semver_version_for(lockfile_details&.version)
       end
 
       sig { params(version: T.nilable(String)).returns(T.nilable(T.any(String, Integer, Gem::Version))) }
@@ -549,18 +575,18 @@ module Dependabot
       end
 
       sig do
-        params(name: String, requirement: String, lockfile_details: T.nilable(T::Hash[String, T.untyped]))
+        params(name: String, requirement: String, lockfile_details: T.nilable(Dependabot::Package::NpmLockfileDetails))
           .returns(T.nilable(T::Hash[Symbol, T.untyped]))
       end
       def source_for(name, requirement, lockfile_details)
         return git_source_for(requirement) if git_url?(requirement)
         return jsr_registry_source if requirement.start_with?("jsr:")
 
-        resolved_url = lockfile_details&.fetch("resolved", nil)
+        resolved_url = lockfile_details&.resolved
 
-        resolution = lockfile_details&.fetch("resolution", nil)
-        package_match = resolution&.match(/__archiveUrl=(?<package_url>.+)/)
-        resolved_url = CGI.unescape(package_match.named_captures.fetch("package_url", "")) if package_match
+        resolution = lockfile_details&.resolution
+        package_url = resolution&.[](/__archiveUrl=(.+)/, 1)
+        resolved_url = CGI.unescape(package_url) if package_url
 
         return unless resolved_url
         return unless resolved_url.start_with?("http")
@@ -607,6 +633,73 @@ module Dependabot
       sig { returns(T::Hash[Symbol, T.untyped]) }
       def jsr_registry_source
         { type: "registry", url: NpmAndYarn::Requirement::JSR_REGISTRY }
+      end
+
+      # Ignore dependencies defined in support files, since we don't want PRs for those. A dependency that is also
+      # defined in a file of this directory is kept, with the requirements of the files that are updated.
+      sig do
+        params(dep: Dependabot::Dependency, locked: Dependabot::FileParsers::Base::DependencySet)
+          .returns(T.nilable(Dependabot::Dependency))
+      end
+      def without_support_file_requirements(dep, locked)
+        support_reqs = dep.requirements.select { |r| support_package_files.any? { |f| f.name == r.file } }
+        return dep if support_reqs.none?
+
+        own_reqs = dep.requirements - support_reqs
+        return if own_reqs.empty?
+
+        # The versions of the declarations are merged into one, the lowest, which may be the one of a support file
+        all_versions = T.cast(dep.metadata[:all_versions], T.nilable(T::Array[Dependabot::Dependency])) || []
+        locked_copies = locked.all_versions_for_name(dep.name)
+        own_versions = all_versions.filter_map do |version|
+          without_support_file_requirements_for_version(version, support_reqs, locked_copies)
+        end
+        own_version = DependencySet.new(own_versions).dependency_for_name(dep.name)&.version
+
+        Dependency.new(
+          name: dep.name,
+          version: own_version,
+          requirements: own_reqs,
+          package_manager: dep.package_manager,
+          subdependency_metadata: dep.subdependency_metadata,
+          metadata: dep.metadata.merge(all_versions: own_versions)
+        )
+      end
+
+      sig do
+        params(
+          version: Dependabot::Dependency,
+          support_reqs: T::Array[Dependabot::DependencyRequirement],
+          locked_copies: T::Array[Dependabot::Dependency]
+        ).returns(T.nilable(Dependabot::Dependency))
+      end
+      def without_support_file_requirements_for_version(version, support_reqs, locked_copies)
+        own_requirements = version.requirements - support_reqs
+        return version if own_requirements == version.requirements
+
+        subdependency_metadata = version.subdependency_metadata
+        if own_requirements.empty?
+          # The lockfile entries of a version are merged into its declarations, so a version that only support files
+          # declare may still be locked by this project, for example as a transitive dependency. Keep that copy, with
+          # the lockfile's metadata (development-only, bundled), which the merge with a declaration drops.
+          locked_copy = locked_copies.find { |copy| copy.version == version.version }
+          return unless locked_copy
+
+          subdependency_metadata = locked_copy.subdependency_metadata
+        end
+
+        Dependency.new(
+          name: version.name,
+          version: version.version,
+          requirements: own_requirements,
+          package_manager: version.package_manager,
+          previous_version: version.previous_version,
+          previous_requirements: version.previous_requirements,
+          directory: version.directory,
+          subdependency_metadata: subdependency_metadata,
+          removed: version.removed?,
+          metadata: version.metadata
+        )
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }

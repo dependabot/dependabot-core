@@ -2,6 +2,7 @@
 
 source "https://rubygems.org"
 
+gem "dependabot-apm", path: "apm"
 gem "dependabot-bazel", path: "bazel"
 gem "dependabot-bun", path: "bun"
 gem "dependabot-bundler", path: "bundler"
@@ -58,7 +59,7 @@ deps_shared_with_common = %w(
   simplecov
   stackprof
   strscan
-  turbo_tests
+  turbo_tests2
   vcr
   webmock
   webrick

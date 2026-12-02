@@ -3,6 +3,7 @@
 
 require "pathname"
 require "sorbet-runtime"
+require "dependabot/notices"
 
 # This class is responsible for aggregating individual DependencyChange objects
 # by tracking changes to individual files and the overall dependency list.
@@ -15,6 +16,7 @@ module Dependabot
         const :file, Dependabot::DependencyFile
         const :changed, T::Boolean
         const :changes, Integer
+        const :initially_exists, T::Boolean
       end
 
       FileBatch = T.type_alias { T::Hash[String, FileState] }
@@ -22,13 +24,17 @@ module Dependabot
       sig { returns(T::Array[Dependabot::Dependency]) }
       attr_reader :updated_dependencies
 
+      sig { returns(T::Array[Dependabot::Notice]) }
+      attr_reader :notices
+
       sig { params(initial_dependency_files: T::Array[Dependabot::DependencyFile]).void }
       def initialize(initial_dependency_files:)
         @updated_dependencies = T.let([], T::Array[Dependabot::Dependency])
+        @notices = T.let([], T::Array[Dependabot::Notice])
 
         @dependency_file_batch = T.let(
           initial_dependency_files.to_h do |file|
-            [file.path, FileState.new(file: file, changed: false, changes: 0)]
+            [file.path, FileState.new(file: file, changed: false, changes: 0, initially_exists: true)]
           end,
           FileBatch
         )
@@ -45,7 +51,10 @@ module Dependabot
         directory = Pathname.new(job.source.directory).cleanpath.to_s
 
         files = @dependency_file_batch.filter_map do |_path, data|
-          data.file if Pathname.new(data.file.directory).cleanpath.to_s == directory
+          next if data.file.deleted?
+
+          data.file if (data.initially_exists || data.changed) &&
+                       Pathname.new(data.file.directory).cleanpath.to_s == directory
         end
         # This should be prevented in the FileFetcher, but possible due to directory cleaning
         # that all files are filtered out.
@@ -59,13 +68,14 @@ module Dependabot
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def updated_dependency_files
         @dependency_file_batch.filter_map { |_path, data| data.file if data.changed } +
-          @vendored_dependency_batch.map { |_path, data| data.file }
+          @vendored_dependency_batch.filter_map { |_path, data| data.file if data.changed }
       end
 
       sig { params(dependency_change: Dependabot::DependencyChange).void }
       def merge(dependency_change)
         merge_dependency_changes(dependency_change.updated_dependencies)
         merge_file_changes(dependency_change.updated_dependency_files)
+        merge_notices(dependency_change.notices)
 
         Dependabot.logger.debug("Dependencies updated:")
         debug_updated_dependencies
@@ -94,6 +104,13 @@ module Dependabot
         @updated_dependencies.concat(updated_dependencies)
       end
 
+      sig { params(new_notices: T::Array[Dependabot::Notice]).void }
+      def merge_notices(new_notices)
+        new_notices.each do |notice|
+          @notices << notice unless @notices.any? { |existing_notice| existing_notice.to_h == notice.to_h }
+        end
+      end
+
       sig { params(updated_dependency_files: T::Array[Dependabot::DependencyFile]).void }
       def merge_file_changes(updated_dependency_files)
         updated_dependency_files.each do |updated_file|
@@ -110,10 +127,36 @@ module Dependabot
         existing_state = batch[file.path]
         Dependabot.logger.debug("File #{file.operation}d: '#{file.path}'") unless existing_state
 
+        initially_exists = if existing_state
+                             existing_state.initially_exists
+                           else
+                             file.operation != Dependabot::DependencyFile::Operation::CREATE
+                           end
+        changes = existing_state ? existing_state.changes + 1 : 1
+        if file.deleted? && !initially_exists
+          batch[file.path] = FileState.new(
+            file: file.dup,
+            changed: false,
+            changes: changes,
+            initially_exists: false
+          )
+          return
+        end
+
+        merged_file = file.dup
+        merged_file.operation = if file.deleted?
+                                  Dependabot::DependencyFile::Operation::DELETE
+                                elsif initially_exists
+                                  Dependabot::DependencyFile::Operation::UPDATE
+                                else
+                                  Dependabot::DependencyFile::Operation::CREATE
+                                end
+
         batch[file.path] = FileState.new(
-          file: file,
+          file: merged_file,
           changed: true,
-          changes: existing_state ? existing_state.changes + 1 : 1
+          changes: changes,
+          initially_exists: initially_exists
         )
       end
 

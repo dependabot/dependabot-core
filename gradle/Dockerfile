@@ -5,7 +5,7 @@
 # If you perform a manual update, make sure to update the tag as well.
 # Including the tag with the digest is for documentation purposes, as Docker ignores the tag when a digest is provided
 # It is useful because mapping tags to digests is challenging without OCI metadata, and many images do not provide this metadata.
-FROM docker.io/gradle:9.7.0-jdk21-ubi@sha256:65860c3ca8bd51430be7072da346148543d510332bc07d50b045500686037bbc AS gradle
+FROM docker.io/gradle:9.7.1-jdk21-ubi@sha256:711b7d6cb81149deeeca2fa56a23f213eed1ab4d267ab10e97533d20b27a32e6 AS gradle
 
 FROM ghcr.io/dependabot/dependabot-updater-core
 

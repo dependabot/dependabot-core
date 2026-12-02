@@ -235,16 +235,57 @@ module Dependabot
 
       sig { params(releases: T::Array[T::Hash[String, Object]]).returns(T::Array[T::Hash[String, Object]]) }
       def filter_valid_releases(releases)
-        releases.reject do |release|
-          release_version = version_class.new(T.cast(release["version"], String))
-          # Compare against current_version (the anchored floor) rather than
-          # dependency.version: for a range constraint (">=1.0.0 <2.0.0") the raw
-          # version string isn't a single parseable version.
-          release_version <= current_version ||
-            ignore_requirements.any? do |r|
-              r.instance_of?(Dependabot::Requirement) && r.satisfied_by?(release_version)
-            end
+        # Compare against current_version (the anchored floor) rather than
+        # dependency.version: for a range constraint (">=1.0.0 <2.0.0") the raw
+        # version string isn't a single parseable version.
+        newer = releases.reject do |release|
+          version_class.new(T.cast(release["version"], String)) <= current_version
         end
+        filtered = newer.reject do |release|
+          release_version = version_class.new(T.cast(release["version"], String))
+          helm_ignore_requirements.any? { |r| r.satisfied_by?(release_version) }
+        end
+
+        record_ignore_outcome(newer: newer.any?, surviving: filtered.any?)
+        filtered
+      end
+
+      # Ignore conditions have to be parsed by Helm::Requirement here, not by the
+      # requirement class registered for helm: that is Docker::Requirement, whose
+      # #satisfied_by? is typed for Docker::Version and raises on the
+      # Helm::Version candidates below.
+      #
+      # This deliberately does not override the public #ignore_requirements.
+      # Base#can_update? compares that list against
+      # requirement_class.new(">= 0"), and a Helm::Requirement there puts a
+      # Helm::Version up against a plain Gem::Version, which Helm::Version#<=>'s
+      # sig rejects. So the registered class keeps serving Base, and only the
+      # filtering below uses the Helm parser.
+      sig { returns(T::Array[Dependabot::Requirement]) }
+      def helm_ignore_requirements
+        @helm_ignore_requirements ||= T.let(
+          ignored_versions.flat_map { |req| Helm::Requirement.requirements_array(req) },
+          T.nilable(T::Array[Dependabot::Requirement])
+        )
+      end
+
+      # The updater needs AllVersionsIgnored to tell "everything newer was
+      # ignored" from "nothing newer exists", but the decision cannot be made
+      # in the filters: a source that filters everything out returns nil so the
+      # next source gets a turn, and its list may well contain a version this
+      # one never saw. So each source only records what it saw, and
+      # fetch_latest_chart_version raises once the sources are exhausted.
+      sig { params(newer: T::Boolean, surviving: T::Boolean).void }
+      def record_ignore_outcome(newer:, surviving:)
+        @all_newer_ignored = T.let(
+          (@all_newer_ignored || false) || (newer && !surviving),
+          T.nilable(T::Boolean)
+        )
+      end
+
+      sig { returns(T::Boolean) }
+      def all_newer_ignored?
+        @all_newer_ignored == true
       end
 
       sig { params(repo_url: String).returns(String) }
@@ -360,7 +401,15 @@ module Dependabot
         tag = fetch_latest_oci_tag(chart_name, repo_url) if repo_url&.start_with?("oci://")
         return tag if tag
 
-        fetch_releases_from_index(chart_name, repo_url)
+        from_index = fetch_releases_from_index(chart_name, repo_url)
+        return from_index if from_index
+
+        # Every source came up empty. If at least one of them had newer versions
+        # that an ignore rule removed, that is a different answer than "there is
+        # nothing newer", and the updater handles the two differently.
+        raise Dependabot::AllVersionsIgnored if raise_on_ignored && all_newer_ignored?
+
+        nil
       end
 
       sig { params(chart_name: String, repo_url: String).returns(T.nilable(Gem::Version)) }
@@ -443,21 +492,24 @@ module Dependabot
 
       sig { params(all_versions: T::Array[String]).returns(T::Array[String]) }
       def filter_valid_versions(all_versions)
-        all_versions.reject do |version|
-          version_class.new(version) <= current_version ||
-            ignore_requirements.any? do |r|
-              r.instance_of?(Dependabot::Requirement) && r.satisfied_by?(version_class.new(version))
-            end
+        newer = all_versions.reject { |version| version_class.new(version) <= current_version }
+        filtered = newer.reject do |version|
+          helm_ignore_requirements.any? { |r| r.satisfied_by?(version_class.new(version)) }
         end
+
+        record_ignore_outcome(newer: newer.any?, surviving: filtered.any?)
+        filtered
       end
 
       sig { returns(T.nilable(Gem::Version)) }
       def fetch_latest_image_version
         docker_dependency = build_docker_dependency
 
+        docker_cooldown = docker_cooldown_options
+
         Dependabot.logger.info("Delegating to Docker UpdateChecker for image: #{docker_dependency.name}")
 
-        docker_checker = if cooldown_enabled?
+        docker_checker = if docker_cooldown
                            Dependabot::UpdateCheckers.for_package_manager("docker").new(
                              dependency: docker_dependency,
                              dependency_files: dependency_files,
@@ -465,7 +517,7 @@ module Dependabot
                              ignored_versions: ignored_versions,
                              security_advisories: security_advisories,
                              raise_on_ignored: raise_on_ignored,
-                             update_cooldown: update_cooldown
+                             update_cooldown: docker_cooldown
                            )
                          else
                            Dependabot::UpdateCheckers.for_package_manager("docker").new(
@@ -484,7 +536,7 @@ module Dependabot
 
         return unless docker_checker.can_update?(requirements_to_unlock: :none)
 
-        version_class.new(latest_version)
+        ImageTag.new(latest_version)
       end
 
       sig { params(tags: T::Array[String], repo_url: String).returns(T::Array[GitTagWithDetail]) }
@@ -533,6 +585,9 @@ module Dependabot
         end
 
         registry = requirement.source_string("registry")
+        # The parser folds a detected registry into the name (e.g. "quay.io/org/app"), but the
+        # Docker checker builds the repository path from the name and the host from the registry.
+        name = name.delete_prefix("#{registry}/") if registry
 
         Dependency.new(
           name: name,
@@ -547,6 +602,21 @@ module Dependabot
             }
           }],
           package_manager: "docker"
+        )
+      end
+
+      # The Docker checker matches include/exclude against the shortened image name, so resolve
+      # them here against the original Helm dependency name and delegate a pattern-free cooldown.
+      sig { returns(T.nilable(Dependabot::Package::ReleaseCooldownOptions)) }
+      def docker_cooldown_options
+        cooldown = update_cooldown
+        return nil if cooldown.nil? || !cooldown_enabled? || !cooldown.included?(dependency.name)
+
+        Dependabot::Package::ReleaseCooldownOptions.new(
+          default_days: cooldown.default_days,
+          semver_major_days: cooldown.semver_major_days,
+          semver_minor_days: cooldown.semver_minor_days,
+          semver_patch_days: cooldown.semver_patch_days
         )
       end
 

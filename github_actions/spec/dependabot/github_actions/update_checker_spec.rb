@@ -1,18 +1,25 @@
-# typed: false
+# typed: true
 # frozen_string_literal: true
 
 require "spec_helper"
+require "dependabot/credential"
 require "dependabot/dependency"
 require "dependabot/github_actions/update_checker"
 require "dependabot/github_actions/metadata_finder"
+require "dependabot/github_actions/requirement"
 require_common_spec "update_checkers/shared_examples_for_update_checkers"
 
 RSpec.describe Dependabot::GithubActions::UpdateChecker do
+  extend T::Sig
+
+  sig { returns(T::Array[Dependabot::Credential]) }
+  let(:credentials) { github_credentials.map { |credential| Dependabot::Credential.new(credential) } }
+
   let(:upload_pack_fixture) { "setup-node" }
   let(:git_commit_checker) do
     Dependabot::GitCommitChecker.new(
       dependency: dependency,
-      credentials: github_credentials,
+      credentials: credentials,
       ignored_versions: ignored_versions,
       raise_on_ignored: raise_on_ignored
     )
@@ -53,15 +60,17 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
   let(:raise_on_ignored) { false }
   let(:ignored_versions) { [] }
   let(:security_advisories) { [] }
+  let(:options) { {} }
   let(:checker) do
     described_class.new(
       dependency: dependency,
       dependency_files: [],
-      credentials: github_credentials,
+      credentials: credentials,
       security_advisories: security_advisories,
       ignored_versions: ignored_versions,
       raise_on_ignored: raise_on_ignored,
-      update_cooldown: update_cooldown
+      update_cooldown: update_cooldown,
+      options: options
     )
   end
   let(:update_cooldown) { nil }
@@ -133,6 +142,26 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         let(:reference) { "v1.1.0" }
 
         it { is_expected.to be_falsey }
+
+        context "when SHA pinning is enabled" do
+          let(:options) { { github_actions_pin_to_sha: true } }
+
+          it "creates a requirement-only update" do
+            expect(checker.up_to_date?).to be(false)
+            expect(can_update).to be(true)
+
+            updated_dependency = checker.updated_dependencies(requirements_to_unlock: :own).first
+            expect(updated_dependency.version).to eq("1.1.0")
+            expect(updated_dependency.requirements.first.dig(:source, :ref))
+              .to eq("5273d0df9c603edc4284ac8402cf650b4f1f6686")
+          end
+        end
+
+        context "when SHA pinning is disabled" do
+          let(:options) { { github_actions_pin_to_sha: false } }
+
+          it { is_expected.to be_falsey }
+        end
       end
 
       context "when it is different and up-to-date" do
@@ -456,8 +485,8 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
                 Dependabot::GitTagWithDetail.new(tag: "v1.1.0", release_date: "2019-07-20T00:00:00+00:00")
               ],
               local_tags_for_allowed_versions: [
-                { tag: "v1.0.1", version: Dependabot::GithubActions::Version.new("1.0.1") },
-                { tag: "v1.1.0", version: Dependabot::GithubActions::Version.new("1.1.0") }
+                Dependabot::GitTagDetails.new(tag: "v1.0.1", version: Dependabot::GithubActions::Version.new("1.0.1")),
+                Dependabot::GitTagDetails.new(tag: "v1.1.0", version: Dependabot::GithubActions::Version.new("1.1.0"))
               ]
             )
             instance
@@ -602,7 +631,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         allow(Dir).to receive(:chdir).and_yield
 
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-          .with(%r{git clone --no-recurse-submodules https://github\.com/actions/setup-node},
+          .with(%r{git clone --no-checkout --filter=tree:0 --no-recurse-submodules https://github\.com/actions/setup-node},
                 any_args)
           .and_return("")
       end
@@ -723,7 +752,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         Dependabot::SecurityAdvisory.new(
           dependency_name: dependency_name,
           package_manager: "github_actions",
-          vulnerable_versions: ["< 1.0"]
+          vulnerable_versions: [Dependabot::GithubActions::Requirement.new("< 1.0")]
         )
       ]
     end
@@ -751,7 +780,10 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "github_actions",
-            vulnerable_versions: ["< 0.4", "> 1.1, < 2.0"]
+            vulnerable_versions: [
+              Dependabot::GithubActions::Requirement.new("< 0.4"),
+              Dependabot::GithubActions::Requirement.new("> 1.1, < 2.0")
+            ]
           )
         ]
       end
@@ -801,7 +833,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
     context "when latest version tag exists and current SHA is not tag-resolvable" do
       let(:latest_version_tag) do
-        { tag: "v2.7.0", commit_sha: "ee0669bd1cc54295c223e0bb666b733df41de1c5" }
+        Dependabot::GitTagDetails.new(tag: "v2.7.0", commit_sha: "ee0669bd1cc54295c223e0bb666b733df41de1c5")
       end
       let(:latest_release_version) { "cooldown-filtered-sha" }
 
@@ -840,6 +872,28 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
+    context "with YAML source metadata" do
+      let(:reference) { "v1.0.1" }
+      let(:yaml_source) do
+        {
+          path: ["jobs", "build", "steps", 0, "uses"],
+          value: { kind: "scalar", start_line: 5, start_column: 14 },
+          target: { kind: "scalar", style: "plain", start_line: 5, start_column: 14 }
+        }
+      end
+
+      before do
+        dependency.requirements.first[:metadata] = {
+          declaration_string: "#{dependency_name}@#{reference}",
+          yaml_source: yaml_source
+        }
+      end
+
+      it "preserves the metadata when updating the ref" do
+        expect(updated_requirements.first.metadata&.fetch(:yaml_source)).to eq(yaml_source)
+      end
+    end
+
     context "when a root composite action is fetched with an invalid workflow lockfile" do
       let(:dependency_files) do
         [
@@ -865,7 +919,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         allow(Dir).to receive(:chdir).and_yield
 
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-          .with(%r{git clone --no-recurse-submodules https://github\.com/actions/setup-node},
+          .with(%r{git clone --no-checkout --filter=tree:0 --no-recurse-submodules https://github\.com/actions/setup-node},
                 any_args)
           .and_return("")
 
@@ -899,7 +953,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         allow(Dir).to receive(:chdir).and_yield
 
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-          .with(%r{git clone --no-recurse-submodules https://github\.com/actions/setup-node},
+          .with(%r{git clone --no-checkout --filter=tree:0 --no-recurse-submodules https://github\.com/actions/setup-node},
                 any_args)
           .and_return("")
 
@@ -914,6 +968,36 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
       it "re-raises the error" do
         expect { updated_requirements }.to raise_error(unexpected_error)
+      end
+    end
+
+    context "when the checker's own pinned-ref clone fails" do
+      let(:reference) { "0123456789abcdef0123456789abcdef01234567" }
+
+      before do
+        # A non-SHA result skips the finder's clone, so only the checker's fallback clone runs.
+        allow(checker.send(:latest_version_finder)).to receive(:latest_release_version).and_return(nil)
+
+        allow(Dependabot::CommandHelpers).to receive(:capture3_with_timeout)
+          .with(array_including(%r{\Agit clone .*https://github\.com/actions/setup-node }),
+                any_args)
+          .and_return(
+            [
+              "Cloning into 'dependabot_tmp_dir/actions/setup-node'...\n" \
+              "fatal: write error: No space left on device\n",
+              "",
+              instance_double(Process::Status, success?: false, to_s: "pid 1 exit 128")
+            ]
+          )
+      end
+
+      it "reports a fingerprint without the repository URL or the temporary clone path" do
+        expect { updated_requirements }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed) do |error|
+          expect(error.backtrace.join("\n"))
+            .to match(/update_checker\.rb:\d+:in .*UpdateChecker#latest_commit_for_pinned_ref/)
+          expect(error.sentry_context[:fingerprint])
+            .to eq(["git clone --no-recurse-submodules <url> <path>"])
+        end
       end
     end
 
@@ -1080,7 +1164,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "github_actions",
-            vulnerable_versions: ["< 1.0"]
+            vulnerable_versions: [Dependabot::GithubActions::Requirement.new("< 1.0")]
           )
         ]
       end
@@ -1112,7 +1196,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "github_actions",
-            vulnerable_versions: ["< 2.7.5"]
+            vulnerable_versions: [Dependabot::GithubActions::Requirement.new("< 2.7.5")]
           )
         ]
       end
@@ -1153,7 +1237,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "github_actions",
-            vulnerable_versions: ["< 2.2.0"]
+            vulnerable_versions: [Dependabot::GithubActions::Requirement.new("< 2.2.0")]
           )
         ]
       end
@@ -1264,11 +1348,12 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         described_class.new(
           dependency: dependency,
           dependency_files: dependency_files,
-          credentials: github_credentials,
+          credentials: credentials,
           security_advisories: security_advisories,
           ignored_versions: ignored_versions,
           raise_on_ignored: raise_on_ignored,
-          update_cooldown: update_cooldown
+          update_cooldown: update_cooldown,
+          options: options
         )
       end
 
@@ -1333,6 +1418,17 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           expect(a_request(:get, service_pack_url)).to have_been_made.once
         end
 
+        context "when SHA pinning is enabled" do
+          let(:options) { { github_actions_pin_to_sha: true } }
+
+          it "uses the selected releases' full commit SHAs" do
+            expect(ref_for(updated_requirements, ".github/workflows/major.yml"))
+              .to match(/\A[0-9a-f]{40}\z/)
+            expect(ref_for(updated_requirements, ".github/workflows/patch.yml"))
+              .to match(/\A[0-9a-f]{40}\z/)
+          end
+        end
+
         context "when the combined major ref is already current" do
           let(:dependency_version) { "3" }
 
@@ -1373,7 +1469,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         finder = checker.send(:latest_version_finder)
         allow(finder).to receive(:select_version_tags_in_cooldown_period) do |tags_with_dates|
           tags_with_dates.filter_map do |tag|
-            tag_name = tag.is_a?(Hash) ? tag.fetch(:tag) : tag.tag
+            tag_name = tag.tag
             tag_name if tag_name.start_with?("v3")
           end
         end
@@ -1382,6 +1478,16 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       it "keeps the major-only precision instead of rewriting to a full version tag" do
         expect(checker.latest_version).to eq(Dependabot::GithubActions::Version.new("2"))
         expect(updated_requirements.first.dig(:source, :ref)).to eq("v2")
+      end
+
+      context "when SHA pinning is enabled" do
+        let(:options) { { github_actions_pin_to_sha: true } }
+
+        it "pins the cooldown-selected release instead of the filtered major" do
+          expect(checker.latest_version).to eq(Dependabot::GithubActions::Version.new("2"))
+          expect(updated_requirements.first.dig(:source, :ref))
+            .to eq("ee0669bd1cc54295c223e0bb666b733df41de1c5")
+        end
       end
     end
 
@@ -1397,7 +1503,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         finder = checker.send(:latest_version_finder)
         allow(finder).to receive(:select_version_tags_in_cooldown_period) do |tags_with_dates|
           tags_with_dates.filter_map do |tag|
-            tag_name = tag.is_a?(Hash) ? tag.fetch(:tag) : tag.tag
+            tag_name = tag.tag
             tag_name if tag_name.start_with?("v3")
           end
         end
@@ -1663,6 +1769,60 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
+    context "when SHA pinning is enabled" do
+      let(:options) { { github_actions_pin_to_sha: true } }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:dependency_name) { "actions/checkout" }
+
+      context "with an exact version tag" do
+        let(:reference) { "v2.1.0" }
+
+        it "returns the selected release's full commit SHA" do
+          expect(updated_requirements.first.dig(:source, :ref))
+            .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+        end
+      end
+
+      context "with a floating version tag" do
+        let(:reference) { "v2" }
+        let(:ignored_versions) { [">= 3"] }
+
+        it "pins the concrete release selected for the floating tag" do
+          expect(updated_requirements.first.dig(:source, :ref))
+            .to eq("ee0669bd1cc54295c223e0bb666b733df41de1c5")
+        end
+      end
+
+      context "with a vulnerable version tag" do
+        let(:upload_pack_fixture) { "ghas-to-csv" }
+        let(:dependency_name) { "some-natalie/ghas-to-csv" }
+        let(:reference) { "v0.4.0" }
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "github_actions",
+              vulnerable_versions: [Dependabot::GithubActions::Requirement.new("< 1.0")]
+            )
+          ]
+        end
+
+        it "returns the lowest security fix's full commit SHA" do
+          expect(updated_requirements.first.dig(:source, :ref))
+            .to eq("d0b521928fa734513b5cd9c7d9d8e09db50e884a")
+        end
+      end
+
+      context "with an existing SHA pin" do
+        let(:reference) { "01aecccf739ca6ff86c0539fbc67a7a5007bbc81" }
+
+        it "retains SHA-to-SHA update behavior" do
+          expect(updated_requirements.first.dig(:source, :ref))
+            .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+        end
+      end
+    end
+
     context "when a dependency has a path based tag reference with semver" do
       let(:service_pack_url) do
         "https://github.com/gopidesupavan/monorepo-actions.git/info/refs" \
@@ -1715,6 +1875,14 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
 
       it { is_expected.to eq(expected_requirements) }
+
+      context "when SHA pinning is enabled" do
+        let(:options) { { github_actions_pin_to_sha: true } }
+
+        it "keeps the path-prefixed tag so its update stream remains identifiable" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("run/v3.0.0")
+        end
+      end
     end
 
     context "when a dependency has a path based tag reference without semver" do

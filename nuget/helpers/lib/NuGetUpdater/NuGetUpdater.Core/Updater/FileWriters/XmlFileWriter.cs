@@ -153,6 +153,65 @@ public class XmlFileWriter : IFileWriter
                 return newlyAddedNode;
             }
 
+            bool TryUpdateCentralVersion(string filePath, string startVersionString, Action<string> startUpdater)
+            {
+                var candidateLocations = new Queue<(string VersionString, Action<string> Updater)>();
+                var visitedProperties = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                candidateLocations.Enqueue((startVersionString, startUpdater));
+                while (candidateLocations.TryDequeue(out var candidate))
+                {
+                    var (candidateVersionString, candidateUpdater) = candidate;
+                    if (NuGetVersion.TryParse(candidateVersionString, out var candidateVersion))
+                    {
+                        if (candidateVersion == requiredVersion)
+                        {
+                            _logger.Info($"Dependency {requiredPackageVersion.Name} already set to {requiredVersion} in file {filePath}; no update needed.");
+                            return true;
+                        }
+
+                        if (candidateVersion == oldVersion)
+                        {
+                            _logger.Info($"Dependency {requiredPackageVersion.Name} updated to version {requiredVersion} in file {filePath}.");
+                            candidateUpdater(requiredVersion.ToString());
+                            return true;
+                        }
+                    }
+                    else if (VersionRange.TryParse(candidateVersionString, out var candidateRange))
+                    {
+                        if (candidateRange.Satisfies(oldVersion))
+                        {
+                            _logger.Info($"Dependency {requiredPackageVersion.Name} updated to version {requiredVersion} in file {filePath}.");
+                            candidateUpdater(CreateUpdatedVersionRangeString(candidateRange, oldVersion, requiredVersion));
+                            return true;
+                        }
+
+                        if (candidateRange.MinVersion == requiredVersion || candidateRange.Satisfies(requiredVersion))
+                        {
+                            _logger.Info($"Dependency {requiredPackageVersion.Name} already includes {requiredVersion} in file {filePath}; no update needed.");
+                            return true;
+                        }
+                    }
+
+                    var propertyMatch = Regex.Match(candidateVersionString, @"(?<Prefix>[^$]*)\$\((?<PropertyName>[A-Za-z0-9_]+)\)(?<Suffix>.*$)");
+                    if (propertyMatch.Success && visitedProperties.Add(propertyMatch.Groups["PropertyName"].Value))
+                    {
+                        var propertyName = propertyMatch.Groups["PropertyName"].Value;
+                        var propertyDefinitionsAndPaths = filesAndContents
+                            .SelectMany(kvp => kvp.Value.Descendants()
+                                .Where(e => e.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase))
+                                .Where(e => e.Parent?.Name.Equals(PropertyGroupElementName, StringComparison.OrdinalIgnoreCase) == true)
+                                .Select(e => KeyValuePair.Create(e, kvp.Key)))
+                            .ToArray();
+                        foreach (var (propertyDefinition, propertyFilePath) in propertyDefinitionsAndPaths)
+                        {
+                            candidateLocations.Enqueue((propertyDefinition.GetContentValue(), version => ReplaceNode(propertyFilePath, propertyDefinition.AsNode, propertyDefinition.WithContent(version).AsNode)));
+                        }
+                    }
+                }
+
+                return false;
+            }
+
             if (packageReferenceElementsAndPaths.Length == 0)
             {
                 // no matching `<PackageReference>` elements found; pin it as a transitive dependency
@@ -161,8 +220,10 @@ public class XmlFileWriter : IFileWriter
                 // find last `<ItemGroup>` in the project...
                 Action addItemGroup = () => { }; // adding an ItemGroup to the project isn't always necessary, but it's much easier to prepare for it here
                 var projectDocument = filesAndContents[projectRelativePath];
+                var projectRoot = projectDocument.RootSyntax
+                    ?? throw new UnparseableFileException("Project file does not contain a root element", projectRelativePath);
                 var indentation = GetDocumentIndentationCharacters(projectDocument);
-                var itemGroups = projectDocument.RootSyntax.Elements
+                var itemGroups = projectRoot.Elements
                     .Where(e => e.Name.Equals(ItemGroupElementName, StringComparison.OrdinalIgnoreCase))
                     .ToArray();
                 var itemGroupsWithPackageReferences = itemGroups
@@ -178,13 +239,15 @@ public class XmlFileWriter : IFileWriter
                     addItemGroup = () =>
                     {
                         // add the new element
-                        var updatedRootSyntax = projectDocument.RootSyntax.AddChild(itemGroupForInsertion);
-                        var updatedProjectDocument = projectDocument.ReplaceNode(projectDocument.RootSyntax.AsNode, updatedRootSyntax.AsNode);
+                        var updatedRootSyntax = projectRoot.AddChild(itemGroupForInsertion);
+                        var updatedProjectDocument = projectDocument.ReplaceNode(projectRoot.AsNode, updatedRootSyntax.AsNode);
 
                         // reset well-known variables
                         projectDocument = updatedProjectDocument;
                         filesAndContents[projectRelativePath] = updatedProjectDocument;
-                        itemGroupForInsertion = updatedProjectDocument.RootSyntax.Elements.Last(e => e.Name.Equals(ItemGroupElementName, StringComparison.OrdinalIgnoreCase));
+                        projectRoot = updatedProjectDocument.RootSyntax
+                            ?? throw new InvalidOperationException("Updated project file does not contain a root element");
+                        itemGroupForInsertion = projectRoot.Elements.Last(e => e.Name.Equals(ItemGroupElementName, StringComparison.OrdinalIgnoreCase));
                     };
                 }
 
@@ -230,8 +293,10 @@ public class XmlFileWriter : IFileWriter
 
                         var newTrivia = new SyntaxTriviaList([SyntaxFactory.EndOfLineTrivia("\n"), SyntaxFactory.WhitespaceTrivia(lastPriorElementIndent)]);
                         newElement = (IXmlElementSyntax)newElement.AsNode.WithLeadingTrivia(newTrivia);
-                        var replacementParent = lastPriorElement.Parent.InsertNodesAfter(lastPriorElement, [newElement.AsNode]);
-                        var actualReplacementParent = ReplaceNode(projectRelativePath, lastPriorElement.Parent, replacementParent);
+                        var parent = lastPriorElement.Parent
+                            ?? throw new InvalidOperationException("Expected package reference element to have a parent");
+                        var replacementParent = parent.InsertNodesAfter(lastPriorElement, [newElement.AsNode]);
+                        var actualReplacementParent = ReplaceNode(projectRelativePath, parent, replacementParent);
                         var insertionIndex = elementsBeforeNew.Length;
                         var actualNewElement = ((IXmlElementSyntax)actualReplacementParent).Content[insertionIndex];
                         newElement = (IXmlElementSyntax)actualNewElement;
@@ -274,6 +339,21 @@ public class XmlFileWriter : IFileWriter
                     // found matching `<PackageVersion>` element
                     var (matchingPackageVersionElement, filePath) = matchingPackageVersionElementsAndPaths.First();
                     var versionAttribute = matchingPackageVersionElement.GetAttributeCaseInsensitive(VersionMetadataName);
+                    if (packageManagementKind == PackageManagementKind.CentralPackageManagementWithTransitivePinning)
+                    {
+                        var versionElement = matchingPackageVersionElement.GetElements(VersionMetadataName, StringComparison.OrdinalIgnoreCase).FirstOrDefault();
+                        var updated = versionAttribute is not null
+                            ? TryUpdateCentralVersion(filePath, versionAttribute.Value, version => ReplaceNode(filePath, versionAttribute, versionAttribute.WithValue(version)))
+                            : versionElement is not null && TryUpdateCentralVersion(filePath, versionElement.GetContentValue(), version => ReplaceNode(filePath, versionElement.AsNode, versionElement.WithContent(version).AsNode));
+                        updatesPerformed[requiredPackageVersion.Name] = updated;
+                        if (!updated)
+                        {
+                            _logger.Warn($"Unable to find an appropriate location to set {requiredPackageVersion.Name} to version {requiredVersion} in file {filePath}; no update performed.");
+                        }
+
+                        continue;
+                    }
+
                     var isVersionOverrideNeeded = false;
                     if (versionAttribute is not null &&
                         VersionRange.TryParse(versionAttribute.Value, out var existingVersionRange))
@@ -352,10 +432,12 @@ public class XmlFileWriter : IFileWriter
                                 .ToArray();
                             var newTrivia = new SyntaxTriviaList([SyntaxFactory.EndOfLineTrivia("\n"), .. indentTrivia]);
                             newVersionElement = (IXmlElementSyntax)newVersionElement.AsNode.WithLeadingTrivia(newTrivia).WithoutTrailingTrivia();
-                            var insertionIndex = lastPriorPackageVersionElement.Parent.Content.IndexOf(lastPriorPackageVersionElement.AsNode) + 1;
-                            var replacementParent = lastPriorPackageVersionElement.Parent
+                            var parent = lastPriorPackageVersionElement.Parent
+                                ?? throw new InvalidOperationException("Expected package version element to have a parent");
+                            var insertionIndex = parent.Content.IndexOf(lastPriorPackageVersionElement.AsNode) + 1;
+                            var replacementParent = parent
                                 .InsertChild(newVersionElement, insertionIndex);
-                            var actualReplacementParent = ReplaceNode(filePath, lastPriorPackageVersionElement.Parent.AsNode, replacementParent.AsNode);
+                            var actualReplacementParent = ReplaceNode(filePath, parent.AsNode, replacementParent.AsNode);
                             var actualNewElement = ((IXmlElementSyntax)actualReplacementParent).Content[insertionIndex];
                             newVersionElement = (IXmlElementSyntax)actualNewElement;
                         }
@@ -363,8 +445,9 @@ public class XmlFileWriter : IFileWriter
                         {
                             // no prior package versions; add to the front of the document
                             _logger.Info($"Adding new `<{PackageVersionElementName}>` element for {requiredPackageVersion.Name} with version {requiredVersion} at the start of the document.");
-                            var (packageVersionGroup, filePath) = allPackageVersionElementsAndPaths.First();
-                            packageVersionGroup = packageVersionGroup.Parent;
+                            var (firstPackageVersionElement, filePath) = allPackageVersionElementsAndPaths.First();
+                            var packageVersionGroup = firstPackageVersionElement.Parent
+                                ?? throw new InvalidOperationException("Expected package version element to have a parent");
                             var itemGroupTrivia = packageVersionGroup.AsNode.GetLeadingTrivia().ToList();
                             var priorEolIndex = itemGroupTrivia.FindLastIndex(t => t.Kind == SyntaxKind.EndOfLineTrivia);
                             var indentTrivia = itemGroupTrivia
@@ -411,69 +494,7 @@ public class XmlFileWriter : IFileWriter
                                 var cpvVersionAttribute = cpvElement.GetAttributeCaseInsensitive(VersionMetadataName);
                                 if (cpvVersionAttribute is not null)
                                 {
-                                    bool TryUpdateCentralVersion(string startVersionString, Action<string> startUpdater)
-                                    {
-                                        var candidateLocations = new Queue<(string VersionString, Action<string> Updater)>();
-                                        candidateLocations.Enqueue((startVersionString, startUpdater));
-                                        while (candidateLocations.TryDequeue(out var candidate))
-                                        {
-                                            var (candidateVersionString, candidateUpdater) = candidate;
-                                            if (NuGetVersion.TryParse(candidateVersionString, out var candidateVersion))
-                                            {
-                                                if (candidateVersion == requiredVersion)
-                                                {
-                                                    _logger.Info($"Dependency {requiredPackageVersion.Name} already set to {requiredVersion} in file {cpvFilePath}; no update needed.");
-                                                    return true;
-                                                }
-
-                                                if (candidateVersion == oldVersion)
-                                                {
-                                                    _logger.Info($"Dependency {requiredPackageVersion.Name} updated to version {requiredVersion} in file {cpvFilePath}.");
-                                                    candidateUpdater(requiredVersion.ToString());
-                                                    return true;
-                                                }
-                                            }
-                                            else if (VersionRange.TryParse(candidateVersionString, out var candidateRange))
-                                            {
-                                                if (candidateRange.Satisfies(oldVersion))
-                                                {
-                                                    // update the value, preserving the range structure where applicable
-                                                    _logger.Info($"Dependency {requiredPackageVersion.Name} updated to version {requiredVersion} in file {cpvFilePath}.");
-                                                    candidateUpdater(CreateUpdatedVersionRangeString(candidateRange, oldVersion, requiredVersion));
-                                                    return true;
-                                                }
-
-                                                if (candidateRange.MinVersion == requiredVersion || candidateRange.Satisfies(requiredVersion))
-                                                {
-                                                    // the version range (e.g. `[1.1.0]`) already includes the required version; no update needed
-                                                    _logger.Info($"Dependency {requiredPackageVersion.Name} already includes {requiredVersion} in file {cpvFilePath}; no update needed.");
-                                                    return true;
-                                                }
-                                            }
-
-                                            // the value may be (or contain) a property reference; walk back to the property definition(s)
-                                            var propertyInSubstringPattern = new Regex(@"(?<Prefix>[^$]*)\$\((?<PropertyName>[A-Za-z0-9_]+)\)(?<Suffix>.*$)");
-                                            var propertyMatch = propertyInSubstringPattern.Match(candidateVersionString);
-                                            if (propertyMatch.Success)
-                                            {
-                                                var propertyName = propertyMatch.Groups["PropertyName"].Value;
-                                                var propertyDefinitionsAndPaths = filesAndContents
-                                                    .SelectMany(kvp => kvp.Value.Descendants()
-                                                        .Where(e => e.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase))
-                                                        .Where(e => e.Parent?.Name.Equals(PropertyGroupElementName, StringComparison.OrdinalIgnoreCase) == true)
-                                                        .Select(e => KeyValuePair.Create(e, kvp.Key)))
-                                                    .ToArray();
-                                                foreach (var (propertyDefinition, propertyFilePath) in propertyDefinitionsAndPaths)
-                                                {
-                                                    candidateLocations.Enqueue((propertyDefinition.GetContentValue(), version => ReplaceNode(propertyFilePath, propertyDefinition.AsNode, propertyDefinition.WithContent(version).AsNode)));
-                                                }
-                                            }
-                                        }
-
-                                        return false;
-                                    }
-
-                                    var centralUpdatePerformed = TryUpdateCentralVersion(cpvVersionAttribute.Value, version => ReplaceNode(cpvFilePath, cpvVersionAttribute, cpvVersionAttribute.WithValue(version)));
+                                    var centralUpdatePerformed = TryUpdateCentralVersion(cpvFilePath, cpvVersionAttribute.Value, version => ReplaceNode(cpvFilePath, cpvVersionAttribute, cpvVersionAttribute.WithValue(version)));
                                     if (!centralUpdatePerformed)
                                     {
                                         // couldn't find a literal version (or backing property) to update; don't leave a broken pin
@@ -515,17 +536,20 @@ public class XmlFileWriter : IFileWriter
                                         .ToArray();
                                     var newTrivia = new SyntaxTriviaList([SyntaxFactory.EndOfLineTrivia("\n"), .. indentTrivia]);
                                     newCpvElement = (IXmlElementSyntax)newCpvElement.AsNode.WithLeadingTrivia(newTrivia).WithoutTrailingTrivia();
-                                    var insertionIndex = lastPriorCpvElement.Parent.Content.IndexOf(lastPriorCpvElement.AsNode) + 1;
-                                    var replacementParent = lastPriorCpvElement.Parent
+                                    var parent = lastPriorCpvElement.Parent
+                                        ?? throw new InvalidOperationException("Expected central package version element to have a parent");
+                                    var insertionIndex = parent.Content.IndexOf(lastPriorCpvElement.AsNode) + 1;
+                                    var replacementParent = parent
                                         .InsertChild(newCpvElement, insertionIndex);
-                                    ReplaceNode(filePath, lastPriorCpvElement.Parent.AsNode, replacementParent.AsNode);
+                                    ReplaceNode(filePath, parent.AsNode, replacementParent.AsNode);
                                 }
                                 else
                                 {
                                     // no prior elements; add to the front of the document
                                     _logger.Info($"Adding new `<{PackageReferenceElementName}>` element for {requiredPackageVersion.Name} with version {requiredVersion} at the start of the document.");
-                                    var (cpvGroup, filePath) = sortedCpvElementsAndPaths.First();
-                                    cpvGroup = cpvGroup.Parent;
+                                    var (firstCpvElement, filePath) = sortedCpvElementsAndPaths.First();
+                                    var cpvGroup = firstCpvElement.Parent
+                                        ?? throw new InvalidOperationException("Expected central package version element to have a parent");
                                     var groupTrivia = cpvGroup.AsNode.GetLeadingTrivia().ToList();
                                     var priorEolIndex = groupTrivia.FindLastIndex(t => t.Kind == SyntaxKind.EndOfLineTrivia);
                                     var indentTrivia = groupTrivia
