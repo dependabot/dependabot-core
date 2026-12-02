@@ -129,6 +129,32 @@ RSpec.describe Dependabot::Swift::FileParser::XcprojParser do
       end
     end
 
+    context "with comments" do
+      sig { returns(String) }
+      let(:file_content) do
+        <<~JSON
+          {
+            "packages": [
+              // { "kind": "remote", "repository": "https://github.com/apple/swift-log.git" },
+              {
+                "kind": "remote",
+                "repository": "https://github.com/apple/swift-nio.git", /* SwiftNIO */
+                "version": {
+                  "up-to-next-major-version": "2.54.0",
+                },
+              },
+            ],
+          }
+        JSON
+      end
+
+      it "ignores them" do
+        reqs = parser.parse
+        expect(reqs.keys).to eq(["github.com/apple/swift-nio"])
+        expect(T.must(reqs["github.com/apple/swift-nio"])[:requirement_string]).to eq("from: \"2.54.0\"")
+      end
+    end
+
     context "with invalid JSON" do
       sig { returns(String) }
       let(:file_content) { "{ \"packages\": [" }
@@ -137,6 +163,18 @@ RSpec.describe Dependabot::Swift::FileParser::XcprojParser do
         expect { parser.parse }.to raise_error(Dependabot::DependencyFileNotParseable) do |error|
           expect(error.file_path).to eq(file_name)
         end
+      end
+    end
+
+    context "with JSON5 syntax other than trailing commas and comments" do
+      sig { returns(String) }
+      let(:file_content) { "{\n  'packages': [],\n}\n" }
+
+      it "raises a DependencyFileNotParseable error that says what is supported" do
+        expect { parser.parse }.to raise_error(
+          Dependabot::DependencyFileNotParseable,
+          /JSON with trailing commas and comments/
+        )
       end
     end
   end

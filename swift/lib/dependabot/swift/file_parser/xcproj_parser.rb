@@ -19,6 +19,12 @@ module Dependabot
       # requirement kinds such as "exactVersion"), so the rest of the Xcode
       # SwiftPM support works with either project format.
       #
+      # Xcode reads the file as JSON5. Of that, only what Xcode itself writes
+      # (JSON with trailing commas) and comments are read here. A file using
+      # anything else, such as single-quoted strings, is reported as not
+      # parseable: going on without its requirements would let any version
+      # through and update Package.resolved alone.
+      #
       # Schema: https://github.com/apple/xcode-project-format/tree/main/Sources/Library/Schema/Packages
       class XcprojParser
         extend T::Sig
@@ -71,13 +77,15 @@ module Dependabot
           return {} unless content
 
           # Xcode writes trailing commas after the last element of every
-          # object and array, which strict JSON does not allow.
-          parsed = T.let(JSON.parse(content, allow_trailing_comma: true), Object)
+          # object and array, which strict JSON does not allow. Comments are
+          # asked for because json stops reading them by default in 3.0.
+          parsed = T.let(JSON.parse(content, allow_trailing_comma: true, allow_comments: true), Object)
           parsed.is_a?(Hash) ? parsed : {}
         rescue JSON::ParserError => e
           raise Dependabot::DependencyFileNotParseable.new(
             xcproj_file.name,
-            "#{xcproj_file.name} is not valid JSON: #{e.message}"
+            "#{xcproj_file.name} could not be read as JSON with trailing commas and comments: #{e.message}. " \
+            "Other JSON5 syntax, such as single-quoted strings or unquoted keys, is not supported."
           )
         end
 
