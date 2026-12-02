@@ -11,6 +11,7 @@ RSpec.describe Dependabot::Bun::FileFetcher do
   sig { returns(T::Array[Dependabot::DependencyFile]) }
   subject(:files) { fetcher.files }
 
+  # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
   sig { returns(Dependabot::Bun::FileFetcher) } # rubocop:disable RSpec/DescribedClass -- Concrete type.
   let(:fetcher) do
     described_class.new(
@@ -18,6 +19,10 @@ RSpec.describe Dependabot::Bun::FileFetcher do
       credentials: []
     )
   end
+
+  sig { returns(String) }
+  let(:listing_url) { "https://api.github.com/repos/example/project/contents/?ref=#{'a' * 40}" }
+  # rubocop:enable RSpec/ScatteredLet
 
   before do
     stub_request(:get, %r{\Ahttps://api\.github\.com/repos/example/project/})
@@ -28,7 +33,7 @@ RSpec.describe Dependabot::Bun::FileFetcher do
         body: { "object" => { "sha" => "a" * 40 } }.to_json,
         headers: { "Content-Type" => "application/json" }
       )
-    stub_request(:get, %r{\Ahttps://api\.github\.com/repos/example/project/contents/?\?ref=a{40}\z})
+    stub_request(:get, listing_url)
       .to_return(
         status: 200,
         body: [{ "name" => "package.json", "path" => "package.json", "type" => "file", "size" => 1 }].to_json,
@@ -51,6 +56,19 @@ RSpec.describe Dependabot::Bun::FileFetcher do
     expect { files }
       .to raise_error(Dependabot::DependencyFileNotParseable, /workspaces/) do |error|
       expect(error.file_path).to eq("/package.json")
+    end
+
+    expect(a_request(:get, listing_url)).not_to have_been_made
+  end
+
+  context "when the support-file directory listing is rate limited" do
+    before do
+      stub_request(:get, listing_url).to_raise(Octokit::TooManyRequests.new)
+    end
+
+    it "does not let the lookup failure mask the workspace parse error" do
+      expect { files }.to raise_error(Dependabot::DependencyFileNotParseable, /workspaces/)
+      expect(a_request(:get, listing_url)).not_to have_been_made
     end
   end
 end

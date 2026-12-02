@@ -76,11 +76,17 @@ module Dependabot
 
       sig { override.returns(T::Array[DependencyFile]) }
       def fetch_files
+        patterns = begin
+          parsed_package_json.workspace_patterns
+        rescue TypeError => e
+          raise Dependabot::DependencyFileNotParseable.new(package_json.path, e.message)
+        end
+
         fetched_files = T.let([], T::Array[DependencyFile])
         fetched_files << package_json
         fetched_files << T.must(npmrc) if npmrc
         fetched_files += bun_files if bun_version
-        fetched_files += workspace_package_jsons
+        fetched_files += workspace_package_jsons(patterns)
         fetched_files += path_dependencies(fetched_files)
 
         # Filter excluded files from final collection
@@ -167,9 +173,9 @@ module Dependabot
         @npmrc = fetch_file_from_parent_directories(BunPackageManager::RC_FILENAME)
       end
 
-      sig { returns(T::Array[DependencyFile]) }
-      def workspace_package_jsons
-        @workspace_package_jsons ||= T.let(fetch_workspace_package_jsons, T.nilable(T::Array[DependencyFile]))
+      sig { params(patterns: T::Array[String]).returns(T::Array[DependencyFile]) }
+      def workspace_package_jsons(patterns)
+        @workspace_package_jsons ||= T.let(fetch_workspace_package_jsons(patterns), T.nilable(T::Array[DependencyFile]))
       end
 
       # rubocop:disable Metrics/PerceivedComplexity
@@ -280,14 +286,8 @@ module Dependabot
         [parts.join("/"), value]
       end
 
-      sig { returns(T::Array[DependencyFile]) }
-      def fetch_workspace_package_jsons
-        patterns = begin
-          parsed_package_json.workspace_patterns
-        rescue TypeError => e
-          raise Dependabot::DependencyFileNotParseable.new(package_json.path, e.message)
-        end
-
+      sig { params(patterns: T::Array[String]).returns(T::Array[DependencyFile]) }
+      def fetch_workspace_package_jsons(patterns)
         workspace_paths(patterns).filter_map do |workspace|
           # Skip excluded workspace directories
           next if Dependabot::FileFiltering.should_exclude_path?(workspace, "workspace directory", @exclude_paths)
