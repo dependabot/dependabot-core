@@ -77,13 +77,7 @@ module Dependabot
       sig { override.returns(T::Hash[String, Dependabot::DependencyGraphers::ResolvedDependency]) }
       def resolved_dependencies
         prepare! unless prepared
-        lockfile = poetry_lock
-        return super unless python_package_manager == PoetryPackageManager::NAME && lockfile
-
-        PoetryLockResolver.new(lockfile).resolved_dependencies(
-          @dependencies,
-          with_subdependencies: !errored_fetching_subdependencies
-        ) { |dependency| build_purl(dependency) }
+        poetry_lock_resolved_dependencies || super
       end
 
       # Layering is specific to pip / pip-compile for Python.
@@ -230,6 +224,21 @@ module Dependabot
         false
       end
 
+      # A lockfile that we cannot read degrades the graph to the parsed versions instead of failing the job.
+      sig { returns(T.nilable(T::Hash[String, Dependabot::DependencyGraphers::ResolvedDependency])) }
+      def poetry_lock_resolved_dependencies
+        return unless python_package_manager == PoetryPackageManager::NAME
+
+        resolver = PoetryLockResolver.for_project(lockfile: poetry_lock, manifest: pyproject_toml)
+        with_subdependencies = !errored_fetching_subdependencies
+        resolver&.resolved_dependencies(@dependencies, with_subdependencies:) { |dependency| build_purl(dependency) }
+      rescue StandardError => e
+        errored_fetching_subdependencies!
+        @subdependency_error = e
+        Dependabot.logger.error("Error resolving locked versions from poetry.lock: #{e.message}")
+        nil
+      end
+
       sig { returns(String) }
       def python_package_manager
         T.must(file_parser.ecosystem).package_manager.name
@@ -301,12 +310,9 @@ module Dependabot
 
       sig { returns(T::Hash[String, T::Array[String]]) }
       def fetch_package_relationships
-        case python_package_manager
-        when PipenvPackageManager::NAME
-          pipfile_lock ? fetch_pipfile_lock_relationships : {}
-        else
-          {}
-        end
+        return {} unless python_package_manager == PipenvPackageManager::NAME && pipfile_lock
+
+        fetch_pipfile_lock_relationships
       end
 
       sig { returns(T::Hash[String, T::Array[String]]) }

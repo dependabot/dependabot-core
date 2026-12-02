@@ -1228,6 +1228,49 @@ RSpec.describe Dependabot::Python::DependencyGrapher do
           )
         end
       end
+
+      context "when the locked versions cannot be resolved" do
+        before do
+          allow(Dependabot::Python::DependencyGrapher::PoetryLockResolver).to receive(:new)
+            .and_raise(TypeError, "Poetry lock package version must be a string")
+        end
+
+        it "reports the parsed versions and marks the graph as degraded" do
+          expect(grapher.resolved_dependencies.keys).to include("pkg:pypi/urllib3@1.26.20")
+          expect(grapher.errored_fetching_subdependencies).to be(true)
+        end
+      end
+    end
+
+    context "when a pip project has a poetry.lock that pins more versions than requirements.txt" do
+      let(:requirements_txt) do
+        Dependabot::DependencyFile.new(
+          name: "requirements.txt",
+          content: "urllib3==1.26.20\nrequests==2.32.5\n",
+          directory: "/"
+        )
+      end
+
+      let(:poetry_lock_file) do
+        Dependabot::DependencyFile.new(
+          name: "poetry.lock",
+          content: fixture("poetry_locks", "poetry_multiple_locked_versions.lock"),
+          directory: "/"
+        )
+      end
+
+      let(:dependency_files) { [requirements_txt, poetry_lock_file] }
+
+      it "includes only the versions from requirements.txt" do
+        expect(grapher.resolved_dependencies.keys).to include(
+          "pkg:pypi/urllib3@1.26.20",
+          "pkg:pypi/requests@2.32.5"
+        )
+        expect(grapher.resolved_dependencies.keys).not_to include(
+          "pkg:pypi/urllib3@2.2.1",
+          "pkg:pypi/requests@2.34.2"
+        )
+      end
     end
 
     context "when pyproject.toml spells a pinned version differently from poetry.lock" do

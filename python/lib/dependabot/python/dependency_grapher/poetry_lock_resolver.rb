@@ -7,6 +7,7 @@ require "dependabot/dependency"
 require "dependabot/dependency_file"
 require "dependabot/dependency_graphers/base"
 require "dependabot/python/file_parser/poetry_lock"
+require "dependabot/python/file_parser/pyproject_document"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/version"
 
@@ -18,6 +19,21 @@ module Dependabot
       # every version that the lockfile pins, and links each one to the packages that it depends on.
       class PoetryLockResolver
         extend T::Sig
+
+        # The file parser selects Poetry whenever a poetry.lock is present, but it reads the lockfile only when
+        # pyproject.toml declares a Poetry project. A stray poetry.lock next to pip manifests must not add versions.
+        sig do
+          params(
+            lockfile: T.nilable(Dependabot::DependencyFile),
+            manifest: T.nilable(Dependabot::DependencyFile)
+          ).returns(T.nilable(PoetryLockResolver))
+        end
+        def self.for_project(lockfile:, manifest:)
+          return unless lockfile && manifest
+
+          document = FileParser::PyprojectDocument.from_file(manifest)
+          new(lockfile) if document.poetry? || document.poetry_build_backend?
+        end
 
         sig { params(lockfile: Dependabot::DependencyFile).void }
         def initialize(lockfile)
