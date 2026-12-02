@@ -26,19 +26,21 @@ module Dependabot
           const :version, String
           const :source_type, T.nilable(String), default: nil
           const :dependency_names, T::Array[String], default: []
+          const :production, T.nilable(T::Boolean), default: nil
 
           sig { params(value: Object).returns(Package) }
           def self.from_object(value)
             Record.new(value).to_package
           end
 
-          sig { returns(T::Hash[Symbol, T.nilable(T.any(String, T::Array[String]))]) }
+          sig { returns(T::Hash[Symbol, T.nilable(T.any(String, T::Array[String], T::Boolean))]) }
           def to_h
             {
               name: name,
               version: version,
               source_type: source_type,
-              dependency_names: dependency_names
+              dependency_names: dependency_names,
+              production: production
             }
           end
 

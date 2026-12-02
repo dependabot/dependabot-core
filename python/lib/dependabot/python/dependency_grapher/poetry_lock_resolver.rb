@@ -46,6 +46,10 @@ module Dependabot
             child_names_by_package(packages),
             T::Hash[String, T::Hash[String, T::Array[String]]]
           )
+          @production_by_package = T.let(
+            production_by_package(index_packages),
+            T::Hash[String, T::Hash[String, T.nilable(T::Boolean)]]
+          )
         end
 
         sig do
@@ -66,7 +70,7 @@ module Dependabot
               resolved[purl] = Dependabot::DependencyGraphers::ResolvedDependency.new(
                 package_url: purl,
                 direct: dependency.top_level?,
-                runtime: dependency.production?,
+                runtime: runtime?(dependency, locked_dependency),
                 dependencies: children.map(&purl_for).uniq
               )
             end
@@ -74,6 +78,16 @@ module Dependabot
         end
 
         private
+
+        # The file parser merges the groups of all locked versions of a name, so a version that only a dev group
+        # installs would look like a production version. We use the groups that the lockfile gives for each version.
+        sig { params(dependency: Dependabot::Dependency, locked_dependency: Dependabot::Dependency).returns(T::Boolean) }
+        def runtime?(dependency, locked_dependency)
+          return dependency.production? if locked_dependency.equal?(dependency)
+
+          production = @production_by_package.fetch(dependency.name, {})[locked_dependency.version.to_s]
+          production.nil? ? dependency.production? : production
+        end
 
         # Returns one copy of the dependency for each version that the lockfile pins from a package index, spelled as
         # in the lockfile. The parser can select the version of a local or VCS entry with the same name, so that
@@ -150,6 +164,21 @@ module Dependabot
             versions[name] = versions.fetch(name, []) | [package.version]
           end
           versions
+        end
+
+        # When several entries lock the same version, the version is in production if any of them is.
+        sig do
+          params(packages: T::Array[FileParser::PoetryLock::Package])
+            .returns(T::Hash[String, T::Hash[String, T.nilable(T::Boolean)]])
+        end
+        def production_by_package(packages)
+          production = T.let({}, T::Hash[String, T::Hash[String, T.nilable(T::Boolean)]])
+          packages.each do |package|
+            by_version = production[NameNormaliser.normalise(package.name)] ||= {}
+            known = [by_version[package.version], package.production].compact
+            by_version[package.version] = known.empty? ? nil : known.any?
+          end
+          production
         end
 
         sig do
