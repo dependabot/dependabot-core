@@ -183,6 +183,12 @@ module Dependabot
       @dependency_group_engine.dependency_groups
     end
 
+    sig { params(group: Dependabot::DependencyGroup).returns(T::Array[Dependabot::Dependency]) }
+    def group_dependencies(group)
+      assert_current_directory_set!
+      @group_dependencies_by_directory.dig(@current_directory, group.name) || []
+    end
+
     sig { returns(T::Array[Dependabot::Dependency]) }
     def ungrouped_dependencies
       # If no groups are defined, all dependencies are ungrouped by default.
@@ -202,6 +208,27 @@ module Dependabot
     end
 
     private
+
+    sig { params(directory: String).void }
+    def assign_dependencies_to_groups_for_directory(directory)
+      @current_directory = directory
+      eligible_dependencies = allowed_dependencies
+      @dependency_group_engine.assign_to_groups!(dependencies: eligible_dependencies)
+      record_group_dependencies_for_directory(directory, eligible_dependencies)
+    end
+
+    sig do
+      params(directory: String, eligible_dependencies: T::Array[Dependabot::Dependency]).void
+    end
+    def record_group_dependencies_for_directory(directory, eligible_dependencies)
+      eligible_dependency_ids = eligible_dependencies.to_set(&:object_id)
+      @group_dependencies_by_directory[directory] = @dependency_group_engine.dependency_groups.to_h do |group|
+        members = group.dependencies.select do |dependency|
+          eligible_dependency_ids.include?(dependency.object_id)
+        end
+        [group.name, members]
+      end
+    end
 
     sig do
       params(
@@ -223,7 +250,7 @@ module Dependabot
 
       # also add dependencies that might be in the group, as a rebase would add them;
       # this avoids individual PR creation that immediately is superseded by a group PR supersede
-      current_dependencies = group.dependencies.map(&:name).reject do |dep|
+      current_dependencies = group_dependencies(group).map(&:name).reject do |dep|
         excluding_dependencies[directory]&.include?(dep)
       end
 
@@ -294,10 +321,11 @@ module Dependabot
         DependencyGroupEngine.from_job_config(job: job),
         Dependabot::DependencyGroupEngine
       )
-      directories.each do |dir|
-        @current_directory = dir
-        @dependency_group_engine.assign_to_groups!(dependencies: allowed_dependencies)
-      end
+      @group_dependencies_by_directory = T.let(
+        {},
+        T::Hash[String, T::Hash[String, T::Array[Dependabot::Dependency]]]
+      )
+      directories.each { |dir| assign_dependencies_to_groups_for_directory(dir) }
 
       # The non-grouped operations depend on there being a job.source.directory, so we want to not burden it with
       # multi-dir support, yet. The rest of this method maintains multi-dir logic by setting some defaults.

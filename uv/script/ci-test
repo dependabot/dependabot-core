@@ -6,3 +6,9 @@ pyenv exec flake8 helpers/. --count --exclude=./.*,./uv/spec/fixtures --show-sou
 
 bundle install
 bundle exec turbo_tests2 --verbose
+
+# The Bundler updater image uses an empty uv placeholder. Run this integration case with the real uv gem.
+(
+  cd ../dependabot-updater
+  bundle exec rspec spec/dependabot/updater/operations/group_update_all_versions_uv_spec.rb
+)

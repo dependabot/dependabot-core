@@ -67,6 +67,35 @@ module Dependabot
         end
       end
 
+      # uv records workspace roots in [manifest].members. Older single-member lockfiles
+      # omit that table, so fall back to local package sources.
+      sig { returns(T::Array[String]) }
+      def root_package_names
+        members = workspace_members
+        return members unless members.empty?
+
+        graph_packages.filter_map { |package| package.name if package.local_source }.uniq
+      end
+
+      # Mirrors uv's lock export semantics: runtime dependencies and all optional-dependency
+      # groups are direct runtime dependencies; development groups are direct development deps.
+      sig { returns([T::Array[String], T::Array[String]]) }
+      def direct_dependency_names
+        runtime_dependencies = []
+        development_dependencies = []
+        roots = root_package_names
+
+        graph_packages.each do |package|
+          next unless package.name && roots.include?(package.name)
+
+          runtime_dependencies.concat(package.dependencies)
+          runtime_dependencies.concat(package.optional_dependencies)
+          development_dependencies.concat(package.dev_dependencies)
+        end
+
+        [runtime_dependencies.uniq, development_dependencies.uniq]
+      end
+
       sig { params(block: T.proc.params(package: LockedPackage).void).void }
       def each_dependency(&block)
         # The file parser historically skips the pairs yielded by an object-shaped package section.

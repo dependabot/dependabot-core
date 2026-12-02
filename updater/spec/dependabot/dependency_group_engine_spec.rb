@@ -189,6 +189,45 @@ RSpec.describe Dependabot::DependencyGroupEngine do
     end
 
     describe "#assign_to_groups!" do
+      context "when grouping directness for npm dependencies" do
+        let(:dependency_groups_config) do
+          [{ "name" => "transitive", "rules" => { "dependency-type" => "indirect", "patterns" => ["*"] } }]
+        end
+        let(:job) do
+          instance_double(
+            Dependabot::Job,
+            dependency_groups: group_definitions,
+            source: source,
+            dependencies: nil,
+            security_updates_only?: false,
+            package_manager: "npm_and_yarn"
+          )
+        end
+        let(:dependencies) do
+          [
+            Dependabot::Dependency.new(
+              name: "express",
+              package_manager: "npm_and_yarn",
+              version: "4.0.0",
+              requirements: [{ file: "package.json", requirement: "^4.0.0", source: nil, groups: ["dependencies"] }]
+            ),
+            Dependabot::Dependency.new(
+              name: "cookie",
+              package_manager: "npm_and_yarn",
+              version: "0.6.0",
+              requirements: []
+            )
+          ]
+        end
+
+        it "groups the transitive dependency and leaves the direct dependency ungrouped" do
+          dependency_group_engine.assign_to_groups!(dependencies: dependencies)
+
+          expect(dependency_group_engine.find_group(name: "transitive").dependencies.map(&:name)).to eq(["cookie"])
+          expect(dependency_group_engine.ungrouped_dependencies.map(&:name)).to eq(["express"])
+        end
+      end
+
       context "when all groups have at least one dependency that matches" do
         let(:dependencies) { [dummy_pkg_a, dummy_pkg_b, dummy_pkg_c, ungrouped_pkg] }
 
