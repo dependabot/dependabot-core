@@ -1231,6 +1231,25 @@ RSpec.describe Dependabot::Uv::FileParser do
     end
 
     context "with a uv.lock file" do
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+          .with(hash_including(function: "parse_pep621_pep735_dependencies", args: ["pyproject.toml"]))
+          .and_return([
+            {
+              "name" => "requests", "version" => nil, "markers" => nil, "file" => "pyproject.toml",
+              "requirement" => ">=2.31.0", "extras" => [], "requirement_type" => nil
+            },
+            {
+              "name" => "setuptools", "version" => nil, "markers" => nil, "file" => "pyproject.toml",
+              "requirement" => ">=42", "extras" => [], "requirement_type" => "build-system"
+            },
+            {
+              "name" => "wheel", "version" => nil, "markers" => nil, "file" => "pyproject.toml",
+              "requirement" => "*", "extras" => [], "requirement_type" => "build-system"
+            }
+          ])
+      end
+
       let(:files) { [pyproject, uv_lock] }
       let(:pyproject) do
         Dependabot::DependencyFile.new(
@@ -1245,7 +1264,11 @@ RSpec.describe Dependabot::Uv::FileParser do
         )
       end
 
-      its(:length) { is_expected.to eq(8) }
+      its(:length) { is_expected.to eq(7) }
+
+      it "does not offer the local root package as an update candidate" do
+        expect(dependencies.map(&:name)).not_to include("dependabot-uv")
+      end
 
       describe "top level dependencies" do
         subject(:dependencies) { parser.parse.select(&:top_level?) }

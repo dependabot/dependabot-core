@@ -29,7 +29,7 @@ module Dependabot
 
         sig { returns(T::Array[String]) }
         def local_source_names
-          parsed_lockfiles.flat_map do |document|
+          parsed_lockfiles.reject(&:package_section_is_object?).flat_map do |document|
             document.graph_packages.filter_map do |package|
               normalize(T.must(package.name)) if package.local_source && package.name
             end
@@ -58,6 +58,8 @@ module Dependabot
           ).void
         end
         def add_document_dependencies(dependency_set, document, direct_dependencies_by_name)
+          return if document.package_section_is_object?
+
           direct_runtime_names, direct_development_names = document.direct_dependency_names
           direct_names = (direct_runtime_names + direct_development_names + direct_dependencies_by_name.keys)
                          .map { |name| normalize(name) }.uniq
@@ -109,7 +111,7 @@ module Dependabot
           @parsed_lockfiles ||= T.let(
             @lock_files.filter_map do |file|
               document = LockfileDocument.from_file(file)
-              document.graph_packages
+              document.graph_packages unless document.package_section_is_object?
               document
             rescue StandardError => e
               Dependabot.logger.warn("Error parsing uv.lock: #{e.message}")

@@ -49,6 +49,11 @@ module Dependabot
         members.filter_map { |member| string_or_nil(T.cast(member, Object)) }
       end
 
+      sig { returns(T::Boolean) }
+      def package_section_is_object?
+        @data["package"].is_a?(Hash)
+      end
+
       sig { returns(T::Array[GraphPackage]) }
       def graph_packages
         package_entries.filter_map do |entry|

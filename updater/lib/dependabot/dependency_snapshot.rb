@@ -186,7 +186,11 @@ module Dependabot
     sig { params(group: Dependabot::DependencyGroup).returns(T::Array[Dependabot::Dependency]) }
     def group_dependencies(group)
       assert_current_directory_set!
-      @group_dependencies_by_directory.dig(@current_directory, group.name) || []
+      directory_groups = @group_dependencies_by_directory[@current_directory]
+      return T.must(directory_groups[group.name]) if directory_groups&.key?(group.name)
+
+      # Some focused updater tests pass a group directly instead of defining it on the job.
+      group.dependencies
     end
 
     sig { returns(T::Array[Dependabot::Dependency]) }
@@ -223,10 +227,12 @@ module Dependabot
     def record_group_dependencies_for_directory(directory, eligible_dependencies)
       eligible_dependency_ids = eligible_dependencies.to_set(&:object_id)
       @group_dependencies_by_directory[directory] = @dependency_group_engine.dependency_groups.to_h do |group|
+        group_order = group.dependencies.map { |dependency| dependency.name.downcase }.uniq.each_with_index.to_h
         members = group.dependencies.select do |dependency|
           eligible_dependency_ids.include?(dependency.object_id)
         end
-        [group.name, members]
+        ordered_members = members.sort_by { |dependency| group_order.fetch(dependency.name.downcase) }
+        [group.name, ordered_members]
       end
     end
 
