@@ -186,6 +186,9 @@ module Dependabot
     sig { params(group: Dependabot::DependencyGroup).returns(T::Array[Dependabot::Dependency]) }
     def group_dependencies(group)
       assert_current_directory_set!
+      dependency_type = group.rules["dependency-type"]
+      return group.dependencies unless dependency_type == "direct" || dependency_type == "indirect"
+
       directory_groups = @group_dependencies_by_directory[@current_directory]
       return T.must(directory_groups[group.name]) if directory_groups&.key?(group.name)
 
