@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "dependabot/config"
 require "dependabot/config/ignore_condition"
 require "sorbet-runtime"
 
@@ -9,6 +10,9 @@ module Dependabot
     # Configuration for a single ecosystem
     class UpdateConfig
       extend T::Sig
+
+      ALLOWED_PR_DESCRIPTIONS = %w(auto short full).freeze
+      DEFAULT_PR_DESCRIPTION = "auto"
 
       sig { returns(T.nilable(CommitMessageOptions)) }
       attr_reader :commit_message_options
@@ -36,10 +40,14 @@ module Dependabot
         exclude_paths: nil,
         pull_request_description: nil
       )
+        if pull_request_description && !ALLOWED_PR_DESCRIPTIONS.include?(pull_request_description)
+          raise InvalidConfigError, "invalid pull-request-description: #{pull_request_description}"
+        end
+
         @ignore_conditions = T.let(ignore_conditions || [], T::Array[IgnoreCondition])
         @commit_message_options = commit_message_options
         @exclude_paths = exclude_paths
-        @pull_request_description = T.let(pull_request_description || "auto", String)
+        @pull_request_description = T.let(pull_request_description || DEFAULT_PR_DESCRIPTION, String)
       end
 
       sig { params(dependency: Dependency, security_updates_only: T::Boolean).returns(T::Array[String]) }

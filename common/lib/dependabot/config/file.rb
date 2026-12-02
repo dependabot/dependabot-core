@@ -10,7 +10,7 @@ module Dependabot
     class File
       extend T::Sig
 
-      ALLOWED_PR_DESCRIPTIONS = %w(auto short full).freeze
+      ALLOWED_PR_DESCRIPTIONS = UpdateConfig::ALLOWED_PR_DESCRIPTIONS
 
       sig { returns(T::Array[T::Hash[Symbol, String]]) }
       attr_reader :updates
@@ -46,7 +46,7 @@ module Dependabot
           ignore_conditions: ignore_conditions(cfg),
           commit_message_options: commit_message_options(cfg),
           exclude_paths: exclude_paths(cfg),
-          pull_request_description: cfg&.dig(:"pull-request-description")
+          pull_request_description: pull_request_description(cfg)
         )
       end
 
@@ -135,6 +135,11 @@ module Dependabot
       sig { params(cfg: T.nilable(T::Hash[Symbol, T.anything])).returns(T::Array[String]) }
       def exclude_paths(cfg)
         string_array(cfg&.dig(:"exclude-paths")) || []
+      end
+
+      sig { params(cfg: T.nilable(T::Hash[Symbol, T.anything])).returns(T.nilable(String)) }
+      def pull_request_description(cfg)
+        string_value(cfg&.dig(:"pull-request-description"))
       end
 
       # The methods below narrow the loosely typed, parsed-YAML config values

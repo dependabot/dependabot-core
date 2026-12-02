@@ -69,7 +69,7 @@ module Dependabot
           experiments: optional_string_hash(hash.fetch(:experiments, nil), :experiments),
           ignore_conditions: parsed_ignore_conditions(hash),
           package_manager: required_string(hash, :package_manager),
-          pull_request_description: optional_string(hash.fetch(:pull_request_description, nil), :pull_request_description),
+          pull_request_description: parsed_pull_request_description(hash),
           reject_external_code: boolean_with_default(hash, :reject_external_code, false),
           repo_contents_path: optional_string(hash.fetch(:repo_contents_path, nil), :repo_contents_path),
           requirements_update_strategy: parsed_requirements_update_strategy(hash),
@@ -126,6 +126,12 @@ module Dependabot
           .map { |entry| IgnoreCondition.from_hash(entry) }
       end
       private_class_method :parsed_ignore_conditions
+
+      sig { params(hash: T::Hash[Symbol, Object]).returns(T.nilable(String)) }
+      def self.parsed_pull_request_description(hash)
+        optional_string(hash.fetch(:pull_request_description, nil), :pull_request_description)
+      end
+      private_class_method :parsed_pull_request_description
 
       sig { params(hash: T::Hash[Symbol, Object]).returns(T.nilable(String)) }
       def self.parsed_requirements_update_strategy(hash)

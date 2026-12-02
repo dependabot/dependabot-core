@@ -7,6 +7,7 @@ require "sorbet-runtime"
 
 require "dependabot/clients/github_with_retries"
 require "dependabot/clients/gitlab_with_retries"
+require "dependabot/config/update_config"
 require "dependabot/dependency_group"
 require "dependabot/logger"
 require "dependabot/metadata_finders"
@@ -69,6 +70,9 @@ module Dependabot
       sig { returns(T.nilable(T::Array[Dependabot::Notice])) }
       attr_reader :notices
 
+      sig { returns(String) }
+      attr_reader :pull_request_description
+
       TRUNCATED_MSG = "...\n\n_Description has been truncated_"
 
       sig do
@@ -122,8 +126,16 @@ module Dependabot
         @pr_message_encoding        = pr_message_encoding
         @ignore_conditions          = ignore_conditions
         @notices                    = notices
-        @pull_request_description   = T.let(pull_request_description || "auto", String)
-        @is_squash_merge            = T.let(nil, T.nilable(T::Boolean))
+        if pull_request_description &&
+           !Dependabot::Config::UpdateConfig::ALLOWED_PR_DESCRIPTIONS.include?(pull_request_description)
+          raise ArgumentError, "invalid pull_request_description: #{pull_request_description}"
+        end
+
+        @pull_request_description = T.let(
+          pull_request_description || Dependabot::Config::UpdateConfig::DEFAULT_PR_DESCRIPTION,
+          String
+        )
+        @auto_short_description = T.let(nil, T.nilable(T::Boolean))
       end
 
       sig { params(pr_message_max_length: Integer).returns(Integer) }
@@ -143,11 +155,12 @@ module Dependabot
 
       sig { returns(String) }
       def pr_message
+        short = short_description?
         msg = "#{pr_notices}" \
               "#{suffixed_pr_message_header}" \
               "#{commit_message_intro}" \
-              "#{short_description? ? metadata_links : metadata_cascades}" \
-              "#{ignore_conditions_table}" \
+              "#{short ? metadata_links : metadata_cascades}" \
+              "#{ignore_conditions_table unless short}" \
               "#{prefixed_pr_message_footer}"
 
         truncate_pr_message(msg)
@@ -982,26 +995,29 @@ module Dependabot
 
       sig { returns(T::Boolean) }
       def short_description?
-        return false if @pull_request_description == "full"
-        return true if @pull_request_description == "short"
-
-        auto_detect_squash_merge?
+        case pull_request_description
+        when "full" then false
+        when "short" then true
+        else auto_detect_short_description?
+        end
       end
 
       sig { returns(T::Boolean) }
-      def auto_detect_squash_merge?
+      def auto_detect_short_description?
         return false unless source.provider == "github"
-        return @is_squash_merge unless @is_squash_merge.nil?
+        return @auto_short_description unless @auto_short_description.nil?
 
-        @is_squash_merge = check_squash_merge_from_api
+        @auto_short_description = squash_merge_uses_pr_body?
       end
 
       sig { returns(T::Boolean) }
-      def check_squash_merge_from_api
+      def squash_merge_uses_pr_body?
         client = Dependabot::Clients::GithubWithRetries.for_source(source: source, credentials: credentials)
-        repo_method = :repository
-        repo_info = client.public_send(repo_method, source.repo)
-        !!(repo_info.allow_squash_merge && !repo_info.allow_merge_commit && !repo_info.allow_rebase_merge)
+        repo_info = client.repository(source.repo)
+        repo_info[:allow_squash_merge] == true &&
+          repo_info[:allow_merge_commit] == false &&
+          repo_info[:allow_rebase_merge] == false &&
+          repo_info[:squash_merge_commit_message] == "PR_BODY"
       rescue StandardError => e
         Dependabot.logger.error("Failed to detect squash merge settings: #{e.message}")
         false
