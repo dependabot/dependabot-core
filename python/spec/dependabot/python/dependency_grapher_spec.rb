@@ -1451,6 +1451,35 @@ RSpec.describe Dependabot::Python::DependencyGrapher do
         expect(resolved_dependencies.fetch("pkg:pypi/urllib3@2.8.0").direct).to be(false)
       end
     end
+
+    context "when the locked versions of a package depend on different packages" do
+      let(:pyproject_toml) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: fixture("pyproject_files", "poetry_parent_versions_with_different_dependencies.toml"),
+          directory: "/"
+        )
+      end
+
+      let(:poetry_lock_file) do
+        Dependabot::DependencyFile.new(
+          name: "poetry.lock",
+          content: fixture("poetry_locks", "poetry_parent_versions_with_different_dependencies.lock"),
+          directory: "/"
+        )
+      end
+
+      let(:dependency_files) { [pyproject_toml, poetry_lock_file] }
+
+      it "links each locked version only to its own dependencies" do
+        resolved_dependencies = grapher.resolved_dependencies
+
+        expect(resolved_dependencies.fetch("pkg:pypi/pydantic@1.10.27").dependencies)
+          .to eq(["pkg:pypi/typing-extensions@4.16.0"])
+        expect(resolved_dependencies.fetch("pkg:pypi/pydantic@2.14.4").dependencies)
+          .to include("pkg:pypi/pydantic-core@2.50.5")
+      end
+    end
   end
 
   # Regression: multiple independent pip-compile manifests stacked in a single directory.
