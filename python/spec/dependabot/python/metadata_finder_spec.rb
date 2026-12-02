@@ -850,25 +850,181 @@ RSpec.describe Dependabot::Python::MetadataFinder do
       end
 
       it { is_expected.to be_nil }
+
+      it "logs that the check was skipped" do
+        allow(Dependabot.logger).to receive(:warn)
+        attestation_changes
+        expect(Dependabot.logger).to have_received(:warn).with(/Skipping provenance attestation check/)
+      end
+    end
+
+    context "when using an additional private index that does not replace the base" do
+      let(:credentials) do
+        [Dependabot::Credential.new(
+          {
+            "type" => "python_index",
+            "index-url" => "https://private.registry.com/pypi/",
+            "replaces-base" => false
+          }
+        )]
+      end
+
+      before do
+        stub_request(:get, provenance_url)
+          .to_return(status: 404, body: '{"message":"No provenance available"}')
+        stub_request(:get, previous_provenance_url)
+          .to_return(status: 200, body: provenance_response)
+      end
+
+      it { is_expected.to be_nil }
     end
 
     context "when the version listing has no sdist entry" do
+      let(:wheel) { "luigi-#{version}-py3-none-any.whl" }
+      let(:previous_wheel) { "luigi-#{previous_version}-py3-none-any.whl" }
+      let(:provenance_url) { "https://pypi.org/integrity/#{dependency_name}/#{version}/#{wheel}/provenance" }
+      let(:previous_provenance_url) do
+        "https://pypi.org/integrity/#{dependency_name}/#{previous_version}/#{previous_wheel}/provenance"
+      end
+
       before do
         stub_request(:get, version_url).to_return(
           status: 200,
           body: { "info" => { "name" => dependency_name, "version" => version },
-                  "urls" => [{ "filename" => "luigi-#{version}-py3-none-any.whl",
-                               "packagetype" => "bdist_wheel" }] }.to_json
+                  "urls" => [{ "filename" => wheel, "packagetype" => "bdist_wheel" }] }.to_json
         )
         stub_request(:get, previous_version_url).to_return(
           status: 200,
           body: { "info" => { "name" => dependency_name, "version" => previous_version },
-                  "urls" => [{ "filename" => "luigi-#{previous_version}-py3-none-any.whl",
-                               "packagetype" => "bdist_wheel" }] }.to_json
+                  "urls" => [{ "filename" => previous_wheel, "packagetype" => "bdist_wheel" }] }.to_json
         )
       end
 
+      context "when attestation is lost between versions" do
+        before do
+          stub_request(:get, provenance_url).to_return(status: 404, body: "{}")
+          stub_request(:get, previous_provenance_url).to_return(status: 200, body: provenance_response)
+        end
+
+        it "returns a warning about lost attestation" do
+          expect(attestation_changes).to include("This version has no provenance attestation")
+        end
+      end
+
+      context "when neither version has attestation" do
+        before do
+          stub_request(:get, provenance_url).to_return(status: 404, body: "{}")
+          stub_request(:get, previous_provenance_url).to_return(status: 404, body: "{}")
+        end
+
+        it { is_expected.to be_nil }
+      end
+
+      context "when only one of several wheels is attested" do
+        let(:other_wheel) { "luigi-#{version}-py2-none-any.whl" }
+
+        before do
+          stub_request(:get, version_url).to_return(
+            status: 200,
+            body: { "info" => { "name" => dependency_name, "version" => version },
+                    "urls" => [{ "filename" => other_wheel, "packagetype" => "bdist_wheel" },
+                               { "filename" => wheel, "packagetype" => "bdist_wheel" }] }.to_json
+          )
+          stub_request(:get, "https://pypi.org/integrity/#{dependency_name}/#{version}/#{other_wheel}/provenance")
+            .to_return(status: 404, body: "{}")
+          stub_request(:get, provenance_url).to_return(status: 200, body: provenance_response)
+          stub_request(:get, previous_provenance_url).to_return(status: 200, body: provenance_response)
+        end
+
+        it { is_expected.to be_nil }
+      end
+    end
+
+    context "when the version listing has no files" do
+      before do
+        stub_request(:get, version_url).to_return(
+          status: 200,
+          body: { "info" => { "name" => dependency_name, "version" => version }, "urls" => [] }.to_json
+        )
+        stub_request(:get, previous_provenance_url).to_return(status: 200, body: provenance_response)
+      end
+
       it { is_expected.to be_nil }
+    end
+
+    context "when the provenance API of the new version fails" do
+      before do
+        stub_request(:get, previous_provenance_url).to_return(status: 200, body: provenance_response)
+      end
+
+      {
+        "Excon::Error::Timeout" => Excon::Error::Timeout.new("timed out"),
+        "Excon::Error::Socket" => Excon::Error::Socket.new(StandardError.new("connection reset")),
+        "Excon::Error::TooManyRedirects" => Excon::Error::TooManyRedirects.new("too many redirects")
+      }.each do |name, error|
+        context "with #{name}" do
+          before { stub_request(:get, provenance_url).to_raise(error) }
+
+          it { is_expected.to be_nil }
+        end
+      end
+
+      context "with a 503 response" do
+        before { stub_request(:get, provenance_url).to_return(status: 503, body: "") }
+
+        it { is_expected.to be_nil }
+
+        it "logs the failure" do
+          allow(Dependabot.logger).to receive(:warn)
+          attestation_changes
+          expect(Dependabot.logger).to have_received(:warn).with(/Error fetching provenance.*HTTP 503/)
+        end
+      end
+
+      context "with an invalid JSON response" do
+        before { stub_request(:get, provenance_url).to_return(status: 200, body: "not json") }
+
+        it { is_expected.to be_nil }
+      end
+    end
+
+    context "when the provenance API of the previous version fails" do
+      before do
+        stub_request(:get, provenance_url).to_return(status: 404, body: "{}")
+        stub_request(:get, previous_provenance_url)
+          .to_raise(Excon::Error::Socket.new(StandardError.new("connection reset")))
+      end
+
+      it { is_expected.to be_nil }
+    end
+
+    context "when the provenance API times out for both versions" do
+      before do
+        stub_request(:get, previous_provenance_url).to_raise(Excon::Error::Timeout)
+        stub_request(:get, provenance_url).to_raise(Excon::Error::Timeout)
+      end
+
+      it { is_expected.to be_nil }
+    end
+
+    context "when the version listing of the new version is unavailable" do
+      before do
+        stub_request(:get, previous_provenance_url).to_return(status: 200, body: provenance_response)
+      end
+
+      context "with a 500 response" do
+        before { stub_request(:get, version_url).to_return(status: 500, body: "") }
+
+        it { is_expected.to be_nil }
+      end
+
+      context "with a socket error" do
+        before do
+          stub_request(:get, version_url).to_raise(Excon::Error::Socket.new(StandardError.new("connection reset")))
+        end
+
+        it { is_expected.to be_nil }
+      end
     end
   end
 end
