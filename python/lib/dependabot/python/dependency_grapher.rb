@@ -77,7 +77,8 @@ module Dependabot
       sig { override.returns(T::Hash[String, Dependabot::DependencyGraphers::ResolvedDependency]) }
       def resolved_dependencies
         prepare! unless prepared
-        poetry_lock_resolved_dependencies || super
+        with_subdependencies = !errored_fetching_subdependencies
+        poetry_lock_resolver&.resolved_dependencies(@dependencies, with_subdependencies:) { |d| build_purl(d) } || super
       end
 
       # Layering is specific to pip / pip-compile for Python.
@@ -224,18 +225,17 @@ module Dependabot
         false
       end
 
-      # A lockfile that we cannot read degrades the graph to the parsed versions instead of failing the job.
-      sig { returns(T.nilable(T::Hash[String, Dependabot::DependencyGraphers::ResolvedDependency])) }
-      def poetry_lock_resolved_dependencies
+      # A lockfile or manifest that we cannot read degrades the graph to the parsed versions instead of failing the
+      # job. These are the errors that the readers raise for invalid TOML and for invalid structure.
+      sig { returns(T.nilable(PoetryLockResolver)) }
+      def poetry_lock_resolver
         return unless python_package_manager == PoetryPackageManager::NAME
 
-        resolver = PoetryLockResolver.for_project(lockfile: poetry_lock, manifest: pyproject_toml)
-        with_subdependencies = !errored_fetching_subdependencies
-        resolver&.resolved_dependencies(@dependencies, with_subdependencies:) { |dependency| build_purl(dependency) }
-      rescue StandardError => e
+        PoetryLockResolver.for_project(lockfile: poetry_lock, manifest: pyproject_toml)
+      rescue Dependabot::DependencyFileNotParseable, TypeError => e
         errored_fetching_subdependencies!
         @subdependency_error = e
-        Dependabot.logger.error("Error resolving locked versions from poetry.lock: #{e.message}")
+        Dependabot.logger.error("Error reading poetry.lock for locked versions: #{e.message}")
         nil
       end
 

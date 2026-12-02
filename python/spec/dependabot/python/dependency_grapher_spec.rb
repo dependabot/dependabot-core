@@ -1240,6 +1240,17 @@ RSpec.describe Dependabot::Python::DependencyGrapher do
           expect(grapher.errored_fetching_subdependencies).to be(true)
         end
       end
+
+      context "when the resolver raises an unexpected error" do
+        before do
+          allow(Dependabot::Python::DependencyGrapher::PoetryLockResolver).to receive(:new)
+            .and_raise(RuntimeError, "unexpected")
+        end
+
+        it "raises the error" do
+          expect { grapher.resolved_dependencies }.to raise_error(RuntimeError, "unexpected")
+        end
+      end
     end
 
     context "when a pip project has a poetry.lock that pins more versions than requirements.txt" do
