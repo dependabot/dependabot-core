@@ -515,6 +515,27 @@ RSpec.describe Dependabot::DependencyGroupEngine do
       ]
     end
 
+    context "when grouping by directness on a package manager without production grouping support" do
+      let(:dependency_groups_config) do
+        %w(direct indirect).map { |type| { "name" => type, "rules" => { "dependency-type" => type } } }
+      end
+      let(:job) do
+        instance_double(
+          Dependabot::Job,
+          dependency_groups: group_definitions,
+          source: source,
+          dependencies: nil,
+          security_updates_only?: false,
+          package_manager: "cargo"
+        )
+      end
+
+      it "does not log a warning" do
+        expect(Dependabot.logger).not_to receive(:warn)
+        dependency_group_engine
+      end
+    end
+
     context "when dependency-type is used with a supported package manager" do
       %w(bundler composer hex maven npm_and_yarn pip uv).each do |package_manager|
         context "with #{package_manager}" do
