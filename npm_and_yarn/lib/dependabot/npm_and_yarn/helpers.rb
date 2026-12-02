@@ -697,7 +697,9 @@ module Dependabot
       sig { returns(T::Boolean) }
       def self.yarn_offline_cache?
         yarn_cache_dir = fetch_yarnrc_yml_value("cacheFolder", ".yarn/cache")
-        File.exist?(yarn_cache_dir) && (fetch_yarnrc_yml_value("nodeLinker", "") == "node-modules")
+        # The file fetcher creates the cache folder, so only one holding package archives is an offline cache.
+        Dir.exist?(yarn_cache_dir) && Dir.each_child(yarn_cache_dir).any? { |name| name.end_with?(".zip") } &&
+          (fetch_yarnrc_yml_value("nodeLinker", "") == "node-modules")
       end
 
       sig { returns(String) }

@@ -2177,6 +2177,54 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "::yarn_offline_cache?" do
+    around do |example|
+      Dir.mktmpdir { |dir| Dir.chdir(dir) { example.run } }
+    end
+
+    before { File.write(".yarnrc.yml", "nodeLinker: node-modules\n") }
+
+    it "is false without a cache folder" do
+      expect(described_class.yarn_offline_cache?).to be(false)
+    end
+
+    it "is false when the cache folder is empty" do
+      FileUtils.mkdir_p(".yarn/cache")
+
+      expect(described_class.yarn_offline_cache?).to be(false)
+    end
+
+    it "is false when the cache folder only has Yarn's .gitignore" do
+      FileUtils.mkdir_p(".yarn/cache")
+      FileUtils.touch(".yarn/cache/.gitignore")
+
+      expect(described_class.yarn_offline_cache?).to be(false)
+    end
+
+    it "is true when the cache folder has packages" do
+      FileUtils.mkdir_p(".yarn/cache")
+      FileUtils.touch(".yarn/cache/left-pad-npm-1.3.0-12345.zip")
+
+      expect(described_class.yarn_offline_cache?).to be(true)
+    end
+
+    it "uses the configured cacheFolder" do
+      File.write(".yarnrc.yml", "nodeLinker: node-modules\ncacheFolder: vendor/yarn\n")
+      FileUtils.mkdir_p("vendor/yarn")
+      FileUtils.touch("vendor/yarn/left-pad-npm-1.3.0-12345.zip")
+
+      expect(described_class.yarn_offline_cache?).to be(true)
+    end
+
+    it "is false for Plug'n'Play projects" do
+      File.write(".yarnrc.yml", "nodeLinker: pnp\n")
+      FileUtils.mkdir_p(".yarn/cache")
+      FileUtils.touch(".yarn/cache/left-pad-npm-1.3.0-12345.zip")
+
+      expect(described_class.yarn_offline_cache?).to be(false)
+    end
+  end
+
   describe "::pnpm_project?" do
     [
       [{ "engines" => { "pnpm" => ">=10" } }, nil, true],
