@@ -938,6 +938,49 @@ RSpec.describe Dependabot::Python::MetadataFinder do
 
         it { is_expected.to be_nil }
       end
+
+      context "when several wheels are published and the first is attested" do
+        let(:other_wheel) { "luigi-#{version}-py2-none-any.whl" }
+        let(:other_provenance_url) do
+          "https://pypi.org/integrity/#{dependency_name}/#{version}/#{other_wheel}/provenance"
+        end
+
+        before do
+          stub_request(:get, version_url).to_return(
+            status: 200,
+            body: { "info" => { "name" => dependency_name, "version" => version },
+                    "urls" => [{ "filename" => wheel, "packagetype" => "bdist_wheel" },
+                               { "filename" => other_wheel, "packagetype" => "bdist_wheel" }] }.to_json
+          )
+          stub_request(:get, other_provenance_url).to_return(status: 404, body: "{}")
+          stub_request(:get, provenance_url).to_return(status: 200, body: provenance_response)
+          stub_request(:get, previous_provenance_url).to_return(status: 200, body: provenance_response)
+        end
+
+        it "stops checking once an attested wheel is found" do
+          attestation_changes
+          expect(a_request(:get, other_provenance_url)).not_to have_been_made
+        end
+      end
+
+      context "when no wheel is attested but the check failed for one of them" do
+        let(:other_wheel) { "luigi-#{version}-py2-none-any.whl" }
+
+        before do
+          stub_request(:get, version_url).to_return(
+            status: 200,
+            body: { "info" => { "name" => dependency_name, "version" => version },
+                    "urls" => [{ "filename" => other_wheel, "packagetype" => "bdist_wheel" },
+                               { "filename" => wheel, "packagetype" => "bdist_wheel" }] }.to_json
+          )
+          stub_request(:get, "https://pypi.org/integrity/#{dependency_name}/#{version}/#{other_wheel}/provenance")
+            .to_return(status: 503, body: "")
+          stub_request(:get, provenance_url).to_return(status: 404, body: "{}")
+          stub_request(:get, previous_provenance_url).to_return(status: 200, body: provenance_response)
+        end
+
+        it { is_expected.to be_nil }
+      end
     end
 
     context "when the version listing has no files" do

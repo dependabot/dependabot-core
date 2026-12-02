@@ -269,11 +269,16 @@ module Dependabot
           return nil
         end
 
-        results = filenames.map { |filename| file_attestation_status(version, filename) }
-        return true if results.any?(true)
-        return nil if results.any?(nil)
+        # Stop at the first attested file to avoid needless requests for releases with many wheels
+        unknown = T.let(false, T::Boolean)
+        filenames.each do |filename|
+          status = file_attestation_status(version, filename)
+          return true if status
 
-        false
+          unknown ||= status.nil?
+        end
+
+        unknown ? nil : false
       end
 
       # Returns true if the file has an attestation, false if PyPI confirms it has
