@@ -29,6 +29,20 @@ module Bundler
             uri
           end
         end
+
+        # Backport of ruby/rubygems#9580 (Bundler 4.1.0+): disable automatic maintenance so a background
+        # commit-graph write in the cache repo can't race the hardlinking local clone and fail with
+        # "hardlink different from source".
+        def capture3_args_for(cmd, dir)
+          opts = ["-c", "gc.auto=0", "-c", "maintenance.auto=false"]
+          return ["git", *opts, *cmd] unless dir
+
+          if Bundler.feature_flag.bundler_4_mode? || supports_minus_c?
+            ["git", "-C", dir.to_s, *opts, *cmd]
+          else
+            ["git", *opts, *cmd, { chdir: dir.to_s }]
+          end
+        end
       end
     end
   end
