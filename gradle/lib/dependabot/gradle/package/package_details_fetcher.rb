@@ -63,6 +63,15 @@ module Dependabot
 
           Kernel.raise TypeError, "Expected auth_headers to be a Hash"
         end
+
+        sig { params(credential: T.any(Dependabot::Credential, T::Hash[String, Object])).returns(T::Boolean) }
+        def replaces_base?(credential)
+          if credential.is_a?(Dependabot::Credential)
+            credential.replaces_base?
+          else
+            credential["replaces-base"] == true
+          end
+        end
       end
 
       module UnavailableRepositoryHelpers
@@ -262,13 +271,7 @@ module Dependabot
         def repositories
           return @repositories if @repositories
 
-          details = if distribution?
-                      distribution_repository_details
-                    elsif plugin?
-                      plugin_repository_details + credentials_repository_details
-                    else
-                      dependency_repository_details + credentials_repository_details
-                    end
+          details = distribution? ? distribution_repository_details : repository_urls + credentials_repository_details
 
           @repositories =
             details.reject do |repo|
@@ -421,6 +424,10 @@ module Dependabot
 
         sig { returns(T::Array[T::Hash[String, Object]]) }
         def plugin_repository_details
+          if credentials.any? { |cred| cred["type"] == "maven_repository" && replaces_base?(cred) }
+            return dependency_repository_details
+          end
+
           [{ "url" => Gradle::FileParser::RepositoriesFinder::GRADLE_PLUGINS_REPO, "auth_headers" => {} }] +
             dependency_repository_details
         end

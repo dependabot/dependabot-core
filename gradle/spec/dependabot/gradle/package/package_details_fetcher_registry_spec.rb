@@ -1,0 +1,142 @@
+# typed: strict
+# frozen_string_literal: true
+
+require "spec_helper"
+require "dependabot/gradle/package/package_details_fetcher"
+
+RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
+  extend T::Sig
+
+  # rubocop:disable RSpec/ScatteredLet -- Keep Sorbet signatures attached to their lets.
+  sig { returns(T::Boolean) }
+  let(:replaces_base) { true }
+
+  sig { returns(String) }
+  let(:private_repo) { "https://registry.example.com/maven" }
+
+  sig { returns(String) }
+  let(:plugin_path) { "org/springframework/boot/org.springframework.boot.gradle.plugin" }
+
+  sig { returns(String) }
+  let(:plugin_metadata) { fixture("gradle_plugin_metadata", "org_springframework_boot.xml") }
+
+  sig { returns(Dependabot::Dependency) }
+  let(:dependency) do
+    Dependabot::Dependency.new(
+      name: "org.springframework.boot",
+      version: "2.0.5.RELEASE",
+      requirements: [{
+        file: "build.gradle",
+        requirement: "2.0.5.RELEASE",
+        groups: ["plugins"],
+        source: nil
+      }],
+      package_manager: "gradle"
+    )
+  end
+
+  sig { returns(Dependabot::Gradle::Package::PackageDetailsFetcher) } # rubocop:disable RSpec/DescribedClass
+  let(:fetcher) do
+    described_class.new(
+      dependency: dependency,
+      dependency_files: [
+        Dependabot::DependencyFile.new(
+          name: "build.gradle",
+          content: fixture("buildfiles", "basic_build.gradle")
+        )
+      ],
+      credentials: [
+        Dependabot::Credential.new(
+          {
+            "type" => "maven_repository",
+            "url" => "#{private_repo}/",
+            "replaces-base" => replaces_base
+          }
+        )
+      ],
+      forbidden_urls: [],
+      cooldown_options: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7)
+    )
+  end
+  # rubocop:enable RSpec/ScatteredLet
+
+  before do
+    stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml")
+      .to_return(status: 200, body: plugin_metadata)
+    stub_request(:get, "#{private_repo}/#{plugin_path}/").to_return(status: 200, body: "")
+    stub_request(:get, "https://plugins.gradle.org/m2/#{plugin_path}/maven-metadata.xml")
+      .to_return(status: 200, body: plugin_metadata)
+    stub_request(:get, "https://plugins.gradle.org/m2/#{plugin_path}/").to_return(status: 200, body: "")
+    stub_request(:get, %r{https://repo\.maven\.apache\.org/}).to_return(status: 404)
+  end
+
+  it "fetches plugin versions and release dates only from the replacement registry" do
+    versions = fetcher.fetch_available_versions
+
+    expect(versions).not_to be_empty
+    expect(versions.map { |version| version[:source_url] }.uniq).to eq([private_repo])
+    expect(versions.last).to include(released_at: Time.utc(2019, 4, 4, 5, 30, 33))
+    expect(WebMock).to have_requested(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml").once
+    expect(WebMock).to have_requested(:get, "#{private_repo}/#{plugin_path}/").once
+    expect(WebMock).not_to have_requested(:any, %r{https://(?:plugins\.gradle\.org|repo\.maven\.apache\.org)/})
+  end
+
+  it "does not fall back to the public portal when the plugin is absent from the replacement registry" do
+    stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml").to_return(status: 404)
+
+    expect(fetcher.fetch_available_versions).to be_empty
+    expect(WebMock).not_to have_requested(:any, %r{https://plugins\.gradle\.org/})
+  end
+
+  it "uses the replacement registry for POM release-date fallback" do
+    pom_url = "#{private_repo}/#{plugin_path}/2.0.5.RELEASE/org.springframework.boot.gradle.plugin-2.0.5.RELEASE.pom"
+    stub_request(:head, pom_url)
+      .to_return(status: 200, headers: { "Last-Modified" => "Mon, 11 May 2026 10:08:43 GMT" })
+    release = Dependabot::Package::PackageRelease.new(version: Dependabot::Gradle::Version.new("2.0.5.RELEASE"))
+
+    expect(fetcher.fetch_release_metadata(release: release).released_at).to eq(Time.utc(2026, 5, 11, 10, 8, 43))
+    expect(WebMock).to have_requested(:head, pom_url).once
+    expect(WebMock).not_to have_requested(:any, %r{https://plugins\.gradle\.org/})
+  end
+
+  context "when the registry does not replace the base" do
+    sig { returns(T::Boolean) }
+    let(:replaces_base) { false }
+
+    it "continues to query the public portal as well as the private registry" do
+      versions = fetcher.fetch_available_versions
+
+      expect(versions.map { |version| version[:source_url] }.uniq)
+        .to contain_exactly("https://plugins.gradle.org/m2", private_repo)
+      expect(WebMock).to have_requested(:get, "https://plugins.gradle.org/m2/#{plugin_path}/maven-metadata.xml").once
+    end
+  end
+
+  context "with a Kotlin shorthand plugin" do
+    # rubocop:disable RSpec/ScatteredLet -- Keep Sorbet signatures attached to their lets.
+    sig { returns(String) }
+    let(:plugin_path) { "org/jetbrains/kotlin/jvm/org.jetbrains.kotlin.jvm.gradle.plugin" }
+
+    sig { returns(String) }
+    let(:plugin_metadata) { fixture("gradle_plugin_metadata", "org_jetbrains_kotlin_jvm.xml") }
+
+    sig { returns(Dependabot::Dependency) }
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "jvm",
+        version: "1.4.10",
+        requirements: [{ file: "build.gradle", requirement: "1.4.10", groups: %w(plugins kotlin), source: nil }],
+        package_manager: "gradle"
+      )
+    end
+    # rubocop:enable RSpec/ScatteredLet
+
+    it "fetches versions only from the replacement registry" do
+      versions = fetcher.fetch_available_versions
+
+      expect(versions).not_to be_empty
+      expect(versions.map { |version| version[:source_url] }.uniq).to eq([private_repo])
+      expect(WebMock).not_to have_requested(:any, %r{https://plugins\.gradle\.org/})
+    end
+  end
+end
