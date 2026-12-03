@@ -9,7 +9,7 @@ module Dependabot
   module Bazel
     class FileFetcher < Dependabot::FileFetchers::Base
       # Extracts file and directory paths referenced in MODULE.bazel files.
-      # Handles attributes like lock_file, requirements_lock, patches, from_file, and local_path_override.
+      # Handles file attributes and local_path_override.
       class ModulePathExtractor
         extend T::Sig
 
@@ -31,14 +31,15 @@ module Dependabot
         sig { returns(DependencyFile) }
         attr_reader :module_file
 
-        # Extracts file paths from lock_file, requirements_lock, patches, and from_file attributes.
+        # Extracts file paths from known MODULE.bazel file attributes.
         sig { params(content: String).returns(T::Array[String]) }
         def extract_file_attribute_paths(content)
           (
             extract_lock_file_paths(content) +
             extract_requirements_lock_paths(content) +
             extract_patches_paths(content) +
-            extract_from_file_paths(content)
+            extract_from_file_paths(content) +
+            extract_extension_file_paths(content)
           ).compact
         end
 
@@ -69,6 +70,17 @@ module Dependabot
         sig { params(content: String).returns(T::Array[String]) }
         def extract_from_file_paths(content)
           content.scan(/from_file\s*=\s*"([^"]+)"/).map { |match| PathConverter.label_to_path(T.must(match[0])) }
+        end
+
+        sig { params(content: String).returns(T::Array[String]) }
+        def extract_extension_file_paths(content)
+          content
+            .scan(/\b(?:resolved|swift|cargo_lockfile|manifests|cargo_config)\s*=\s*(\[[^\]]*\]|"[^"]*"|'[^']*')/m)
+            .flatten
+            .flat_map { |attribute| attribute.scan(/(['"])(.*?)\1/).map { |match| T.must(match[1]) } }
+            .map { |label| label.sub(%r{\A@//}, "//") }
+            .reject { |label| label.start_with?("@") }
+            .map { |label| PathConverter.label_to_path(label) }
         end
 
         # Extracts directory paths from local_path_override attributes.

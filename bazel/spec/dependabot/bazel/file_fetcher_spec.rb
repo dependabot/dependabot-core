@@ -708,6 +708,34 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
       end
     end
 
+    context "without a checkout and with module extension file references" do
+      before do
+        files = {
+          "MODULE.bazel" => 'crate.from_cargo(manifests = ["//rust:Cargo.toml"])',
+          "rust/Cargo.toml" => "[package]\nname = \"example\"\n",
+          "rust/BUILD.bazel" => 'exports_files(["Cargo.toml"])'
+        }
+
+        ["", "rust"].each do |dir|
+          entries = files.keys.select { |path| File.dirname(path) == (dir.empty? ? "." : dir) }
+          contents = entries.map { |path| { name: File.basename(path), path: path, type: "file" } }
+          stub_request(:get, url + "#{dir}?ref=sha")
+            .to_return(status: 200, body: contents.to_json, headers: { "content-type" => "application/json" })
+        end
+
+        files.each do |path, content|
+          body = { name: File.basename(path), path: path, type: "file",
+                   content: Base64.strict_encode64(content), encoding: "base64" }
+          stub_request(:get, url + "#{path}?ref=sha")
+            .to_return(status: 200, body: body.to_json, headers: { "content-type" => "application/json" })
+        end
+      end
+
+      it "fetches the referenced file and its package BUILD file" do
+        expect(fetched_files.map(&:name)).to include("rust/Cargo.toml", "rust/BUILD.bazel")
+      end
+    end
+
     context "when MODULE.bazel has no file references" do
       before do
         stub_request(:get, url + "?ref=sha")
@@ -1408,7 +1436,7 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
     end
   end
 
-  describe "bzl file fetching (cloned repo)" do
+  describe "module references (cloned repo)" do
     subject(:fetched_files) { file_fetcher_instance.fetch_files }
 
     let(:file_fetcher_instance) do
@@ -1446,6 +1474,29 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
         names = fetched_files.map(&:name)
         expect(names).to include("a/first.bzl")
         expect(names).to include("b/second.bzl")
+      end
+    end
+
+    context "with file references in module extension tags" do
+      let(:project_name) { "module_with_extension_tag_file_refs" }
+
+      it "fetches the referenced files and BUILD files for their directories" do
+        names = fetched_files.map(&:name)
+        expect(names).to include(
+          "pkg/Package.resolved",
+          "pkg/Package.swift",
+          "Cargo.lock",
+          "Cargo.toml",
+          "config/cargo.toml",
+          "deps/extensions.MODULE.bazel",
+          "pkg/BUILD.bazel",
+          "config/BUILD.bazel",
+          "deps/BUILD.bazel"
+        )
+      end
+
+      it "does not fetch files from external repositories as local files" do
+        expect(fetched_files.map(&:name)).not_to include("config/external.toml")
       end
     end
   end
