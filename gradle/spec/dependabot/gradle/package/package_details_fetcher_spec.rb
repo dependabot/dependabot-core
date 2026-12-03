@@ -346,6 +346,50 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
           end
         end
       end
+
+      context "with a replaces-base Maven registry" do
+        let(:private_plugin_metadata_url) do
+          "https://registry.example.com/maven/org/springframework/boot/" \
+            "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+        end
+        let(:credentials) do
+          [
+            Dependabot::Credential.new(
+              {
+                "type" => "maven_repository",
+                "url" => "https://registry.example.com/maven/",
+                "username" => "hello",
+                "password" => "world",
+                "replaces-base" => true
+              }
+            )
+          ]
+        end
+
+        before do
+          stub_request(:get, private_plugin_metadata_url)
+            .to_return(status: 200, body: gradle_plugin_releases)
+        end
+
+        it "fetches plugin versions from the private registry without accessing the Plugin Portal" do
+          expect(versions.map { |release| release[:source_url] }.uniq)
+            .to eq(["https://registry.example.com/maven"])
+          expect(a_request(:get, private_plugin_metadata_url)).to have_been_made
+          expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
+        end
+
+        context "when plugin metadata is missing from the private registry" do
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+          end
+
+          it "returns no versions without falling back to the Plugin Portal" do
+            expect(versions).to be_empty
+            expect(a_request(:get, private_plugin_metadata_url)).to have_been_made
+            expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
+          end
+        end
+      end
     end
 
     context "with a non-plugin dependency" do

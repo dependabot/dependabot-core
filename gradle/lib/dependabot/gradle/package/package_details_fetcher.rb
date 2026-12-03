@@ -48,6 +48,15 @@ module Dependabot
       module RepositoryDetailsHelpers
         extend T::Sig
 
+        sig do
+          params(credentials: T::Array[Dependabot::Credential]).returns(T::Array[T::Hash[String, Object]])
+        end
+        def plugin_portal_repository_details(credentials)
+          return [] if credentials.any? { |c| c["type"] == "maven_repository" && c.replaces_base? }
+
+          [{ "url" => Gradle::FileParser::RepositoriesFinder::GRADLE_PLUGINS_REPO, "auth_headers" => {} }]
+        end
+
         sig { params(hash: T::Hash[String, Object], key: String).returns(String) }
         def string_key_value(hash, key)
           value = hash.fetch(key)
@@ -421,8 +430,7 @@ module Dependabot
 
         sig { returns(T::Array[T::Hash[String, Object]]) }
         def plugin_repository_details
-          [{ "url" => Gradle::FileParser::RepositoriesFinder::GRADLE_PLUGINS_REPO, "auth_headers" => {} }] +
-            dependency_repository_details
+          plugin_portal_repository_details(credentials) + dependency_repository_details
         end
 
         sig { returns(T::Array[T::Hash[String, Object]]) }
