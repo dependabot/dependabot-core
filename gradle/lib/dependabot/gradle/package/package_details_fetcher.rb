@@ -462,7 +462,7 @@ module Dependabot
 
         sig { returns(T::Array[T::Hash[String, Object]]) }
         def repository_urls
-          plugin? ? plugin_repository_details : dependency_repository_details
+          plugin? ? repositories : dependency_repository_details
         end
 
         sig { params(response: Excon::Response, repository_url: String).void }
