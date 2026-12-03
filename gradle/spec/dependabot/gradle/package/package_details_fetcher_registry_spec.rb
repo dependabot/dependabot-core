@@ -191,6 +191,24 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
         .to contain_exactly("https://plugins.gradle.org/m2", private_repo)
       expect(WebMock).to have_requested(:get, "https://plugins.gradle.org/m2/#{plugin_path}/maven-metadata.xml").once
     end
+
+    context "with repositories in pluginManagement" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:dependency_files) do
+        super() + [
+          Dependabot::DependencyFile.new(
+            name: "settings.gradle.kts",
+            content: "pluginManagement {\n  repositories {\n    google()\n  }\n}\n"
+          )
+        ]
+      end
+
+      it "does not include pluginManagement repositories in the lookup" do
+        fetcher.fetch_available_versions
+
+        expect(WebMock).not_to have_requested(:any, %r{https://maven\.google\.com/})
+      end
+    end
   end
 
   context "with a Kotlin shorthand plugin" do

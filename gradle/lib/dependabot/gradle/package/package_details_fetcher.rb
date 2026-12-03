@@ -72,6 +72,13 @@ module Dependabot
             credential["replaces-base"] == true
           end
         end
+
+        sig { params(credentials: T::Array[Dependabot::Credential]).returns(T::Boolean) }
+        def replaces_base_configured?(credentials)
+          credentials.any? do |credential|
+            credential["type"] == "maven_repository" && replaces_base?(credential)
+          end
+        end
       end
 
       module UnavailableRepositoryHelpers
@@ -435,7 +442,9 @@ module Dependabot
                 dependency_files: dependency_files,
                 target_dependency_file: target_file,
                 credentials: credentials
-              ).repository_urls(include_plugin_repositories: plugin?)
+              ).repository_urls(
+                include_plugin_repositories: plugin? && replaces_base_configured?(credentials)
+              )
                                                     .map do |url|
                 { "url" => url, "auth_headers" => auth_headers(url) }
               end
@@ -444,9 +453,7 @@ module Dependabot
 
         sig { returns(T::Array[T::Hash[String, Object]]) }
         def plugin_repository_details
-          if credentials.any? { |cred| cred["type"] == "maven_repository" && replaces_base?(cred) }
-            return dependency_repository_details
-          end
+          return dependency_repository_details if replaces_base_configured?(credentials)
 
           [{ "url" => Gradle::FileParser::RepositoriesFinder::GRADLE_PLUGINS_REPO, "auth_headers" => {} }] +
             dependency_repository_details
