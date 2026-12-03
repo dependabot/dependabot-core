@@ -63,6 +63,22 @@ module Dependabot
           [central_repo_url]
         end
 
+        sig { returns(T::Array[String]) }
+        def plugin_management_repository_urls
+          settings_file = top_level_settings_file
+          return [] unless settings_file
+
+          settings_file_content = comment_free_content(settings_file)
+          plugin_management_blocks = T.let([], T::Array[String])
+
+          settings_file_content.scan(/(?:^|\s)pluginManagement\s*\{/) do
+            mtch = T.must(Regexp.last_match)
+            plugin_management_blocks << T.must(mtch.post_match[0..closing_bracket_index(mtch.post_match)])
+          end
+
+          repository_urls_from(plugin_management_blocks.join("\n"))
+        end
+
         private
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }

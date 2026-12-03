@@ -389,6 +389,69 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
             expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
           end
         end
+
+        context "when pluginManagement declares a private repository" do
+          let(:dependency_files) { [buildfile, settings_file] }
+          let(:settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    maven {
+                      url = uri("https://plugin-registry.example.com/maven")
+                    }
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:plugin_management_metadata_url) do
+            "https://plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+            stub_request(:get, plugin_management_metadata_url)
+              .to_return(status: 200, body: gradle_plugin_releases)
+          end
+
+          it "uses the declared repository without accessing the implicit Plugin Portal" do
+            expect(versions.map { |release| release[:source_url] }.uniq)
+              .to eq(["https://plugin-registry.example.com/maven"])
+            expect(a_request(:get, private_plugin_metadata_url)).to have_been_made
+            expect(a_request(:get, plugin_management_metadata_url)).to have_been_made
+            expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
+          end
+        end
+
+        context "when pluginManagement explicitly declares the Plugin Portal" do
+          let(:dependency_files) { [buildfile, settings_file] }
+          let(:settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    gradlePluginPortal()
+                  }
+                }
+              KOTLIN
+            )
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+          end
+
+          it "still accesses the explicitly declared Plugin Portal" do
+            expect(versions.map { |release| release[:source_url] }.uniq)
+              .to eq(["https://plugins.gradle.org/m2"])
+            expect(a_request(:get, private_plugin_metadata_url)).to have_been_made
+            expect(a_request(:get, gradle_plugin_metadata_url)).to have_been_made
+          end
+        end
       end
     end
 
