@@ -110,6 +110,15 @@ module Dependabot
           urls
         end
 
+        sig { returns(T::Array[String]) }
+        def central_repo_urls
+          central_url_without_protocol =
+            Gradle::FileParser::RepositoriesFinder::CENTRAL_REPO_URL
+            .gsub(%r{^.*://}, "")
+
+          %w(http:// https://).map { |protocol| protocol + central_url_without_protocol }
+        end
+
         sig { params(url: String).returns(String) }
         def strip_trailing_slashes(url)
           url.dup.tap { |u| u.delete_suffix!("/") while u.end_with?("/") }
@@ -328,6 +337,9 @@ module Dependabot
                                  .map { |version| { version: version, source_url: url } }
         rescue Nokogiri::XML::XPath::SyntaxError
           nil
+        rescue Excon::Error::Socket, Excon::Error::Timeout,
+               Excon::Error::TooManyRedirects
+          nil
         end
 
         sig { params(repository_details: T::Hash[String, Object]).returns(Nokogiri::XML::Document) }
@@ -348,7 +360,9 @@ module Dependabot
               Nokogiri::XML("")
             rescue Excon::Error::Socket, Excon::Error::Timeout,
                    Excon::Error::TooManyRedirects
-              raise if base_repository_urls(credentials).include?(repository_details["url"])
+              repository_url = string_key_value(repository_details, "url")
+              raise if central_repo_urls.include?(repository_url)
+              raise PrivateSourceTimedOut, repository_url if base_repository_urls(credentials).include?(repository_url)
 
               Nokogiri::XML("")
             end
@@ -511,15 +525,6 @@ module Dependabot
             forbidden_urls: T.must(forbidden_urls),
             pom_url_builder: ->(repository_url, version) { plugin_version_pom_url(repository_url, version) }
           )
-        end
-
-        sig { returns(T::Array[String]) }
-        def central_repo_urls
-          central_url_without_protocol =
-            Gradle::FileParser::RepositoriesFinder::CENTRAL_REPO_URL
-            .gsub(%r{^.*://}, "")
-
-          %w(http:// https://).map { |p| p + central_url_without_protocol }
         end
 
         sig { returns(T.class_of(Dependabot::Version)) }

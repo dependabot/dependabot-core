@@ -96,14 +96,14 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
   it "surfaces a timeout from the replacement registry instead of returning no versions" do
     stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml").to_raise(Excon::Error::Timeout)
 
-    expect { fetcher.fetch_available_versions }.to raise_error(Excon::Error::Timeout)
+    expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceTimedOut)
   end
 
   it "surfaces a connection failure from the replacement registry instead of returning no versions" do
     stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml")
       .to_raise(Excon::Error::Socket.new(Errno::ECONNREFUSED.new))
 
-    expect { fetcher.fetch_available_versions }.to raise_error(Excon::Error::Socket)
+    expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceTimedOut)
   end
 
   context "with an explicit plugin portal in settings.gradle.kts" do
@@ -124,6 +124,28 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
 
       expect(versions).not_to be_empty
       expect(versions.map { |version| version[:source_url] }.uniq).to eq(["https://plugins.gradle.org/m2"])
+    end
+  end
+
+  context "with Google Maven in pluginManagement" do
+    sig { returns(T::Array[Dependabot::DependencyFile]) }
+    let(:dependency_files) do
+      super() + [
+        Dependabot::DependencyFile.new(
+          name: "settings.gradle.kts",
+          content: "pluginManagement {\n  repositories {\n    google()\n  }\n}\n"
+        )
+      ]
+    end
+
+    it "continues with the replacement registry when Google Maven times out" do
+      stub_request(:get, "https://maven.google.com/org/springframework/boot/group-index.xml")
+        .to_raise(Excon::Error::Timeout)
+
+      versions = fetcher.fetch_available_versions
+
+      expect(versions).not_to be_empty
+      expect(versions.map { |version| version[:source_url] }.uniq).to eq([private_repo])
     end
   end
 
