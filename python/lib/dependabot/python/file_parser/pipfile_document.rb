@@ -101,6 +101,20 @@ module Dependabot
           end
         end
 
+        sig { returns(T.nilable(String)) }
+        def python_requirement
+          value = @data["requires"]
+          return if value.nil?
+
+          requires = preparation_table(value, "requires")
+          field = requires["python_full_version"] ? "python_full_version" : "python_version"
+          requirement = requires[field]
+          return if requirement.nil?
+          return requirement if requirement.is_a?(String)
+
+          raise DependencyFileNotParseable.new(@context, "requires.#{field} must be a string or nil")
+        end
+
         sig { params(credentials: T::Array[Dependabot::Credential]).returns(String) }
         def with_sources(credentials)
           sources = source_entries.filter_map do |source|
