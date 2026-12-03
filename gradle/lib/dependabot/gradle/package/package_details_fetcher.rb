@@ -189,18 +189,24 @@ module Dependabot
           end
         end
 
-        sig { params(repository_details: T::Array[T::Hash[String, Object]]).returns(T::Array[T::Hash[Symbol, Object]]) }
-        def version_details_for_repositories(repository_details)
-          repository_details.map do |repo|
-            url = repo.fetch("url")
-            next distribution_version_details if url == Gradle::Distributions::DISTRIBUTION_REPOSITORY_URL
-            next google_version_details if url == Gradle::FileParser::RepositoriesFinder::GOOGLE_MAVEN_REPO
+        sig { returns(T.nilable(T::Array[T::Hash[Symbol, Object]])) }
+        def distribution_version_details
+          DistributionsFetcher.available_versions.map do |info|
+            build_time = info[:build_time]
+            release_date = begin
+              Time.parse(build_time) if build_time.is_a?(String)
+            rescue StandardError
+              nil
+            end
 
-            dependency_metadata(repo).css("versions > version")
-                                     .select { |node| version_class.correct?(node.content) }
-                                     .map { |node| version_class.new(node.content) }
-                                     .map { |version| { version: version, source_url: url } }
-          end.flatten.compact
+            {
+              version: info[:version],
+              released_at: release_date,
+              source_url: Distributions::DISTRIBUTION_REPOSITORY_URL
+            }
+          end
+        rescue StandardError
+          nil
         end
 
         sig do
@@ -477,24 +483,18 @@ module Dependabot
           )
         end
 
-        sig { returns(T.nilable(T::Array[T::Hash[Symbol, Object]])) }
-        def distribution_version_details
-          DistributionsFetcher.available_versions.map do |info|
-            build_time = info[:build_time]
-            release_date = begin
-              Time.parse(build_time) if build_time.is_a?(String)
-            rescue StandardError
-              nil
-            end
+        sig { params(repository_details: T::Array[T::Hash[String, Object]]).returns(T::Array[T::Hash[Symbol, Object]]) }
+        def version_details_for_repositories(repository_details)
+          repository_details.map do |repo|
+            url = repo.fetch("url")
+            next distribution_version_details if url == Gradle::Distributions::DISTRIBUTION_REPOSITORY_URL
+            next google_version_details if url == Gradle::FileParser::RepositoriesFinder::GOOGLE_MAVEN_REPO
 
-            {
-              version: info[:version],
-              released_at: release_date,
-              source_url: Distributions::DISTRIBUTION_REPOSITORY_URL
-            }
-          end
-        rescue StandardError
-          nil
+            dependency_metadata(repo).css("versions > version")
+                                     .select { |node| version_class.correct?(node.content) }
+                                     .map { |node| version_class.new(node.content) }
+                                     .map { |version| { version: version, source_url: url } }
+          end.flatten.compact
         end
 
         sig { returns(T.nilable(T::Array[T::Hash[Symbol, Object]])) }
