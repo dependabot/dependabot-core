@@ -5,8 +5,10 @@ require "toml-rb"
 require "open3"
 require "uri"
 require "dependabot/dependency"
+require "dependabot/errors"
 require "dependabot/shared_helpers"
 require "dependabot/uv/language_version_manager"
+require "dependabot/uv/lockfile_document"
 require "dependabot/uv/version"
 require "dependabot/uv/requirement"
 require "dependabot/uv/file_parser/python_requirement_parser"
@@ -75,6 +77,7 @@ module Dependabot
           @prepared_pyproject = T.let(nil, T.nilable(String))
           @updated_lockfile_content = T.let(nil, T.nilable(String))
           @pyproject = T.let(nil, T.nilable(Dependabot::DependencyFile))
+          @target_version_fallback = T.let(false, T::Boolean)
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -386,7 +389,9 @@ module Dependabot
 
               run_update_command
 
-              File.read("uv.lock")
+              lockfile_content = File.read("uv.lock")
+              validate_target_version(lockfile_content) if @target_version_fallback
+              lockfile_content
             end
           end
         rescue SharedHelpers::HelperSubprocessFailed => e
@@ -429,7 +434,46 @@ module Dependabot
 
           env_vars = pyproject_index_env_vars.merge(setuptools_scm_pretend_version_env_vars)
 
-          run_command(command, fingerprint: fingerprint, env: env_vars)
+          begin
+            run_command(command, fingerprint: fingerprint, env: env_vars)
+          rescue SharedHelpers::HelperSubprocessFailed => e
+            raise unless dep_version && !git_dependency? && !target_requirement && resolution_error?(e)
+
+            # uv lock files are universal: a target can be resolvable for one Python or platform
+            # split while another split must keep an older compatible version. An exact pin applies
+            # the target to every split, so retry with it as an upper bound instead. The upper bound
+            # still prevents uv from ignoring Dependabot's ignore rules.
+            Dependabot.logger.info(
+              "Failed to upgrade to #{dep_name}==#{dep_version}, retrying with it as an upper bound"
+            )
+            @target_version_fallback = true
+            fallback_command = "pyenv exec uv lock --upgrade-package #{base_dep_name}<=#{dep_version} #{options}"
+            run_command(fallback_command, fingerprint: fingerprint, env: env_vars)
+          end
+        end
+
+        sig { params(error: SharedHelpers::HelperSubprocessFailed).returns(T::Boolean) }
+        def resolution_error?(error)
+          error.message.include?("No solution found when resolving dependencies") ||
+            error.message.include?(LockFileErrorHandler::RESOLUTION_IMPOSSIBLE_ERROR)
+        end
+
+        sig { params(lockfile_content: String).void }
+        def validate_target_version(lockfile_content)
+          dep_version = T.must(dependency).version
+          return unless dep_version && Uv::Version.correct?(dep_version)
+
+          target_version = Uv::Version.new(dep_version)
+          dependency_name = normalise(T.must(dependency).name)
+          lockfile = Dependabot::DependencyFile.new(name: "uv.lock", content: lockfile_content)
+          target_locked = LockfileDocument.from_file(lockfile).resolution_packages.any? do |package|
+            normalise(package.name) == dependency_name &&
+              Uv::Version.correct?(package.version) &&
+              Uv::Version.new(package.version) == target_version
+          end
+          return if target_locked
+
+          raise Dependabot::UpdateNotPossible, [T.must(dependency).name]
         end
 
         sig { params(command: String, fingerprint: T.nilable(String), env: T::Hash[String, String]).returns(String) }
