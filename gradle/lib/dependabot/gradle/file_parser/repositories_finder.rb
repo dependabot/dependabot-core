@@ -26,7 +26,7 @@ module Dependabot
 
         GROOVY_MAVEN_REPO_REGEX = /maven\s*\{[^\}]*\surl[\s\(]=?[^'"]*['"](?<url>[^'"]+)['"]/
 
-        KOTLIN_MAVEN_REPO_REGEX = /maven\((url\s?\=\s?)?["](?<url>[^"]+)["]\)/
+        KOTLIN_MAVEN_REPO_REGEX = /maven\((url\s?\=\s?)?(?:uri\(\s*)?["](?<url>[^"]+)["]\s*\)?\)/
 
         MAVEN_REPO_REGEX = /(#{KOTLIN_MAVEN_REPO_REGEX}|#{GROOVY_MAVEN_REPO_REGEX})/
 
@@ -272,8 +272,6 @@ module Dependabot
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def containing_settings_file
-          return dependency_files.find { |file| SUPPORTED_SETTINGS_FILE_NAMES.include?(file.name) } unless lockfile?
-
           settings_files = dependency_files.select do |file|
             next false unless SUPPORTED_SETTINGS_FILE_NAMES.include?(File.basename(file.name))
 

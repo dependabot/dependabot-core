@@ -405,9 +405,7 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
               content: <<~KOTLIN
                 pluginManagement {
                   repositories {
-                    maven {
-                      url = uri("https://plugin-registry.example.com/maven")
-                    }
+                    maven(url = uri("https://plugin-registry.example.com/maven"))
                   }
                 }
               KOTLIN
@@ -429,6 +427,63 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
               .to eq(["https://plugin-registry.example.com/maven"])
             expect(a_request(:get, private_plugin_metadata_url)).to have_been_made
             expect(a_request(:get, plugin_management_metadata_url)).to have_been_made
+            expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
+          end
+        end
+
+        context "when the plugin is declared in an included build" do
+          let(:dependency_files) { [buildfile, root_settings_file, included_buildfile, included_settings_file] }
+          let(:dependency_requirements) do
+            [{
+              file: "included/build.gradle.kts",
+              requirement: "2.0.5.RELEASE",
+              groups: ["plugins"],
+              source: nil
+            }]
+          end
+          let(:root_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    gradlePluginPortal()
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:included_buildfile) do
+            Dependabot::DependencyFile.new(name: "included/build.gradle.kts", content: "")
+          end
+          let(:included_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "included/settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    maven(url = uri("https://included-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:included_plugin_metadata_url) do
+            "https://included-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+            stub_request(:get, included_plugin_metadata_url)
+              .to_return(status: 200, body: gradle_plugin_releases)
+            stub_request(:get, gradle_plugin_metadata_url).to_return(status: 404)
+          end
+
+          it "uses repositories from the nearest settings file" do
+            expect(versions.map { |release| release[:source_url] }.uniq)
+              .to eq(["https://included-plugin-registry.example.com/maven"])
+            expect(a_request(:get, included_plugin_metadata_url)).to have_been_made
             expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
           end
         end
