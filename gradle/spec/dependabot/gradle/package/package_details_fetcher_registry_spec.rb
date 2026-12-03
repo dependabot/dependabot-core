@@ -147,6 +147,26 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
       expect(versions).not_to be_empty
       expect(versions.map { |version| version[:source_url] }.uniq).to eq([private_repo])
     end
+
+    it "raises when Google Maven times out and the replacement registry has no versions" do
+      stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml").to_return(status: 404)
+      stub_request(:get, "https://maven.google.com/org/springframework/boot/group-index.xml")
+        .to_raise(Excon::Error::Timeout)
+
+      expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceBadResponse)
+    end
+  end
+
+  context "when Google Maven is the replacement registry" do
+    sig { returns(String) }
+    let(:private_repo) { "https://maven.google.com" }
+
+    it "raises a private source timeout when Google Maven is unavailable" do
+      stub_request(:get, "https://maven.google.com/org/springframework/boot/group-index.xml")
+        .to_raise(Excon::Error::Timeout)
+
+      expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceTimedOut)
+    end
   end
 
   it "uses the replacement registry for POM release-date fallback" do

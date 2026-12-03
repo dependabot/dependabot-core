@@ -339,6 +339,11 @@ module Dependabot
           nil
         rescue Excon::Error::Socket, Excon::Error::Timeout,
                Excon::Error::TooManyRedirects
+          repository_url = T.must(url)
+          raise if central_repo_urls.include?(repository_url)
+          raise PrivateSourceTimedOut, repository_url if base_repository_urls(credentials).include?(repository_url)
+
+          unavailable_urls << repository_url unless unavailable_urls.include?(repository_url)
           nil
         end
 
