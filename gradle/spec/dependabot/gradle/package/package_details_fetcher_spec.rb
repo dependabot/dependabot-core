@@ -536,17 +536,17 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
             stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
             stub_request(:get, root_plugin_metadata_url).to_return(
               status: 200,
-              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version>" \
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version><version>2.0</version>" \
                     "<version>2.1.4.RELEASE</version></versions></versioning></metadata>"
             )
             stub_request(:get, included_plugin_metadata_url).to_return(
               status: 200,
-              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version>" \
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version><version>2.0.0</version>" \
                     "<version>2.2.0.RELEASE</version></versions></versioning></metadata>"
             )
           end
 
-          it "returns only versions available in every build" do
+          it "returns only exact versions available in every build" do
             expect(versions.map { |release| release[:version].to_s }.uniq).to eq(["2.0.5.RELEASE"])
             expect(a_request(:get, root_plugin_metadata_url)).to have_been_made
             expect(a_request(:get, included_plugin_metadata_url)).to have_been_made
@@ -559,7 +559,7 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
           end
           let(:dependency_requirements) do
             [{
-              file: "build-logic/catalog.versions.toml",
+              file: "build-logic/gradle/libs.versions.toml",
               requirement: "2.0.5.RELEASE",
               groups: ["plugins"],
               source: nil
@@ -572,7 +572,7 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
                 dependencyResolutionManagement {
                   versionCatalogs {
                     create("libs") {
-                      from(files("build-logic/catalog.versions.toml"))
+                      from(files("./build-logic/gradle/libs.versions.toml"))
                     }
                   }
                 }
@@ -585,7 +585,7 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
             )
           end
           let(:catalog_file) do
-            Dependabot::DependencyFile.new(name: "build-logic/catalog.versions.toml", content: "")
+            Dependabot::DependencyFile.new(name: "build-logic/gradle/libs.versions.toml", content: "")
           end
           let(:included_settings_file) do
             Dependabot::DependencyFile.new(
@@ -610,15 +610,22 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
 
           before do
             stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
-            stub_request(:get, root_plugin_metadata_url).to_return(status: 200, body: gradle_plugin_releases)
-            stub_request(:get, included_plugin_metadata_url).to_return(status: 404)
+            stub_request(:get, root_plugin_metadata_url).to_return(
+              status: 200,
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version>" \
+                    "<version>2.1.4.RELEASE</version></versions></versioning></metadata>"
+            )
+            stub_request(:get, included_plugin_metadata_url).to_return(
+              status: 200,
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version>" \
+                    "<version>2.2.0.RELEASE</version></versions></versioning></metadata>"
+            )
           end
 
-          it "uses the importing root build's plugin repositories" do
-            expect(versions.map { |release| release[:source_url] }.uniq)
-              .to eq(["https://root-plugin-registry.example.com/maven"])
+          it "uses repositories from every build that imports the catalog" do
+            expect(versions.map { |release| release[:version].to_s }.uniq).to eq(["2.0.5.RELEASE"])
             expect(a_request(:get, root_plugin_metadata_url)).to have_been_made
-            expect(a_request(:get, included_plugin_metadata_url)).not_to have_been_made
+            expect(a_request(:get, included_plugin_metadata_url)).to have_been_made
           end
         end
 

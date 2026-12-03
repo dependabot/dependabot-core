@@ -168,11 +168,22 @@ module Dependabot
           importing_settings_files = dependency_files.select do |file|
             next false unless supported_settings.include?(File.basename(file.name))
 
-            Gradle::FileFetcher::SettingsFileParser.new(settings_file: file)
-                                                   .version_catalog_paths
-                                                   .include?(target_dependency_file.name)
+            settings_file_imports_catalog?(file, target_dependency_file.name)
           end
           importing_settings_files.empty? ? [nil] : importing_settings_files.uniq
+        end
+
+        sig do
+          params(settings_file: Dependabot::DependencyFile, catalog_path: String).returns(T::Boolean)
+        end
+        def settings_file_imports_catalog?(settings_file, catalog_path)
+          parser = Gradle::FileFetcher::SettingsFileParser.new(settings_file: settings_file)
+          settings_directory = File.dirname(settings_file.name)
+          catalog_paths = parser.version_catalog_paths + ["gradle/libs.versions.toml"]
+
+          catalog_paths.any? do |path|
+            File.expand_path(path, settings_directory) == File.expand_path(catalog_path)
+          end
         end
 
         sig do
@@ -184,7 +195,7 @@ module Dependabot
           other_groups = version_groups.drop(1)
           first_group.select do |details|
             other_groups.all? do |group|
-              group.any? { |other| other[:version] == details[:version] }
+              group.any? { |other| other[:version].to_s == details[:version].to_s }
             end
           end
         end

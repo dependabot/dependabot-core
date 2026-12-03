@@ -264,10 +264,9 @@ module Dependabot
 
       sig { params(root_dir: String).returns(T::Array[DependencyFile]) }
       def version_catalog_files(root_dir)
-        # We only look for version catalogs in the root project, not in included builds.
-        return [] unless root_dir == "."
-
-        paths = [clean_join([root_dir, "gradle", "libs.versions.toml"])]
+        paths = []
+        has_gradle_directory = root_dir == "." || gradle_directory_present?(root_dir)
+        paths << clean_join([root_dir, "gradle", "libs.versions.toml"]) if has_gradle_directory
 
         if (settings = settings_file(root_dir))
           parser = SettingsFileParser.new(settings_file: settings)
@@ -275,6 +274,13 @@ module Dependabot
         end
 
         paths.uniq.filter_map { |p| fetch_file_if_present(p) }
+      end
+
+      sig { params(root_dir: String).returns(T::Boolean) }
+      def gradle_directory_present?(root_dir)
+        repo_contents(dir: root_dir, raise_errors: false).any? do |item|
+          item.type == "dir" && item.name == "gradle"
+        end
       end
 
       sig { params(root_dir: String, path: String).returns(T.nilable(String)) }
