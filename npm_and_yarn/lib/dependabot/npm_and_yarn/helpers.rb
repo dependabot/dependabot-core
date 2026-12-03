@@ -146,6 +146,9 @@ module Dependabot
 
       # Runs pnpm as if no pnpm-workspace.yaml were above the current directory (see ignore_ancestor_pnpm_workspace?)
       PNPM_IGNORE_WORKSPACE_FLAG = "--ignore-workspace"
+      # Workspace pattern syntax the matcher does not read (see readable_pnpm_workspace_packages). A leading `./` is
+      # allowed, since the matcher removes it.
+      UNSUPPORTED_WORKSPACE_PATTERN = %r{[?*+@!]\(|\.\.|/\./|/\.\z|\A\.\z}
 
       # YARN Version Constants
       YARN_V3 = 3
@@ -988,12 +991,13 @@ module Dependabot
           excluded.none? { |pattern| pnpm_workspace_pattern_matches?(pattern.delete_prefix("!"), relative) }
       end
 
-      # The `packages` patterns, or nil when they cannot be read or use extglob syntax (`!(test)`, `@(a|b)`), which
-      # File.fnmatch does not support
+      # The `packages` patterns, or nil when they cannot be read or use syntax File.fnmatch does not support: extglobs
+      # (`!(test)`, `@(a|b)`), brace ranges (`{1..3}`) and `.` or `..` segments (`packages/../frontend`)
       sig { params(content: String).returns(T.nilable(T::Array[String])) }
       def self.readable_pnpm_workspace_packages(content)
         patterns = pnpm_workspace_packages(content)
-        return if patterns.nil? || patterns.any? { |pattern| pattern.match?(/[?*+@!]\(/) }
+        return if patterns.nil?
+        return if patterns.any? { |pattern| pattern.delete_prefix("!").strip.match?(UNSUPPORTED_WORKSPACE_PATTERN) }
 
         patterns
       end
