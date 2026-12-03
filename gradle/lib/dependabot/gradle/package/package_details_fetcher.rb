@@ -52,9 +52,16 @@ module Dependabot
           params(credentials: T::Array[Dependabot::Credential]).returns(T::Array[T::Hash[String, Object]])
         end
         def plugin_portal_repository_details(credentials)
-          return [] if credentials.any? { |c| c["type"] == "maven_repository" && c.replaces_base? }
+          return [] if credentials.any? { |c| c["type"] == "maven_repository" && replaces_base?(c) }
 
           [{ "url" => Gradle::FileParser::RepositoriesFinder::GRADLE_PLUGINS_REPO, "auth_headers" => {} }]
+        end
+
+        sig { params(credential: T.any(Dependabot::Credential, T::Hash[String, Object])).returns(T::Boolean) }
+        def replaces_base?(credential)
+          return credential.replaces_base? if credential.is_a?(Dependabot::Credential)
+
+          credential["replaces-base"] == true
         end
 
         sig do
@@ -109,7 +116,8 @@ module Dependabot
           credentials
             .select { |cred| cred["type"] == "maven_repository" }
             .map do |cred|
-            url = cred.fetch("url").gsub(%r{/+$}, "")
+            url = cred.fetch("url").dup
+            url.delete_suffix!("/") while url.end_with?("/")
             { "url" => url, "auth_headers" => auth_headers_finder.auth_headers(url) }
           end
         end

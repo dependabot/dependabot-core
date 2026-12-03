@@ -143,7 +143,7 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
           Dependabot::Credential.new(
             {
               "type" => "maven_repository",
-              "url" => "https://mirror.example.com/maven/",
+              "url" => "https://mirror.example.com/maven////",
               "username" => "hello",
               "password" => "world"
             }
@@ -162,6 +162,13 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
 
       before do
         stub_request(:get, mirror_metadata_url).to_return(status: 404)
+      end
+
+      it "normalizes the registry URL without changing the configured credential" do
+        versions
+
+        expect(a_request(:get, mirror_metadata_url)).to have_been_made.once
+        expect(credentials.first["url"]).to eq("https://mirror.example.com/maven////")
       end
 
       describe "the first version" do
