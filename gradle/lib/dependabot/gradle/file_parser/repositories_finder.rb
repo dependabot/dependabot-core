@@ -34,12 +34,14 @@ module Dependabot
           params(
             dependency_files: T::Array[Dependabot::DependencyFile],
             target_dependency_file: T.nilable(Dependabot::DependencyFile),
-            credentials: T::Array[Dependabot::Credential]
+            credentials: T::Array[Dependabot::Credential],
+            settings_file: T.nilable(Dependabot::DependencyFile)
           ).void
         end
-        def initialize(dependency_files:, target_dependency_file:, credentials: [])
+        def initialize(dependency_files:, target_dependency_file:, credentials: [], settings_file: nil)
           @dependency_files = dependency_files
           @credentials = credentials
+          @settings_file = settings_file
           raise "No target file!" unless target_dependency_file
 
           @target_dependency_file = T.let(target_dependency_file, Dependabot::DependencyFile)
@@ -78,6 +80,11 @@ module Dependabot
           end
 
           repository_urls_from(plugin_management_blocks.join("\n"))
+        end
+
+        sig { returns(T.nilable(Dependabot::DependencyFile)) }
+        def build_settings_file
+          top_level_settings_file
         end
 
         private
@@ -249,14 +256,18 @@ module Dependabot
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def top_level_buildfile
+          build_directory =
+            if top_level_settings_file
+              File.dirname(T.must(top_level_settings_file).name)
+            elsif lockfile?
+              File.dirname(target_dependency_file.name)
+            else
+              "."
+            end
+
           @top_level_buildfile = T.let(
             @top_level_buildfile || dependency_files.find do |f|
-              if lockfile?
-                directory = File.dirname(top_level_settings_file&.name || target_dependency_file.name)
-                SUPPORTED_BUILD_FILE_NAMES.include?(File.basename(f.name)) && File.dirname(f.name) == directory
-              else
-                SUPPORTED_BUILD_FILE_NAMES.include?(f.name)
-              end
+              SUPPORTED_BUILD_FILE_NAMES.include?(File.basename(f.name)) && File.dirname(f.name) == build_directory
             end,
             T.nilable(Dependabot::DependencyFile)
           )
@@ -265,7 +276,7 @@ module Dependabot
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def top_level_settings_file
           @top_level_settings_file = T.let(
-            @top_level_settings_file || containing_settings_file,
+            @settings_file || @top_level_settings_file || containing_settings_file,
             T.nilable(Dependabot::DependencyFile)
           )
         end

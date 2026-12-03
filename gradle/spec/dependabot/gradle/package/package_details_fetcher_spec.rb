@@ -488,6 +488,140 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
           end
         end
 
+        context "when plugin requirements belong to different builds" do
+          let(:dependency_files) { [buildfile, root_settings_file, included_buildfile, included_settings_file] }
+          let(:dependency_requirements) do
+            [
+              { file: "build.gradle", requirement: "2.0.5.RELEASE", groups: ["plugins"], source: nil },
+              { file: "included/build.gradle.kts", requirement: "2.0.5.RELEASE", groups: ["plugins"], source: nil }
+            ]
+          end
+          let(:root_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    maven(url = uri("https://root-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:included_buildfile) do
+            Dependabot::DependencyFile.new(
+              name: "included/build.gradle.kts",
+              content: <<~KOTLIN
+                buildscript {
+                  repositories {
+                    maven(url = uri("https://included-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:included_settings_file) do
+            Dependabot::DependencyFile.new(name: "included/settings.gradle.kts", content: "")
+          end
+          let(:root_plugin_metadata_url) do
+            "https://root-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+          let(:included_plugin_metadata_url) do
+            "https://included-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+            stub_request(:get, root_plugin_metadata_url).to_return(
+              status: 200,
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version>" \
+                    "<version>2.1.4.RELEASE</version></versions></versioning></metadata>"
+            )
+            stub_request(:get, included_plugin_metadata_url).to_return(
+              status: 200,
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version>" \
+                    "<version>2.2.0.RELEASE</version></versions></versioning></metadata>"
+            )
+          end
+
+          it "returns only versions available in every build" do
+            expect(versions.map { |release| release[:version].to_s }.uniq).to eq(["2.0.5.RELEASE"])
+            expect(a_request(:get, root_plugin_metadata_url)).to have_been_made
+            expect(a_request(:get, included_plugin_metadata_url)).to have_been_made
+          end
+        end
+
+        context "when a root-imported catalog is stored under an included build" do
+          let(:dependency_files) do
+            [buildfile, root_settings_file, catalog_file, included_settings_file]
+          end
+          let(:dependency_requirements) do
+            [{
+              file: "build-logic/catalog.versions.toml",
+              requirement: "2.0.5.RELEASE",
+              groups: ["plugins"],
+              source: nil
+            }]
+          end
+          let(:root_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                dependencyResolutionManagement {
+                  versionCatalogs {
+                    create("libs") {
+                      from(files("build-logic/catalog.versions.toml"))
+                    }
+                  }
+                }
+                pluginManagement {
+                  repositories {
+                    maven(url = uri("https://root-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:catalog_file) do
+            Dependabot::DependencyFile.new(name: "build-logic/catalog.versions.toml", content: "")
+          end
+          let(:included_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "build-logic/settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    maven(url = uri("https://included-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:root_plugin_metadata_url) do
+            "https://root-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+          let(:included_plugin_metadata_url) do
+            "https://included-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+            stub_request(:get, root_plugin_metadata_url).to_return(status: 200, body: gradle_plugin_releases)
+            stub_request(:get, included_plugin_metadata_url).to_return(status: 404)
+          end
+
+          it "uses the importing root build's plugin repositories" do
+            expect(versions.map { |release| release[:source_url] }.uniq)
+              .to eq(["https://root-plugin-registry.example.com/maven"])
+            expect(a_request(:get, root_plugin_metadata_url)).to have_been_made
+            expect(a_request(:get, included_plugin_metadata_url)).not_to have_been_made
+          end
+        end
+
         context "when pluginManagement explicitly declares the Plugin Portal" do
           let(:dependency_files) { [buildfile, settings_file] }
           let(:settings_file) do
