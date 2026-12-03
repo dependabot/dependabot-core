@@ -264,7 +264,7 @@ module Dependabot
 
       sig { params(root_dir: String).returns(T::Array[DependencyFile]) }
       def version_catalog_files(root_dir)
-        paths = []
+        paths = T.let([], T::Array[String])
         has_gradle_directory = root_dir == "." || gradle_directory_present?(root_dir)
         paths << clean_join([root_dir, "gradle", "libs.versions.toml"]) if has_gradle_directory
 
