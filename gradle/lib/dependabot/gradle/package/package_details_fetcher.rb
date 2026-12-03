@@ -10,6 +10,7 @@ require "dependabot/gradle/version"
 require "dependabot/gradle/requirement"
 require "dependabot/gradle/distributions"
 require "dependabot/maven/utils/auth_headers_finder"
+require "dependabot/maven/utils/url_helpers"
 require "sorbet-runtime"
 require "dependabot/logger"
 require "dependabot/gradle/metadata_finder"
@@ -116,8 +117,7 @@ module Dependabot
           credentials
             .select { |cred| cred["type"] == "maven_repository" }
             .map do |cred|
-            url = cred.fetch("url").dup
-            url.delete_suffix!("/") while url.end_with?("/")
+            url = Maven::Utils::UrlHelpers.strip_trailing_slashes(cred.fetch("url"))
             { "url" => url, "auth_headers" => auth_headers_finder.auth_headers(url) }
           end
         end
@@ -156,7 +156,7 @@ module Dependabot
         def check_unavailable_response(response, repository_url, credentials)
           return unless response.status == 429 || response.status >= 500
 
-          if base_repository_urls(credentials).include?(strip_trailing_slashes(repository_url))
+          if base_repository_urls(credentials).include?(Maven::Utils::UrlHelpers.strip_trailing_slashes(repository_url))
             Kernel.raise RegistryError.new(
               response.status,
               "RegistryError: #{response.status} response status from #{repository_url}"
@@ -174,14 +174,9 @@ module Dependabot
           credentials.each do |cred|
             next unless cred["type"] == "maven_repository" && cred.replaces_base? && cred["url"]
 
-            urls << strip_trailing_slashes(T.must(cred["url"]))
+            urls << Maven::Utils::UrlHelpers.strip_trailing_slashes(T.must(cred["url"]))
           end
           urls
-        end
-
-        sig { params(url: String).returns(String) }
-        def strip_trailing_slashes(url)
-          url.dup.tap { |u| u.delete_suffix!("/") while u.end_with?("/") }
         end
 
         sig { params(versions_found: T::Boolean).void }

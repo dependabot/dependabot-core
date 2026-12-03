@@ -17,7 +17,7 @@ RSpec.describe Dependabot::Maven::Utils::AuthHeadersFinder do
       },
       {
         "type" => "git_source",
-        "host" => "gitlab.com",
+        "host" => "gitlab.com////",
         "username" => "x-access-token",
         "password" => "token"
       },
@@ -29,7 +29,7 @@ RSpec.describe Dependabot::Maven::Utils::AuthHeadersFinder do
       },
       {
         "type" => "maven_repository",
-        "url" => "https://repo.maven.apache.org/maven2",
+        "url" => "https://repo.maven.apache.org/maven2////",
         "username" => "dependabot",
         "password" => "dependabotPassword"
       }
@@ -55,6 +55,19 @@ RSpec.describe Dependabot::Maven::Utils::AuthHeadersFinder do
       let(:encoded_token) { Base64.strict_encode64("dependabot:dependabotPassword") }
 
       it { is_expected.to eq({ "Authorization" => "Basic #{encoded_token}" }) }
+
+      it "does not modify the credential URL" do
+        found_auth_headers
+        expect(credentials.last["url"]).to eq("https://repo.maven.apache.org/maven2////")
+      end
+
+      context "with a long run of non-trailing slashes" do
+        let(:maven_repo_url) { "https://repo.maven.apache.org/#{'/' * 10_000}maven2" }
+
+        before { credentials.last["url"] = "#{maven_repo_url}////" }
+
+        it { is_expected.to eq({ "Authorization" => "Basic #{encoded_token}" }) }
+      end
     end
 
     context "with matching gitlab credentials" do

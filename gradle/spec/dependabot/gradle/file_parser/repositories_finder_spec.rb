@@ -39,7 +39,7 @@ RSpec.describe Dependabot::Gradle::FileParser::RepositoriesFinder do
             Dependabot::Credential.new(
               {
                 "type" => "maven_repository",
-                "url" => "https://registry.example.com/maven/",
+                "url" => "https://registry.example.com/maven////",
                 "username" => "hello",
                 "password" => "world",
                 "replaces-base" => true

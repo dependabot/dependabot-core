@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require "dependabot/maven/utils/url_helpers"
 
 module Dependabot
   module Maven
@@ -19,7 +20,7 @@ module Dependabot
           cred =
             credentials.select { |c| c["type"] == "maven_repository" }
                        .find do |c|
-              cred_url = c.fetch("url").gsub(%r{/+$}, "")
+              cred_url = UrlHelpers.strip_trailing_slashes(c.fetch("url"))
               next false unless cred_url == maven_repo_url
 
               c.fetch("username", nil)
@@ -44,7 +45,7 @@ module Dependabot
           cred =
             credentials.select { |c| c["type"] == "git_source" }
                        .find do |c|
-              cred_host = c.fetch("host").gsub(%r{/+$}, "")
+              cred_host = UrlHelpers.strip_trailing_slashes(c.fetch("host"))
               next false unless URI(maven_repo_url).host == cred_host
 
               c.fetch("password", nil)

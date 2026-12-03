@@ -694,7 +694,7 @@ RSpec.describe Dependabot::Maven::Shared::SharedPackageDetailsFetcher do
   describe "#credentials_repository_details" do
     let(:credentials) do
       [
-        Dependabot::Credential.new({ "type" => "maven_repository", "url" => "https://repo.example.com/maven2/" }),
+        Dependabot::Credential.new({ "type" => "maven_repository", "url" => "https://repo.example.com/maven2////" }),
         Dependabot::Credential.new({ "type" => "git_source", "host" => "github.com" }),
         Dependabot::Credential.new({ "type" => "maven_repository", "url" => "https://repo2.example.com/maven2" })
       ]

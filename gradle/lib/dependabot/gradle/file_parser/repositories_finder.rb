@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 
 require "dependabot/gradle/file_parser"
+require "dependabot/maven/utils/url_helpers"
 
 module Dependabot
   module Gradle
@@ -201,7 +202,9 @@ module Dependabot
             cred["type"] == "maven_repository" && replaces_base?(cred) && cred["url"]
           end
 
-          base_credential ? T.must(base_credential["url"]).gsub(%r{/+$}, "") : CENTRAL_REPO_URL
+          return CENTRAL_REPO_URL unless base_credential
+
+          Maven::Utils::UrlHelpers.strip_trailing_slashes(T.must(base_credential["url"]))
         end
 
         sig { params(credential: T.any(Dependabot::Credential, T::Hash[String, Object])).returns(T::Boolean) }
