@@ -76,6 +76,7 @@ module Dependabot
 
       module UnavailableRepositoryHelpers
         extend T::Sig
+        include RepositoryDetailsHelpers
 
         # A rate limit or server error means the repository could not be read, not
         # that it has no versions. Raises for the central repo; for other repos the
@@ -102,7 +103,7 @@ module Dependabot
           central_url = Gradle::FileParser::RepositoriesFinder::CENTRAL_REPO_URL.gsub(%r{^.*://}, "")
           urls = %w(http:// https://).map { |protocol| protocol + central_url }
           credentials.each do |cred|
-            next unless cred["type"] == "maven_repository" && cred.replaces_base? && cred["url"]
+            next unless cred["type"] == "maven_repository" && replaces_base?(cred) && cred["url"]
 
             urls << strip_trailing_slashes(T.must(cred["url"]))
           end
@@ -347,7 +348,7 @@ module Dependabot
               Nokogiri::XML("")
             rescue Excon::Error::Socket, Excon::Error::Timeout,
                    Excon::Error::TooManyRedirects
-              raise if central_repo_urls.include?(repository_details["url"])
+              raise if base_repository_urls(credentials).include?(repository_details["url"])
 
               Nokogiri::XML("")
             end
@@ -415,7 +416,7 @@ module Dependabot
                 dependency_files: dependency_files,
                 target_dependency_file: target_file,
                 credentials: credentials
-              ).repository_urls
+              ).repository_urls(include_plugin_repositories: plugin?)
                                                     .map do |url|
                 { "url" => url, "auth_headers" => auth_headers(url) }
               end

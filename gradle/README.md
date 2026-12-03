@@ -2,6 +2,14 @@
 
 Gradle support for [`dependabot-core`][core-repo].
 
+### Private registries
+
+A Maven registry with `replaces-base: true` replaces the implicit Gradle Plugin
+Portal. Dependabot does not fall back to the public portal for missing plugins.
+Explicit repositories, including those in `pluginManagement` in settings files,
+remain available. Connection failures from the replacement registry are reported
+rather than treated as missing plugins.
+
 ### Dependency locking and transitive security updates
 
 Dependabot fetches committed `gradle.lockfile` files and regenerates them with

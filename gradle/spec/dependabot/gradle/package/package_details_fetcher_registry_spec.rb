@@ -20,6 +20,16 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
   sig { returns(String) }
   let(:plugin_metadata) { fixture("gradle_plugin_metadata", "org_springframework_boot.xml") }
 
+  sig { returns(T::Array[Dependabot::DependencyFile]) }
+  let(:dependency_files) do
+    [
+      Dependabot::DependencyFile.new(
+        name: "build.gradle",
+        content: fixture("buildfiles", "basic_build.gradle")
+      )
+    ]
+  end
+
   sig { returns(Dependabot::Dependency) }
   let(:dependency) do
     Dependabot::Dependency.new(
@@ -39,12 +49,7 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
   let(:fetcher) do
     described_class.new(
       dependency: dependency,
-      dependency_files: [
-        Dependabot::DependencyFile.new(
-          name: "build.gradle",
-          content: fixture("buildfiles", "basic_build.gradle")
-        )
-      ],
+      dependency_files: dependency_files,
       credentials: [
         Dependabot::Credential.new(
           {
@@ -86,6 +91,40 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
 
     expect(fetcher.fetch_available_versions).to be_empty
     expect(WebMock).not_to have_requested(:any, %r{https://plugins\.gradle\.org/})
+  end
+
+  it "surfaces a timeout from the replacement registry instead of returning no versions" do
+    stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml").to_raise(Excon::Error::Timeout)
+
+    expect { fetcher.fetch_available_versions }.to raise_error(Excon::Error::Timeout)
+  end
+
+  it "surfaces a connection failure from the replacement registry instead of returning no versions" do
+    stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml")
+      .to_raise(Excon::Error::Socket.new(Errno::ECONNREFUSED.new))
+
+    expect { fetcher.fetch_available_versions }.to raise_error(Excon::Error::Socket)
+  end
+
+  context "with an explicit plugin portal in settings.gradle.kts" do
+    sig { returns(T::Array[Dependabot::DependencyFile]) }
+    let(:dependency_files) do
+      super() + [
+        Dependabot::DependencyFile.new(
+          name: "settings.gradle.kts",
+          content: "pluginManagement {\n  repositories {\n    gradlePluginPortal()\n  }\n}\n"
+        )
+      ]
+    end
+
+    it "keeps the explicit portal available when it has versions absent from the replacement registry" do
+      stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml").to_return(status: 404)
+
+      versions = fetcher.fetch_available_versions
+
+      expect(versions).not_to be_empty
+      expect(versions.map { |version| version[:source_url] }.uniq).to eq(["https://plugins.gradle.org/m2"])
+    end
   end
 
   it "uses the replacement registry for POM release-date fallback" do

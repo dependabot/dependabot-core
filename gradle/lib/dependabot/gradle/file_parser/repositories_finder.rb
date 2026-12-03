@@ -44,8 +44,8 @@ module Dependabot
           @target_dependency_file = T.let(target_dependency_file, Dependabot::DependencyFile)
         end
 
-        sig { returns(T::Array[String]) }
-        def repository_urls
+        sig { params(include_plugin_repositories: T::Boolean).returns(T::Array[String]) }
+        def repository_urls(include_plugin_repositories: false)
           repository_urls = T.let([], T::Array[String])
           repository_urls += inherited_repository_urls(top_level_buildfile)
           if top_level_buildfile
@@ -55,7 +55,7 @@ module Dependabot
           end
           repository_urls += own_buildfile_repository_urls
           repository_urls += own_buildfile_repository_urls(lockfile_buildfile) if lockfile?
-          repository_urls += settings_file_repository_urls(top_level_settings_file)
+          repository_urls += settings_file_repository_urls(top_level_settings_file, include_plugin_repositories)
           repository_urls = repository_urls.uniq
 
           return repository_urls unless repository_urls.empty?
@@ -132,20 +132,30 @@ module Dependabot
           end
         end
 
-        sig { params(settings_file: T.nilable(Dependabot::DependencyFile)).returns(T::Array[String]) }
-        def settings_file_repository_urls(settings_file)
+        sig do
+          params(
+            settings_file: T.nilable(Dependabot::DependencyFile),
+            include_plugin_repositories: T::Boolean
+          ).returns(T::Array[String])
+        end
+        def settings_file_repository_urls(settings_file, include_plugin_repositories)
           return [] unless settings_file
 
           settings_file_content = comment_free_content(settings_file)
-          dependency_resolution_management_repositories = T.let([], T::Array[String])
+          repository_blocks = T.let([], T::Array[String])
 
-          settings_file_content.scan(/(?:^|\s)dependencyResolutionManagement\s*\{/) do
+          block_pattern = if include_plugin_repositories
+                            /(?:^|\s)(?:dependencyResolutionManagement|pluginManagement)\s*\{/
+                          else
+                            /(?:^|\s)dependencyResolutionManagement\s*\{/
+                          end
+          settings_file_content.scan(block_pattern) do
             mtch = T.must(Regexp.last_match)
-            dependency_resolution_management_repositories <<
+            repository_blocks <<
               T.must(mtch.post_match[0..closing_bracket_index(mtch.post_match)])
           end
 
-          repository_urls_from(dependency_resolution_management_repositories.join("\n"))
+          repository_urls_from(repository_blocks.join("\n"))
         end
 
         sig { params(buildfile_content: String).returns(T::Array[String]) }
