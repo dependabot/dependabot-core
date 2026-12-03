@@ -22,7 +22,8 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::NpmRelationshipResolve
         "node_modules/parent" => { "version" => "1.0", "dependencies" => { "alias" => false } },
         "node_modules/parent/node_modules/alias" => { "name" => "actual", "version" => "2.0" },
         "node_modules/alias" => { "version" => "3.0" },
-        "unused" => false
+        "unused" => false,
+        "unused_truthy" => 42
       }
     }
   end
@@ -46,6 +47,20 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::NpmRelationshipResolve
     it "reports the field and lockfile rather than emitting an invalid graph identifier" do
       expect { relationships }
         .to raise_error(Dependabot::DependencyFileNotParseable, /version/) do |error|
+        expect(error.file_path).to eq(lockfile.path)
+      end
+    end
+  end
+
+  context "with a malformed dependency map" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) do
+      { "packages" => { "node_modules/parent" => { "version" => "1.0", "dependencies" => 42 } } }
+    end
+
+    it "reports the consumed map and lockfile path" do
+      expect { relationships }
+        .to raise_error(Dependabot::DependencyFileNotParseable, /dependencies.*must be an object/) do |error|
         expect(error.file_path).to eq(lockfile.path)
       end
     end
