@@ -1017,10 +1017,10 @@ module Dependabot
       def self.pnpm_workspace_pattern_matches?(pattern, path)
         glob = pattern.strip.delete_prefix("./").squeeze("/").delete_suffix("/")
         flags = File::FNM_PATHNAME | File::FNM_EXTGLOB
-        return File.fnmatch?(glob, path, flags) unless glob.end_with?("**")
+        return File.fnmatch?(glob, path, flags) unless glob == "**" || glob.end_with?("/**")
 
-        # A trailing `**` matches at any depth, and the directory it is under is counted as matched too, which
-        # errs towards keeping the workspace.
+        # A trailing `**` segment matches at any depth, and the directory it is under is counted as matched too,
+        # which errs towards keeping the workspace. Within a segment (`front**`) it matches like `*`, as above.
         base = glob.delete_suffix("**").delete_suffix("/")
         File.fnmatch?(base, path, flags) || File.fnmatch?("#{glob}/*", path, flags)
       end

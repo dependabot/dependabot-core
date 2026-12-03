@@ -766,7 +766,8 @@ RSpec.describe Dependabot::NpmAndYarn::FileFetcher do
     {
       "a wildcard" => ["*"],
       "a leading ./ and a trailing slash" => ["./frontend/"],
-      "a recursive glob" => ["**"]
+      "a recursive glob" => ["**"],
+      "a segment glob ending in **, which matches like *" => ["front**"]
     }.each do |description, patterns|
       context "when the ancestor workspace includes the directory with #{description}" do
         before { workspace_packages(*patterns) }
@@ -806,6 +807,16 @@ RSpec.describe Dependabot::NpmAndYarn::FileFetcher do
 
       it "fetches the ancestor workspace" do
         expect(fetched).to include("../../pnpm-workspace.yaml")
+      end
+    end
+
+    context "when a segment glob ending in ** names only the parent of the directory" do
+      let(:directory) { "/packages/lib" }
+
+      before { workspace_packages("pack**") }
+
+      it "does not fetch the ancestor workspace" do
+        expect(fetched).not_to include("../../pnpm-workspace.yaml")
       end
     end
   end
