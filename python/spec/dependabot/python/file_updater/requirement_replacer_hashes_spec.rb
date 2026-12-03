@@ -35,6 +35,55 @@ RSpec.describe Dependabot::Python::FileUpdater::RequirementReplacer do
     expect(updated_content).to eq("example==2.0.0 --hash=sha256:abcd1234\n")
   end
 
+  context "with an empty digest" do
+    sig { returns(Object) }
+    let(:result) { [{ "hash" => "" }] }
+
+    it "rejects the empty digest" do
+      expect { updated_content }
+        .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /hash.*non-empty hexadecimal/)
+    end
+  end
+
+  context "with a non-hexadecimal digest" do
+    sig { returns(Object) }
+    let(:result) { [{ "hash" => "not-a-digest" }] }
+
+    it "rejects the non-hexadecimal digest" do
+      expect { updated_content }
+        .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /hash.*non-empty hexadecimal/)
+    end
+  end
+
+  context "with a trailing newline in the digest" do
+    sig { returns(Object) }
+    let(:result) { [{ "hash" => "abcd\n" }] }
+
+    it "rejects the trailing newline" do
+      expect { updated_content }
+        .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /hash.*non-empty hexadecimal/)
+    end
+  end
+
+  context "with an embedded newline in the digest" do
+    sig { returns(Object) }
+    let(:result) { [{ "hash" => "abcd\n# unexpected-line" }] }
+
+    it "rejects the embedded newline" do
+      expect { updated_content }
+        .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /hash.*non-empty hexadecimal/)
+    end
+  end
+
+  context "with uppercase hexadecimal digits" do
+    sig { returns(Object) }
+    let(:result) { [{ "hash" => "ABCD1234" }] }
+
+    it "keeps the digest unchanged" do
+      expect(updated_content).to eq("example==2.0.0 --hash=sha256:ABCD1234\n")
+    end
+  end
+
   context "with a malformed hash value" do
     sig { returns(Object) }
     let(:result) { [{ "hash" => false }] }
@@ -43,6 +92,7 @@ RSpec.describe Dependabot::Python::FileUpdater::RequirementReplacer do
       expect { updated_content }
         .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /get_dependency_hash.*hash/) do |error|
         expect(error.error_context).to include(function: "get_dependency_hash")
+        expect(error.sentry_context[:fingerprint]).to eq(["get_dependency_hash"])
       end
     end
   end

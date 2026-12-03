@@ -19,6 +19,7 @@ module Dependabot
 
           hash = T.cast(entry["hash"], Object)
           invalid!("[#{index}].hash must be a string") unless hash.is_a?(String)
+          invalid!("[#{index}].hash must be a non-empty hexadecimal string") unless hash.match?(/\A[0-9a-f]+\z/i)
 
           hash
         end
@@ -29,7 +30,7 @@ module Dependabot
         raise SharedHelpers::HelperSubprocessFailed.new(
           message: "get_dependency_hash result #{message}",
           error_class: "TypeError",
-          error_context: { function: "get_dependency_hash" }
+          error_context: { function: "get_dependency_hash", fingerprint: "get_dependency_hash" }
         )
       end
       private_class_method :invalid!
