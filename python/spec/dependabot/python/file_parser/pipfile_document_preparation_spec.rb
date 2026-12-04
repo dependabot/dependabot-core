@@ -62,6 +62,30 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
     expect(sources.first).to include("future" => false)
   end
 
+  context "with a malformed source container" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "source" => 42 } }
+
+    it "reports the container and file through source preparation" do
+      expect { document.with_sources([]) }
+        .to raise_error(Dependabot::DependencyFileNotParseable, /source.*must be an array/) do |error|
+        expect(error.file_path).to eq(file.path)
+      end
+    end
+  end
+
+  context "with a malformed source entry" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "source" => [1] } }
+
+    it "reports the entry and file through source preparation" do
+      expect { document.with_sources([]) }
+        .to raise_error(Dependabot::DependencyFileNotParseable, /source entry.*must be an object/) do |error|
+        expect(error.file_path).to eq(file.path)
+      end
+    end
+  end
+
   context "with a malformed consumed URL" do
     sig { returns(T::Hash[String, Object]) }
     let(:data) { { "source" => [{ "url" => false }] } }
