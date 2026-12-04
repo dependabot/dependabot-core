@@ -6,6 +6,7 @@ require "open3"
 require "dependabot/errors"
 require "dependabot/shared_helpers"
 require "dependabot/python/file_parser"
+require "dependabot/python/native_helpers"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/requirement"
 
@@ -31,7 +32,8 @@ module Dependabot
             pip_compile_python_requirement,
             python_version_file_version,
             runtime_file_python_version,
-            setup_file_requirement
+            setup_file_requirement,
+            setup_cfg_python_requirement
           ].compact
         end
 
@@ -142,6 +144,24 @@ module Dependabot
 
           requirement_class.new(req)
           req
+        rescue Gem::Requirement::BadRequirementError
+          nil
+        end
+
+        sig { returns(T.nilable(String)) }
+        def setup_cfg_python_requirement
+          content = dependency_files.find { |f| f.name == "setup.cfg" }&.content
+          return unless content
+
+          requirement = SharedHelpers.run_helper_subprocess(
+            command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
+            function: "parse_setup_cfg_python_requirement",
+            args: [content]
+          )
+          return unless requirement.is_a?(String)
+
+          requirement_class.new(requirement)
+          requirement
         rescue Gem::Requirement::BadRequirementError
           nil
         end
