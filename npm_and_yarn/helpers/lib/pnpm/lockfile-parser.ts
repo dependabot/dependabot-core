@@ -15,12 +15,14 @@ import {
 } from "@pnpm/lockfile-file";
 import * as dependencyPath from "@pnpm/dependency-path";
 import { parse as parseYaml } from "yaml";
+import semver from "semver";
 import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 const YAML_DOCUMENT_START = "---\n";
 const YAML_DOCUMENT_SEPARATOR = "\n---\n";
+const NPM_ALIAS = /^npm:(?<name>@[^/]+\/[^@]+|[^@]+)(?:@(?<version>.+))?$/;
 
 interface PnpmDependency {
   name: string;
@@ -157,16 +159,16 @@ function parseV13Lockfile(lockfile: PnpmV13Lockfile): PnpmDependency[] {
   }
 
   const findPackageKey = (name: string, entry: PnpmV13DependencyEntry) => {
-    const resolvedVersion = v13ResolvedVersion(entry);
-    const matching = (packageKeysByName.get(name) ?? []).find((depPath) => {
+    const reference = normalizeV13Dependency(name, entry);
+    const resolvedVersion = v13ResolvedVersion(name, entry);
+    if (!resolvedVersion) {
+      return;
+    }
+
+    return (packageKeysByName.get(reference.name) ?? []).find((depPath) => {
       const pkgInfo = dependencyPath.parse(depPath);
-      return resolvedVersion
-        ? pkgInfo.version === resolvedVersion ||
-            pkgInfo.version?.startsWith(`${resolvedVersion}_`) ||
-            pkgInfo.version?.startsWith(`${resolvedVersion}(`)
-        : true;
+      return matchesV13Version(pkgInfo.version, resolvedVersion);
     });
-    return matching;
   };
 
   const traverse = (
@@ -194,15 +196,15 @@ function parseV13Lockfile(lockfile: PnpmV13Lockfile): PnpmDependency[] {
 
   for (const project of Object.values(lockfile.projects)) {
     for (const [name, entry] of Object.entries(project.dependencies ?? {})) {
-      traverse(name, entry, productionPackageKeys, new Set());
+      traverse(name, entry, productionPackageKeys, productionPackageKeys);
     }
     for (const [name, entry] of Object.entries(
       project.optionalDependencies ?? {}
     )) {
-      traverse(name, entry, productionPackageKeys, new Set());
+      traverse(name, entry, productionPackageKeys, productionPackageKeys);
     }
     for (const [name, entry] of Object.entries(project.devDependencies ?? {})) {
-      traverse(name, entry, developmentPackageKeys, new Set());
+      traverse(name, entry, developmentPackageKeys, developmentPackageKeys);
     }
   }
 
@@ -218,46 +220,23 @@ function parseV13Lockfile(lockfile: PnpmV13Lockfile): PnpmDependency[] {
     let aliased = false;
 
     for (const project of Object.values(lockfile.projects)) {
-      for (const entry of Object.values({
+      for (const [declaredName, entry] of Object.entries({
         ...project.dependencies,
         ...project.devDependencies,
         ...project.optionalDependencies,
       })) {
-        if (typeof entry === "object" && entry !== null) {
-          const specifier = entry.specifier;
-          const resolvedVersion = entry.version;
-          if (
-            specifier &&
-            (specifier === `npm:${name}` ||
-              specifier.startsWith(`npm:${name}@`))
-          ) {
-            aliased = true;
-          }
-          if (
-            specifier &&
-            (!resolvedVersion ||
-              resolvedVersion === version ||
-              resolvedVersion.startsWith(`${version}_`) ||
-              resolvedVersion.startsWith(`${version}(`))
-          ) {
-            specifiers.push(specifier);
-          }
-        } else if (typeof entry === "string") {
-          if (entry === `npm:${name}` || entry.startsWith(`npm:${name}@`)) {
-            aliased = true;
-          }
-          if (
-            entry !== version &&
-            (entry.startsWith("^") ||
-              entry.startsWith("~") ||
-              entry.startsWith(">") ||
-              entry.startsWith("<") ||
-              entry.startsWith("=") ||
-              entry.includes("*") ||
-              entry.includes("||"))
-          ) {
-            specifiers.push(entry);
-          }
+        const reference = normalizeV13Dependency(declaredName, entry);
+        if (reference.name !== name) {
+          continue;
+        }
+
+        aliased ||= reference.aliased;
+        if (
+          reference.specifier &&
+          reference.version &&
+          matchesV13Version(version, reference.version)
+        ) {
+          specifiers.push(reference.specifier);
         }
       }
     }
@@ -277,11 +256,49 @@ function parseV13Lockfile(lockfile: PnpmV13Lockfile): PnpmDependency[] {
   });
 }
 
-function v13ResolvedVersion(entry: PnpmV13DependencyEntry): string | undefined {
-  if (typeof entry === "string") {
-    return entry;
-  }
-  return entry.version;
+function v13ResolvedVersion(
+  declaredName: string,
+  entry: PnpmV13DependencyEntry
+): string | undefined {
+  return normalizeV13Dependency(declaredName, entry).version;
+}
+
+function normalizeV13Dependency(
+  declaredName: string,
+  entry: PnpmV13DependencyEntry
+): {
+  name: string;
+  version: string | undefined;
+  specifier: string | undefined;
+  aliased: boolean;
+} {
+  const specifier = typeof entry === "string" ? entry : entry.specifier;
+  const alias = specifier?.match(NPM_ALIAS);
+  const name = alias?.groups?.name ?? declaredName;
+  const impliedVersion = alias?.groups?.version ?? specifier;
+  const version =
+    (typeof entry === "object" ? entry.version : undefined) ??
+    (impliedVersion && semver.valid(impliedVersion)
+      ? impliedVersion
+      : undefined);
+
+  return {
+    name,
+    version,
+    specifier,
+    aliased: name !== declaredName,
+  };
+}
+
+function matchesV13Version(
+  packageVersion: string | undefined,
+  resolvedVersion: string
+): boolean {
+  return (
+    packageVersion === resolvedVersion ||
+    packageVersion?.startsWith(`${resolvedVersion}_`) === true ||
+    packageVersion?.startsWith(`${resolvedVersion}(`) === true
+  );
 }
 
 async function readLockfileContent(directory: string): Promise<string | null> {

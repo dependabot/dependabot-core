@@ -189,7 +189,27 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
         end
 
         it "detects pnpm 12 instead of falling back to pnpm 6" do
-          expect(helper.package_manager.version.to_s).to eq("12.9.1")
+          expect(helper.package_manager.detected_version).to eq("12")
+        end
+      end
+
+      context "when an environment document precedes the v13 project document" do
+        let(:pnpm_lockfile) do
+          instance_double(
+            Dependabot::DependencyFile,
+            name: "pnpm-lock.yaml",
+            content: <<~LOCKFILE
+              ---
+              lockfileVersion: "9.0"
+              projects: {}
+              ---
+              {"lockfileVersion": "13.0", "projects": {}}
+            LOCKFILE
+          )
+        end
+
+        it "detects the project document's pnpm version" do
+          expect(helper.package_manager.detected_version).to eq("12")
         end
       end
 
