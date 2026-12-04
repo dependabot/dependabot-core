@@ -43,11 +43,10 @@ module Dependabot
     sig { override.returns(Dependabot::Job) }
     def job
       @job ||= T.let(
-        Job.new_update_job(
-          job_id: job_id,
-          job_definition: Environment.job_definition,
-          repo_contents_path: Environment.repo_contents_path
-        ),
+        begin
+          job_input = Environment.job_definition
+          Job.new(job_input.fetch_definition, job_input.update_credentials)
+        end,
         T.nilable(Dependabot::Job)
       )
     end

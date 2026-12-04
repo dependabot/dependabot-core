@@ -283,7 +283,7 @@ module Dependabot
       end
       private_class_method :required_string_hash
 
-      sig { params(value: Object, key: Symbol).returns(T::Array[T::Hash[String, Object]]) }
+      sig { params(value: T.nilable(Object), key: Symbol).returns(T::Array[T::Hash[String, Object]]) }
       def self.strict_hash_array(value, key)
         raise TypeError, "#{key} must be an array" unless value.is_a?(Array)
 
@@ -302,7 +302,7 @@ module Dependabot
       end
       private_class_method :tolerant_hash_array
 
-      sig { params(value: Object).returns(T::Array[Dependabot::Credential]) }
+      sig { params(value: T.nilable(Object)).returns(T::Array[Dependabot::Credential]) }
       def self.credentials_from(value)
         strict_hash_array(value, :credentials).map do |entry|
           Dependabot::Credential.new(credential_hash(entry))

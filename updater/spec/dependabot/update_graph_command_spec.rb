@@ -42,15 +42,18 @@ RSpec.describe Dependabot::UpdateGraphCommand do
     )
   end
   let(:job_id) { "123123" }
+  let(:parsed_job_definition) do
+    Dependabot::Job.parse_input(job_id: job_id, job_definition: job_definition, repo_contents_path: nil)
+  end
 
   before do
     allow(Dependabot::Service).to receive(:new).and_return(service)
     allow(Dependabot::Environment).to receive_messages(
       job_id: job_id,
       job_token: "mock_token",
-      job_definition: job_definition,
       repo_contents_path: nil
     )
+    allow(Dependabot::Environment).to receive(:job_definition) { parsed_job_definition }
   end
 
   describe "#perform_job" do

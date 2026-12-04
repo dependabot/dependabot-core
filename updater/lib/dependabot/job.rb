@@ -18,6 +18,7 @@ require "dependabot/updater/update_type_helper"
 require "dependabot/job/allowed_update"
 require "dependabot/job/blocked_version"
 require "dependabot/job/definition"
+require "dependabot/job/input"
 require "dependabot/job/dependency_group_definition"
 require "dependabot/job/existing_group_pull_request"
 require "dependabot/job/ignore_condition"
@@ -181,6 +182,26 @@ module Dependabot
       new(attrs.merge(id: job_id, repo_contents_path: repo_contents_path))
     end
 
+    sig do
+      params(
+        job_id: String,
+        job_definition: T::Hash[String, Object],
+        repo_contents_path: T.nilable(String)
+      ).returns(Input)
+    end
+    def self.parse_input(job_id:, job_definition:, repo_contents_path: nil)
+      job_hash = standardise_keys(job_attributes(job_definition))
+      attrs = job_hash.select { |key, _value| PERMITTED_KEYS.include?(key) } # rubocop:disable Style/HashSlice
+      definition = Definition.from_hash(attrs.merge(id: job_id, repo_contents_path: repo_contents_path))
+
+      Input.new(
+        fetch_definition: definition,
+        credential_metadata: job_hash[:credentials_metadata],
+        root_credentials: job_definition["credentials"],
+        root_credentials_present: job_definition.key?("credentials")
+      )
+    end
+
     sig { params(hash: T::Hash[String, Object]).returns(T::Hash[Symbol, Object]) }
     def self.standardise_keys(hash)
       hash.transform_keys { |key| key.tr("-", "_").to_sym }
@@ -211,9 +232,14 @@ module Dependabot
 
     # NOTE: "attributes" are fetched and injected at run time from
     # dependabot-api using the UpdateJobPrivateSerializer
-    sig { params(attributes: T::Hash[Symbol, Object]).void }
-    def initialize(attributes) # rubocop:disable Metrics/AbcSize,Metrics/MethodLength
-      definition = Definition.from_hash(attributes)
+    sig do
+      params(
+        attributes: T.any(T::Hash[Symbol, Object], Definition),
+        credentials: T.nilable(T::Array[Dependabot::Credential])
+      ).void
+    end
+    def initialize(attributes, credentials = nil) # rubocop:disable Metrics/AbcSize,Metrics/MethodLength
+      definition = attributes.is_a?(Definition) ? attributes : Definition.from_hash(attributes)
 
       @id = T.let(definition.id, String)
       @command = T.let(definition.command.serialize, String)
@@ -222,7 +248,7 @@ module Dependabot
         definition.commit_message_options,
         T.nilable(T::Hash[String, Object])
       )
-      @credentials = T.let(definition.credentials, T::Array[Dependabot::Credential])
+      @credentials = T.let(credentials || definition.credentials, T::Array[Dependabot::Credential])
       @dependencies = T.let(definition.dependencies, T.nilable(T::Array[String]))
       @exclude_paths = T.let(definition.exclude_paths, T.nilable(T::Array[String]))
       @existing_pull_requests = T.let(definition.existing_pull_requests, T::Array[PullRequest])

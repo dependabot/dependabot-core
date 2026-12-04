@@ -44,6 +44,16 @@ RSpec.describe Dependabot::Job::SourceDefinition do
       end
     end
 
+    context "with a malformed directory and valid directories" do
+      let(:source_hash) do
+        super().merge("directory" => 2, "directories" => ["one", "/two"])
+      end
+
+      it "drops the malformed directory and normalizes the valid directories" do
+        expect(definition).to have_attributes(directory: nil, directories: ["/one", "/two"])
+      end
+    end
+
     context "with root directory" do
       let(:source_hash) { super().merge("directory" => "/") }
 

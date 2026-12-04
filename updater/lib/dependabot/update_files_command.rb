@@ -70,11 +70,8 @@ module Dependabot
     def job
       @job ||= T.let(
         begin
-          update_job = Job.new_update_job(
-            job_id: job_id,
-            job_definition: Environment.job_definition,
-            repo_contents_path: Environment.repo_contents_path
-          )
+          job_input = Environment.job_definition
+          update_job = Job.new(job_input.fetch_definition, job_input.update_credentials)
 
           if Experiments.enabled?(:blocked_versions)
             blocked = service.fetch_blocked_versions(update_job.package_manager)

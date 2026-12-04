@@ -75,11 +75,7 @@ module Dependabot
     sig { override.returns(Dependabot::Job) }
     def job
       @job ||= T.let(
-        Job.new_fetch_job(
-          job_id: job_id,
-          job_definition: Environment.job_definition,
-          repo_contents_path: Environment.repo_contents_path
-        ),
+        Job.new(Environment.job_definition.fetch_definition),
         T.nilable(Dependabot::Job)
       )
     end
@@ -147,20 +143,9 @@ module Dependabot
       # Use the provided directory or fallback to job.source.directory if directory is nil.
       directory_to_use = directory || job.source.directory
 
-      job_definition = Environment.job_definition
-      job_details = job_definition["job"]
-      job_credentials_metadata =
-        if job_details.is_a?(Hash)
-          T.cast(job_details["credentials-metadata"], Object) || []
-        else
-          []
-        end
-
       # prefer credentials directly from the root of the file (will contain secrets) but if not specified, fall back to
       # the job's credentials-metadata that has no secrets
-      credentials = Job::Definition.credentials_from(
-        job_definition.fetch("credentials", job_credentials_metadata)
-      )
+      credentials = Environment.job_definition.fetch_credentials
 
       source = job.source.clone
       source.directory = directory_to_use

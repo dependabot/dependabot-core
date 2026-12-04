@@ -16,6 +16,13 @@ RSpec.describe Dependabot::FileFetcherCommand do
 
   let(:api_client) { double(Dependabot::ApiClient) }
   let(:job_id) { "123123" }
+  let(:parsed_job_definition) do
+    Dependabot::Job.parse_input(
+      job_id: job_id,
+      job_definition: job_definition,
+      repo_contents_path: Dependabot::Environment.repo_contents_path
+    )
+  end
 
   before do
     allow(Dependabot::ApiClient).to receive(:new).and_return(api_client)
@@ -33,9 +40,9 @@ RSpec.describe Dependabot::FileFetcherCommand do
         Dir.mktmpdir,
         "output.json"
       ),
-      job_definition: job_definition,
       job_path: nil
     )
+    allow(Dependabot::Environment).to receive(:job_definition) { parsed_job_definition }
   end
 
   describe "#perform_job" do
@@ -641,10 +648,7 @@ RSpec.describe Dependabot::FileFetcherCommand do
     end
 
     before do
-      allow(Dependabot::Environment).to receive_messages(
-        job_definition: job_definition,
-        repo_contents_path: nil
-      )
+      allow(Dependabot::Environment).to receive(:repo_contents_path).and_return(nil)
       allow_any_instance_of(DummyPackageManager::FileFetcher).to receive(:commit).and_return("a" * 40)
       allow_any_instance_of(DummyPackageManager::FileFetcher)
         .to receive(:files)
@@ -902,10 +906,7 @@ RSpec.describe Dependabot::FileFetcherCommand do
     let(:repo_contents_path) { Dir.mktmpdir }
 
     before do
-      allow(Dependabot::Environment).to receive_messages(
-        job_definition: job_definition,
-        repo_contents_path: repo_contents_path
-      )
+      allow(Dependabot::Environment).to receive(:repo_contents_path).and_return(repo_contents_path)
     end
 
     after do
