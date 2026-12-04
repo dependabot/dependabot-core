@@ -155,6 +155,19 @@ module Dependabot
         ERR_PNPM_UNSUPPORTED_ENGINE = /ERR_PNPM_UNSUPPORTED_ENGINE/
         PACAKGE_MANAGER = /Your (?<pkg_mgr>.*) version is incompatible with/
         VERSION_REQUIREMENT = /Expected version: (?<supported_ver>.*)\nGot: (?<detected_ver>.*)\n/
+        # pnpm 12 lists only the engines that failed, as JSON-like objects, on the error line (normalized to start with
+        # its code): `Unsupported engine for <dir>: wanted: {"node":">=26"} (current: {"node":"24.22.3"})`. The same
+        # text can come before it as a `[WARN]` line, which is not what failed. The subject is the project's absolute
+        # path, or `dependabot_tmp_dir` where a temporary checkout path is redacted; a dependency is named instead
+        # (`<name>@<version>`) and is not a requirement of the repository.
+        UNSUPPORTED_ENGINE_LINE = "[ERR_PNPM_UNSUPPORTED_ENGINE] Unsupported engine for "
+        PROJECT_SUBJECTS = ["/", "dependabot_tmp_dir:", "dependabot_tmp_dir/"].freeze
+        # pnpm writes strings with Rust's debug escapes, such as `\u{a0}` and `\0`, which JSON does not accept. Each
+        # escape is matched as a pair from the left, so an escaped backslash is kept.
+        RUST_ESCAPE = /\\(u\{\h{1,6}\}|.)/m
+        UNSUPPORTED_ENGINE_WANTED = ": wanted: "
+        UNSUPPORTED_ENGINE_CURRENT = " (current: "
+        ENGINE_TOOL_NAMES = T.let({ "node" => "Node" }.freeze, T::Hash[String, String])
 
         # No version of a package that pnpm has to resolve is old enough for the minimumReleaseAge window. pnpm 10,
         # 11 and 12 all report a pick that is too young this way. Entries already in the lockfile that fail
@@ -1373,6 +1386,7 @@ module Dependabot
           match_version = error_message.match(VERSION_REQUIREMENT)
 
           raise_old_lockfile_engine_conflict(match_pkg_mgr, match_version, pnpm_lock)
+          raise_wanted_engine_error(error_message)
 
           unless match_pkg_mgr && match_version &&
                  match_pkg_mgr.named_captures && match_version.named_captures
@@ -1395,6 +1409,101 @@ module Dependabot
           end
 
           nil
+        end
+
+        # A refused engines.pnpm always fails, while engines.node fails only with engineStrict, so pnpm is reported
+        # when both are listed.
+        sig { params(error_message: String).void }
+        def raise_wanted_engine_error(error_message)
+          wanted, current = refused_engines(error_message)
+          engine = wanted.key?(PNPMPackageManager::NAME) ? PNPMPackageManager::NAME : wanted.keys.first
+          return unless engine
+
+          requirement = T.must(wanted[engine])
+          Dependabot.logger.warn(error_message)
+          raise_node_version_setting_conflict(requirement, current["node"]) if engine == "node"
+
+          supported = if engine == PNPMPackageManager::NAME
+                        PNPMPackageManager::SUPPORTED_VERSIONS.map { |version| "#{version}.*" }.join(", ")
+                      else
+                        current.fetch(engine, "")
+                      end
+          raise Dependabot::ToolVersionNotSupported.new(ENGINE_TOOL_NAMES.fetch(engine, engine), requirement, supported)
+        end
+
+        # The wanted and current engines on the error line, or empty hashes when there is none
+        sig { params(error_message: String).returns([T::Hash[String, String], T::Hash[String, String]]) }
+        def refused_engines(error_message)
+          line = error_message.each_line.map(&:chomp).find do |text|
+            text.start_with?(UNSUPPORTED_ENGINE_LINE) &&
+              PROJECT_SUBJECTS.any? { |subject| text.delete_prefix(UNSUPPORTED_ENGINE_LINE).start_with?(subject) }
+          end
+          current_at = line&.rindex(UNSUPPORTED_ENGINE_CURRENT)
+          return [{}, {}] unless line&.end_with?(")") && current_at
+
+          [
+            wanted_engines(line, current_at),
+            engine_versions(T.must(line[(current_at + UNSUPPORTED_ENGINE_CURRENT.length)...-1]))
+          ]
+        end
+
+        # The engines after `: wanted: `. A workspace directory can itself contain that text, so the first occurrence
+        # followed by the engines object is used.
+        sig { params(line: String, current_at: Integer).returns(T::Hash[String, String]) }
+        def wanted_engines(line, current_at)
+          start = 0
+          while (wanted_at = line.index(UNSUPPORTED_ENGINE_WANTED, start)) && wanted_at < current_at
+            engines = engine_versions(T.must(line[(wanted_at + UNSUPPORTED_ENGINE_WANTED.length)...current_at]))
+            return engines unless engines.empty?
+
+            start = wanted_at + 1
+          end
+          {}
+        end
+
+        # pnpm checks engines.node against a Node.js version the repository configures for it (nodeVersion, or a
+        # runtime setting in engines or devEngines), not the one that runs, so the repository's own settings conflict
+        sig { params(requirement: String, checked_version: T.nilable(String)).void }
+        def raise_node_version_setting_conflict(requirement, checked_version)
+          running_version = Helpers.node_version
+          return if checked_version.nil? || running_version.nil? || checked_version == running_version
+
+          raise Dependabot::DependencyFileNotResolvable,
+                "pnpm checks engines.node (#{requirement}) against Node.js #{checked_version}, the version the " \
+                "repository configures for pnpm (for example with nodeVersion or a runtime setting), not the Node.js " \
+                "Dependabot runs (#{running_version}), and the requirement does not accept it. Make the configured " \
+                "Node.js version and engines.node agree."
+        end
+
+        sig { params(text: String).returns(String) }
+        def rust_escapes_as_json(text)
+          text.gsub(RUST_ESCAPE) do
+            escape = T.must(Regexp.last_match(1))
+            if escape.start_with?("u{")
+              code_point = T.must(escape[2...-1]).to_i(16)
+              code_point < 0x20 ? format("\\u%04x", code_point) : [code_point].pack("U")
+            elsif escape == "0"
+              "\\u0000"
+            else
+              "\\#{escape}"
+            end
+          end
+        end
+
+        sig { params(json: String).returns(T::Hash[String, String]) }
+        def engine_versions(json)
+          parsed = T.let(JSON.parse(rust_escapes_as_json(json)), Object)
+          versions = T.let({}, T::Hash[String, String])
+          return versions unless parsed.is_a?(Hash)
+
+          parsed.each do |raw_name, raw_version|
+            name = T.cast(raw_name, Object)
+            version = T.cast(raw_version, Object)
+            versions[name] = version if name.is_a?(String) && version.is_a?(String)
+          end
+          versions
+        rescue JSON::ParserError
+          {}
         end
 
         sig do
