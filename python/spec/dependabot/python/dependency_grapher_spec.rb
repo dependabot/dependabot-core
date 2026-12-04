@@ -1496,4 +1496,125 @@ RSpec.describe Dependabot::Python::DependencyGrapher do
       end
     end
   end
+
+  describe "native pip resolution" do
+    let(:wheels) { File.expand_path("../../fixtures/pip_dry_run/wheels", __dir__) }
+    let(:index_options) { "--no-index\n--find-links #{wheels}\n" }
+    let(:requirements_body) { "#{index_options}graph-app[fast]==1.0.0\n" }
+    let(:requirements) { Dependabot::DependencyFile.new(name: "requirements.txt", content: requirements_body) }
+    let(:python_version) do
+      Dependabot::DependencyFile.new(
+        name: ".python-version",
+        content: "#{Dependabot::Python::Language::PRE_INSTALLED_HIGHEST_VERSION}\n"
+      )
+    end
+    let(:dependency_files) { [requirements, python_version] }
+    let(:experiment_enabled) { true }
+    let(:pip_dry_run) { a_string_including("pip install --dry-run") }
+
+    before do
+      Dependabot::Experiments.register(:pip_dry_run_parser, experiment_enabled)
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+    end
+
+    it "reports the packages pip would install" do
+      expect(grapher.resolved_dependencies.keys).to contain_exactly(
+        "pkg:pypi/graph-app@1.0.0",
+        "pkg:pypi/graph-lib@2.0.0",
+        "pkg:pypi/graph-leaf@1.0.0",
+        "pkg:pypi/graph-extra@1.0.0"
+      )
+      expect(grapher.resolved_dependencies.values.select(&:direct).map(&:package_url))
+        .to eq(["pkg:pypi/graph-app@1.0.0"])
+    end
+
+    context "when the experiment is disabled" do
+      let(:experiment_enabled) { false }
+
+      it "only reports declared packages" do
+        expect(grapher.resolved_dependencies.keys).to contain_exactly("pkg:pypi/graph-app@1.0.0")
+        expect(Dependabot::SharedHelpers).not_to have_received(:run_shell_command).with(pip_dry_run, any_args)
+      end
+    end
+
+    context "when pip can't resolve a requirements file" do
+      let(:requirements_body) { "#{index_options}graph-app==1.0.0\ngraph-missing==1.0.0\n" }
+
+      it "falls over to the declared packages" do
+        expect(grapher.resolved_dependencies.keys)
+          .to contain_exactly("pkg:pypi/graph-app@1.0.0", "pkg:pypi/graph-missing@1.0.0")
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(pip_dry_run, any_args)
+      end
+    end
+
+    context "when the requirements are hashed" do
+      let(:requirements_body) { "#{index_options}graph-app==1.0.0 --hash=sha256:#{'0' * 64}\n" }
+
+      it "does not resolve" do
+        expect(grapher.resolved_dependencies.keys).to contain_exactly("pkg:pypi/graph-app@1.0.0")
+        expect(Dependabot::SharedHelpers).not_to have_received(:run_shell_command).with(pip_dry_run, any_args)
+      end
+    end
+
+    context "when the root is only a support file" do
+      let(:requirements) do
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: requirements_body, support_file: true)
+      end
+
+      it "does not resolve" do
+        grapher.resolved_dependencies
+        expect(Dependabot::SharedHelpers).not_to have_received(:run_shell_command).with(pip_dry_run, any_args)
+      end
+    end
+
+    context "when the requirements are compiled by pip-compile" do
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(name: "requirements.in", content: "#{index_options}graph-app\n"),
+          Dependabot::DependencyFile.new(
+            name: "requirements.txt",
+            content: "# pip-compile --output-file=requirements.txt requirements.in\n" \
+                     "#{index_options}graph-app==1.0.0\n"
+          ),
+          python_version
+        ]
+      end
+
+      it "does not resolve" do
+        grapher.resolved_dependencies
+        expect(Dependabot::SharedHelpers).not_to have_received(:run_shell_command).with(pip_dry_run, any_args)
+      end
+    end
+
+    context "when pip's report has an unsupported version" do
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(pip_dry_run, any_args) do
+          File.write(Dependabot::Python::PipDryRun::REPORT_FILENAME, JSON.dump("version" => "2", "install" => []))
+          ""
+        end
+      end
+
+      it "raises" do
+        expect { grapher.resolved_dependencies }
+          .to raise_error(Dependabot::Python::PipDryRun::InvalidPipReport, /version: "2"/)
+      end
+    end
+
+    context "when the directory is split into requirements layers" do
+      let(:dev_requirements) do
+        Dependabot::DependencyFile.new(name: "dev-requirements.txt", content: "#{index_options}graph-lib==1.0.0\n")
+      end
+      let(:dependency_files) { [dev_requirements, requirements, python_version] }
+
+      it "resolves each layer on its own" do
+        snapshots = grapher.manifest_group_snapshots.to_h do |snapshot|
+          [snapshot.manifest_file.name, snapshot.resolved_dependencies.keys]
+        end
+
+        expect(snapshots.fetch("requirements.txt")).to include("pkg:pypi/graph-lib@2.0.0")
+        expect(snapshots.fetch("dev-requirements.txt"))
+          .to contain_exactly("pkg:pypi/graph-lib@1.0.0", "pkg:pypi/graph-leaf@1.0.0")
+      end
+    end
+  end
 end

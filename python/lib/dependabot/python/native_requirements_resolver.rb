@@ -8,10 +8,13 @@ require "sorbet-runtime"
 require "dependabot/credential"
 require "dependabot/dependency"
 require "dependabot/dependency_file"
+require "dependabot/experiments"
 require "dependabot/logger"
 require "dependabot/shared_helpers"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
+require "dependabot/python/package_manager"
+require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/pip_dry_run"
 require "dependabot/python/requirements_file_parser"
 
@@ -23,6 +26,20 @@ module Dependabot
       extend T::Sig
 
       HASHED_REASON = "hashed requirements"
+
+      # Compiled pip-compile output already lists everything installed, and Pipenv and Poetry have their own locks.
+      sig { params(dependency_files: T::Array[Dependabot::DependencyFile]).returns(T::Boolean) }
+      def self.applicable?(dependency_files)
+        return false unless Dependabot::Experiments.enabled?(:pip_dry_run_parser)
+
+        names = dependency_files.map(&:name)
+        return false if names.include?(PipenvPackageManager::MANIFEST_FILENAME)
+        return false if names.include?(PoetryPackageManager::LOCKFILE_NAME)
+
+        requirement_files = dependency_files.select { |file| file.name.end_with?(".txt", ".in") }
+        matcher = PipCompileFileMatcher.new(requirement_files.select { |file| file.name.end_with?(".in") })
+        requirement_files.any? && requirement_files.none? { |file| matcher.lockfile_for_pip_compile_file?(file) }
+      end
 
       class FallOver < T::ImmutableStruct
         const :files, T::Array[String]

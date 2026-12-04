@@ -9,10 +9,8 @@ require "dependabot/file_parsers/base/dependency_set"
 require "dependabot/shared_helpers"
 require "dependabot/python/requirement"
 require "dependabot/errors"
-require "dependabot/experiments"
 require "dependabot/python/language"
 require "dependabot/python/name_normaliser"
-require "dependabot/python/native_requirements_resolver"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/package_manager"
@@ -64,7 +62,7 @@ module Dependabot
         dependency_set += requirement_dependencies if requirement_files.any?
         dependency_set += setup_file_dependencies if setup_file || setup_cfg_file
         # Added after the static read so it keeps each package's requirements, version and extras.
-        dependency_set += DependencySet.new(native_resolution&.dependencies || []) if requirement_files.any?
+        dependency_set += DependencySet.new(native_dependencies)
 
         dependency_set.dependencies
       end
@@ -330,32 +328,10 @@ module Dependabot
         dependencies
       end
 
-      sig { returns(T.nilable(NativeRequirementsResolver::Result)) }
-      def native_resolution
-        return @native_resolution if defined?(@native_resolution)
-
-        @native_resolution = T.let(
-          if resolve_natively?
-            NativeRequirementsResolver.new(
-              dependency_files: dependency_files,
-              credentials: credentials,
-              requirements_file_result: requirements_file_result,
-              language_version_manager: language_version_manager
-            ).resolve
-          end,
-          T.nilable(NativeRequirementsResolver::Result)
-        )
-      end
-
-      # Parsers created inside the update checker pass `skip_resolution: true`: they only need declared dependencies.
-      # Compiled pip-compile output already lists everything installed, and Pipenv and Poetry have their own locks.
-      sig { returns(T::Boolean) }
-      def resolve_natively?
-        return false if T.cast(options[:skip_resolution], Object) == true
-        return false unless Dependabot::Experiments.enabled?(:pip_dry_run_parser)
-        return false if pipfile || poetry_files
-
-        requirement_files.none? { |file| pip_compile_file_matcher.lockfile_for_pip_compile_file?(file) }
+      # What pip would install for each requirements root, which the dependency grapher resolves before parsing.
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      def native_dependencies
+        T.cast(options.fetch(:native_dependencies, []), T::Array[Dependabot::Dependency])
       end
 
       # Without roots every requirements file is parsed as its own manifest, so `-c` entries are kept as
