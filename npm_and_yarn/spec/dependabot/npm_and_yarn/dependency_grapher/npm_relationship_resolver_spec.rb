@@ -66,6 +66,42 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::NpmRelationshipResolve
     end
   end
 
+  context "with a malformed selected alias name" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) do
+      {
+        "packages" => {
+          "node_modules/parent" => { "version" => "1.0", "dependencies" => { "alias" => "*" } },
+          "node_modules/alias" => { "name" => 42, "version" => "2.0" }
+        }
+      }
+    end
+
+    it "reports the consumed name and lockfile path" do
+      expect { relationships }
+        .to raise_error(Dependabot::DependencyFileNotParseable, /name.*must be a string/) do |error|
+        expect(error.file_path).to eq(lockfile.path)
+      end
+    end
+  end
+
+  context "with a malformed alias name on an unused row" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) do
+      {
+        "packages" => {
+          "node_modules/parent" => { "version" => "1.0", "dependencies" => { "alias" => "*" } },
+          "node_modules/alias" => { "name" => "actual", "version" => "2.0" },
+          "node_modules/unused" => { "name" => 42, "version" => "3.0" }
+        }
+      }
+    end
+
+    it "retains lazy name validation" do
+      expect(relationships).to eq("parent@1.0" => ["actual@2.0"])
+    end
+  end
+
   context "with a non-object nearest child" do
     sig { returns(T::Hash[String, Object]) }
     let(:data) do
