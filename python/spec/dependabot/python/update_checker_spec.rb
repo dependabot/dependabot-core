@@ -338,6 +338,25 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       it { is_expected.to be_falsey }
     end
 
+    context "with a vulnerable sub-dependency and no lockfile" do
+      let(:dependency_requirements) { [] }
+      let(:security_advisories) do
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dependency_name,
+            package_manager: "pip",
+            vulnerable_versions: ["<= 2.1.0"]
+          )
+        ]
+      end
+
+      it { is_expected.to be(false) }
+
+      it "has no resolvable security fix" do
+        expect(checker.lowest_resolvable_security_fix_version).to be_nil
+      end
+    end
+
     context "when a dependency in a poetry-based Python library and also in an additional requirements file" do
       let(:dependency_files) { [pyproject, requirements_file] }
       let(:pyproject_fixture_name) { "tilde_version.toml" }

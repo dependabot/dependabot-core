@@ -51,6 +51,7 @@ module Dependabot
       sig { override.returns(T.nilable(Gem::Version)) }
       def latest_resolvable_version
         return latest_resolvable_version_for_git_dependency if git_dependency?
+        return if resolver_type == :none
 
         @latest_resolvable_version ||= T.let(
           if resolver_type == :requirements
@@ -69,6 +70,7 @@ module Dependabot
       sig { override.returns(T.nilable(Gem::Version)) }
       def latest_resolvable_version_with_no_unlock
         return T.cast(dependency.version, T.nilable(Gem::Version)) if git_dependency? && git_commit_checker.pinned?
+        return if resolver_type == :none
 
         @latest_resolvable_version_with_no_unlock ||= T.let(
           if resolver_type == :requirements
@@ -204,6 +206,8 @@ module Dependabot
 
       sig { returns(T.nilable(Gem::Version)) }
       def fetch_lowest_resolvable_security_fix_version
+        return if resolver_type == :none
+
         fix_version = lowest_security_fix_version
         return latest_resolvable_version if fix_version.nil?
 
@@ -251,7 +255,8 @@ module Dependabot
         return :poetry if poetry_lock
         return :pip_compile if pip_compile_files.any?
 
-        raise "Claimed to be a sub-dependency, but no lockfile exists!"
+        # Plain pip has no lockfile to update a sub-dependency in.
+        :none
       end
 
       sig { returns(Symbol) }
