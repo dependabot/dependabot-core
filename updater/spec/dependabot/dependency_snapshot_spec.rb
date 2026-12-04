@@ -226,14 +226,14 @@ RSpec.describe Dependabot::DependencySnapshot do
         expect(snapshot.dependencies.map(&:name)).to eql(%w(dummy-pkg-a dummy-pkg-b))
       end
 
-      it "passes any job experiments on to the FileParser it instantiates as options" do
+      it "passes job experiments and the job type on to the FileParser it instantiates as options" do
         expect(Dependabot::Bundler::FileParser).to receive(:new).with(
           dependency_files: anything,
           repo_contents_path: nil,
           source: source,
           credentials: [],
           reject_external_code: false,
-          options: { large_hadron_collider: true }
+          options: { large_hadron_collider: true, security_updates_only: false }
         ).and_call_original
 
         create_dependency_snapshot

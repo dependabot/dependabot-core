@@ -342,7 +342,7 @@ module Dependabot
         source: job.source,
         credentials: job.credentials,
         reject_external_code: job.reject_external_code?,
-        options: job.experiments
+        options: job.experiments.merge(security_updates_only: job.security_updates_only?)
       )
       # Add 'ecosystem' to the dependency_snapshot to use it in operations
       ecosystem = parser.ecosystem
