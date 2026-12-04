@@ -272,6 +272,30 @@ RSpec.describe Dependabot::PullRequestCreator::PrNamePrefixer do
               .to raise_error(Dependabot::PrivateSourceBadResponse, /Malformed bitbucket commit response/i)
           end
         end
+
+        context "when the commit history has more than one page" do
+          let(:next_page_url) { "#{bitbucket_commits_url}&page=2" }
+          let(:commits_response) do
+            JSON.dump(
+              values: Array.new(100) do
+                { message: "build(deps): Bump business", author: { raw: "dependabot <support@dependabot.com>" } }
+              end,
+              next: next_page_url
+            )
+          end
+
+          before do
+            stub_request(:get, next_page_url)
+              .to_return(status: 200, body: JSON.dump(values: []), headers: json_header)
+          end
+
+          it { is_expected.to eq("build(deps): ") }
+
+          it "reads only the 100 most recent commits" do
+            pr_name_prefix
+            expect(a_request(:get, next_page_url)).not_to have_been_made
+          end
+        end
       end
 
       context "when dealing with CodeCommit" do
