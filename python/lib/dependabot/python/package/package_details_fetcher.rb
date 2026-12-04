@@ -478,7 +478,7 @@ module Dependabot
         def validate_index(index_url)
           return false unless index_url
 
-          return true if index_url.match?(URI::RFC2396_PARSER.regexp[:ABS_URI])
+          return true if index_url.match?(URI::RFC3986_PARSER.regexp[:ABS_URI])
 
           raise Dependabot::DependencyFileNotResolvable,
                 "Invalid URL: #{sanitized_url(index_url)}"
