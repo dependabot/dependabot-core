@@ -30,6 +30,41 @@ describe("generates an updated pnpm lock for the original file", () => {
     expect(result.length).toEqual(398);
   });
 
+  it("that uses the v13 lockfile format", async () => {
+    fs.writeFileSync(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      `{
+  "lockfileVersion": "13.0",
+  "projects": {
+    ".": {
+      "dependencies": {
+        "is-number": "7.0.0",
+      },
+    },
+  },
+  "packages": {
+    "is-number@7.0.0": {
+      "integrity": "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==",
+      "engines": {"node": ">=0.12.0"},
+    },
+  },
+}`,
+      "utf8"
+    );
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual([
+      {
+        name: "is-number",
+        version: "7.0.0",
+        resolved: undefined,
+        dev: false,
+        specifiers: [],
+        aliased: false,
+      },
+    ]);
+  });
+
   it("that contains only dev dependencies but no (prod) dependencies", async () => {
     copyDependencies("only_dev_dependencies", tempDir);
     const result = await parseLockfile(tempDir);
