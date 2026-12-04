@@ -19,9 +19,17 @@ module Dependabot
       extend T::Sig
 
       REPORT_FILENAME = "dependabot-pip-report.json"
-      FINGERPRINT = "pyenv exec pip install --dry-run --ignore-installed --report <report> -r <requirements_file>"
+      SUPPORTED_REPORT_VERSION = "1"
+      # The shell helper's timeout only fires on inactivity, so a slow resolve that keeps printing could run forever.
+      TIMEOUT_SECONDS = 300
+      FINGERPRINT =
+        "timeout -k <grace> <seconds> pyenv exec pip install --dry-run --ignore-installed " \
+        "--report <report> -r <requirements_file>"
 
       class InvalidPipReport < Dependabot::DependabotError; end
+      class TimedOut < SharedHelpers::HelperSubprocessFailed; end
+
+      TIMED_OUT_EXIT_STATUS = /\bexit 124\z/
 
       sig do
         params(
@@ -45,6 +53,10 @@ module Dependabot
           stderr_to_stdout: true
         )
         read_report
+      rescue SharedHelpers::HelperSubprocessFailed => e
+        raise unless e.error_context[:process_exit_value].to_s.match?(TIMED_OUT_EXIT_STATUS)
+
+        raise TimedOut.new(message: "pip timed out after #{TIMEOUT_SECONDS} seconds", error_context: e.error_context)
       end
 
       # A requirements-file index option replaces the index pip is given through the environment, and a
@@ -67,6 +79,7 @@ module Dependabot
       sig { params(root: String).returns(String) }
       def command(root)
         command = [
+          "timeout", "-k", "5", TIMEOUT_SECONDS.to_s,
           "pyenv", "exec", "pip", "install", "--dry-run", "--ignore-installed",
           "--report", REPORT_FILENAME
         ]
@@ -93,6 +106,11 @@ module Dependabot
       def read_report
         report = T.let(JSON.parse(File.read(REPORT_FILENAME)), Object)
         raise InvalidPipReport, "pip report must be an object" unless report.is_a?(Hash)
+
+        version = T.let(report["version"], Object)
+        unless version == SUPPORTED_REPORT_VERSION
+          raise InvalidPipReport, "unsupported pip report version: #{version.inspect}"
+        end
 
         installs = T.let(report["install"], Object)
         raise InvalidPipReport, "pip report install must be an array" unless installs.is_a?(Array)
