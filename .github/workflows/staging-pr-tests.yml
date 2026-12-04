@@ -1,0 +1,36 @@
+name: Staging PR tests
+
+on:
+  pull_request:
+    paths:
+      - ".github/scripts/staging_pr.py"
+      - ".github/scripts/test_staging_pr.py"
+      - ".github/workflows/staging-pr-*.yml"
+      - ".github/pull_request_template.md"
+  push:
+    branches: ["main"]
+    paths:
+      - ".github/scripts/staging_pr.py"
+      - ".github/scripts/test_staging_pr.py"
+      - ".github/workflows/staging-pr-*.yml"
+      - ".github/pull_request_template.md"
+
+permissions: {}
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run handoff regression tests
+        run: >-
+          docker run --rm
+          --volume "$GITHUB_WORKSPACE:/worktree:ro"
+          --workdir /worktree/.github/scripts
+          --env PYTHONDONTWRITEBYTECODE=1
+          python:3.13-bookworm
+          python -m unittest -v test_staging_pr

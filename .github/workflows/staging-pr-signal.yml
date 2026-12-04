@@ -1,0 +1,15 @@
+name: Staging PR signal
+
+on:
+  push:
+    branches: ["staging/issue-*-*"]
+
+permissions: {}
+
+jobs:
+  signal:
+    if: github.repository == 'dependabot/dependabot-core'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Signal staging update
+        run: echo "Staging update available"

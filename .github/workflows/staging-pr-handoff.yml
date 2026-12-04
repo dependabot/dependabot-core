@@ -1,0 +1,60 @@
+name: Staging PR handoff
+
+on:
+  # Only default-branch code runs: no staging checkout, artifacts, or cache restores.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: ["Staging PR signal"]
+    types: [completed]
+    branches: ["staging/issue-*-*"]
+
+permissions: {}
+
+concurrency:
+  group: staging-pr-handoff-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: >-
+      github.repository == 'dependabot/dependabot-core' &&
+      github.ref == 'refs/heads/main' &&
+      github.event.workflow_run.head_repository.full_name == 'dependabot/dependabot-core' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # The private key must exist only as a secret of this environment, whose
+    # deployment branch policy allows main alone (workflow_run's GITHUB_REF).
+    environment: dependabot-sentry-fix
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout trusted publishing code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Validate event and app configuration before requesting credentials
+        run: python3 .github/scripts/staging_pr.py validate
+        env:
+          APP_ID: ${{ vars.DEPENDABOT_SENTRY_FIX_APP_ID }}
+          PRIVATE_KEY_CONFIGURED: ${{ secrets.DEPENDABOT_SENTRY_FIX_PRIVATE_KEY != '' }}
+
+      - name: Create repository-scoped app token
+        id: app
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
+        with:
+          app-id: ${{ vars.DEPENDABOT_SENTRY_FIX_APP_ID }}
+          private-key: ${{ secrets.DEPENDABOT_SENTRY_FIX_PRIVATE_KEY }}
+          owner: dependabot
+          repositories: dependabot-core
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Append bot commit and create or update its PR
+        run: python3 .github/scripts/staging_pr.py
+        env:
+          APP_ID: ${{ vars.DEPENDABOT_SENTRY_FIX_APP_ID }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          APP_TOKEN: ${{ steps.app.outputs.token }}
