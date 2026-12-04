@@ -24,6 +24,8 @@ module Dependabot
         enums do
           Unspecified = new("")
           Update = new("update")
+          Version = new("version")
+          Security = new("security")
           Recreate = new("recreate")
           Graph = new("graph")
         end

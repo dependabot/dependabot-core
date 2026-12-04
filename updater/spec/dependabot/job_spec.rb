@@ -134,6 +134,21 @@ RSpec.describe Dependabot::Job do
       end.to raise_error(TypeError, /command/)
     end
 
+    %w(version security).each do |command|
+      it "accepts the CLI #{command} command for fetch and update jobs" do
+        wire = JSON.parse(job_json)
+        wire.fetch("job")["command"] = command
+
+        fetch_job = described_class.new_fetch_job(job_id: "1", job_definition: wire)
+        update_job = described_class.new_update_job(job_id: "1", job_definition: wire)
+
+        expect(fetch_job.command).to eq(command)
+        expect(update_job.command).to eq(command)
+        expect(fetch_job).not_to be_update_graph
+        expect(update_job).not_to be_update_graph
+      end
+    end
+
     context "when the job definition includes cooldown settings" do
       let(:cooldown) do
         {

@@ -108,6 +108,8 @@ RSpec.describe Dependabot::Job::Definition do
       {
         "" => described_class::Command::Unspecified,
         "update" => described_class::Command::Update,
+        "version" => described_class::Command::Version,
+        "security" => described_class::Command::Security,
         "recreate" => described_class::Command::Recreate,
         "graph" => described_class::Command::Graph
       }.each do |command, expected|
