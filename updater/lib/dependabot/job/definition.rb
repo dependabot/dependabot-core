@@ -17,7 +17,7 @@ require "dependabot/job/source_definition"
 module Dependabot
   class Job
     # Parsed representation of the top-level job attributes.
-    class Definition < T::ImmutableStruct
+    class Definition < T::Struct
       extend T::Sig
 
       class Command < T::Enum
