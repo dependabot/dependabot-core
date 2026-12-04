@@ -3,6 +3,7 @@
 
 require "sorbet-runtime"
 require "dependabot/python/requirement_parser"
+require "dependabot/python/file_parser"
 require "dependabot/python/file_updater"
 require "dependabot/shared_helpers"
 require "dependabot/python/native_helpers"
@@ -135,6 +136,8 @@ module Dependabot
           new_requirement = new_req.requirement_string
           return content unless new_requirement
 
+          return append_pin(content, new_requirement) if old_req.nil? && new_req.metadata_boolean("security_pin")
+
           RequirementReplacer.new(
             content: content,
             dependency_name: dependency.name,
@@ -144,6 +147,12 @@ module Dependabot
             index_urls: @index_urls,
             dependency_file_name: new_req.file
           ).updated_content
+        end
+
+        sig { params(content: String, requirement: String).returns(String) }
+        def append_pin(content, requirement)
+          content = "#{content}\n" unless content.empty? || content.end_with?("\n")
+          "#{content}#{dependency.name}#{requirement}  #{FileParser::SECURITY_PIN_COMMENT}\n"
         end
 
         sig { params(filename: String).returns(T.nilable(Dependabot::DependencyFile)) }
