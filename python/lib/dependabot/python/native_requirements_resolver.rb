@@ -185,7 +185,7 @@ module Dependabot
             write_dependency_files
             language_version_manager.install_required_python
             installs = pip_dry_run.run(root)
-            [installs.map { |entry| installed_dependency(entry) }, report_relationships]
+            [installs.map { |entry| installed_dependency(entry, root) }, report_relationships]
           end
         end
       end
@@ -220,8 +220,8 @@ module Dependabot
         File.write(".python-version", language_version_manager.python_major_minor)
       end
 
-      sig { params(entry: Object).returns(Dependabot::Dependency) }
-      def installed_dependency(entry)
+      sig { params(entry: Object, root: String).returns(Dependabot::Dependency) }
+      def installed_dependency(entry, root)
         metadata = entry.is_a?(Hash) ? T.let(entry["metadata"], Object) : nil
         name = metadata.is_a?(Hash) ? T.let(metadata["name"], Object) : nil
         version = metadata.is_a?(Hash) ? T.let(metadata["version"], Object) : nil
@@ -233,7 +233,9 @@ module Dependabot
           name: NameNormaliser.normalise(name),
           version: version,
           requirements: [],
-          package_manager: "pip"
+          package_manager: "pip",
+          # Security updates pin a transitive dependency in the roots that install it.
+          subdependency_metadata: [{ root: root }]
         )
       end
 
