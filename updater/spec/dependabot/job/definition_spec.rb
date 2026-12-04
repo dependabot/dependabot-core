@@ -72,6 +72,10 @@ RSpec.describe Dependabot::Job::Definition do
       expect(definition.commit_message_options).to eq("prefix" => "deps", "include-scope" => true)
     end
 
+    it "freezes the parsed definition" do
+      expect(definition).to be_frozen
+    end
+
     context "with non-hash entries in tolerant collections" do
       let(:attributes) do
         super().merge(
