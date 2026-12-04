@@ -1,0 +1,13 @@
+module(name = "example")
+
+include("//deps:extensions.MODULE.bazel")
+
+crate = use_extension("@rules_rust//rust:extensions.bzl", "crate")
+crate.from_cargo(
+    cargo_lockfile = "//:Cargo.lock",
+    manifests = [
+        '@//:Cargo.toml',
+        "@foreign//config:external.toml",
+    ],
+    cargo_config = "//config:cargo.toml",
+)
