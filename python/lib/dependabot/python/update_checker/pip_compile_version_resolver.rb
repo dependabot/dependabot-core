@@ -540,7 +540,8 @@ module Dependabot
           Python::FileParser.new(
             dependency_files: updated_files,
             source: nil,
-            credentials: credentials
+            credentials: credentials,
+            options: { skip_resolution: true }
           ).parse.find { |d| d.name == dependency.name }&.version
         end
 
