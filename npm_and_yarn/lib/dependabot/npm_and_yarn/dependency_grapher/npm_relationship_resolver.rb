@@ -49,9 +49,11 @@ module Dependabot
             version = details.version
             next if version.nil? || version.empty?
 
-            package_name = details.name || path.split("node_modules/").last.to_s
             resolved = resolve_v3_children(packages, path, children)
-            rels["#{package_name}@#{version}"] = resolved unless resolved.empty?
+            next if resolved.empty?
+
+            package_name = details.name || path.split("node_modules/").last.to_s
+            rels["#{package_name}@#{version}"] = resolved
           end
         end
 

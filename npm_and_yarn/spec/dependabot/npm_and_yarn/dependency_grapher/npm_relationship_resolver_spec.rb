@@ -102,6 +102,45 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::NpmRelationshipResolve
     end
   end
 
+  context "with a malformed parent name" do
+    # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "packages" => packages } }
+
+    sig { returns(T::Hash[String, Object]) }
+    let(:packages) do
+      {
+        "node_modules/kept" => { "version" => "1.0", "dependencies" => { "child" => "*" } },
+        "node_modules/child" => { "version" => "2.0" },
+        "node_modules/unused" => { "name" => 42, "version" => "3.0", "dependencies" => { "missing" => "*" } }
+      }
+    end
+    # rubocop:enable RSpec/ScatteredLet
+
+    it "keeps valid relationships when every child of the malformed row is missing" do
+      expect(relationships).to eq("kept@1.0" => ["child@2.0"])
+    end
+
+    context "with a versionless child" do
+      before { packages["node_modules/missing"] = {} }
+
+      it "skips the parent name when the child is skipped" do
+        expect(relationships).to eq("kept@1.0" => ["child@2.0"])
+      end
+    end
+
+    context "with a usable child" do
+      before { packages["node_modules/missing"] = { "version" => "4.0" } }
+
+      it "still reports a malformed parent name that would be emitted" do
+        expect { relationships }
+          .to raise_error(Dependabot::DependencyFileNotParseable, /unused.*name.*must be a string/) do |error|
+          expect(error.file_path).to eq(lockfile.path)
+        end
+      end
+    end
+  end
+
   context "with a non-object nearest child" do
     sig { returns(T::Hash[String, Object]) }
     let(:data) do
