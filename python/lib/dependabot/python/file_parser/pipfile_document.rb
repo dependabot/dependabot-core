@@ -108,11 +108,7 @@ module Dependabot
 
           requires = preparation_table(value, "requires")
           field = requires["python_full_version"] ? "python_full_version" : "python_version"
-          requirement = requires[field]
-          return if requirement.nil?
-          return requirement if requirement.is_a?(String)
-
-          raise DependencyFileNotParseable.new(@context, "requires.#{field} must be a string or nil")
+          python_requirement_value(requires[field], field)
         end
 
         sig { params(credentials: T::Array[Dependabot::Credential]).returns(String) }
@@ -146,6 +142,9 @@ module Dependabot
           if requires["python_full_version"]
             requires.delete("python_full_version")
             requires["python_version"] = requirement unless requires["python_version"]
+          end
+          if requires.key?("python_version")
+            requires["python_version"] = python_requirement_value(requires["python_version"], "python_version")
           end
           render(@data.merge("requires" => requires))
         end
@@ -192,6 +191,14 @@ module Dependabot
           return value if value.is_a?(String)
 
           raise DependencyFileNotParseable.new(@context, "source.url must be a string or nil")
+        end
+
+        sig { params(value: Object, field: String).returns(T.nilable(String)) }
+        def python_requirement_value(value, field)
+          return if value.nil?
+          return value if value.is_a?(String)
+
+          raise DependencyFileNotParseable.new(@context, "requires.#{field} must be a string or nil")
         end
 
         sig { params(value: Object, field: String).returns(PyprojectValueParser::ObjectHash) }

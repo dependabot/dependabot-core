@@ -63,4 +63,13 @@ RSpec.describe Dependabot::Python::FileParser::PythonRequirementParser do
       expect(requirements).to eq(["3.12.1"])
     end
   end
+
+  context "with a valid full version and a malformed unused minor version" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "requires" => { "python_full_version" => "3.12.1", "python_version" => 3.12 } } }
+
+    it "reads the selected full version without consuming the minor version" do
+      expect(requirements).to eq(["3.12.1"])
+    end
+  end
 end

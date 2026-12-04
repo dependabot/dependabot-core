@@ -128,4 +128,27 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
       expect(TomlRB.parse(content)["requires"]).to eq("python_version" => "3.12")
     end
   end
+
+  context "with a malformed retained Python version" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "requires" => { "python_full_version" => "3.12.1", "python_version" => 3.12 } } }
+
+    it "reports the retained field and file before rendering" do
+      expect { document.with_python_requirement("3.13") }
+        .to raise_error(Dependabot::DependencyFileNotParseable, /requires.python_version.*must be a string/) do |error|
+        expect(error.file_path).to eq(file.path)
+      end
+    end
+  end
+
+  context "with a false Python version and a full version" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "requires" => { "python_full_version" => "3.12.1", "python_version" => false } } }
+
+    it "replaces the false value with the supplied fallback" do
+      content = document.with_python_requirement("3.13")
+
+      expect(TomlRB.parse(content)["requires"]).to eq("python_version" => "3.13")
+    end
+  end
 end
