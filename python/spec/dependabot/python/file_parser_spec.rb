@@ -1827,4 +1827,41 @@ RSpec.describe Dependabot::Python::FileParser do
       end
     end
   end
+
+  describe "parse with natively resolved dependencies" do
+    subject(:dependencies) { parser.parse }
+
+    let(:parser) do
+      described_class.new(
+        dependency_files: [requirements],
+        source: source,
+        credentials: [],
+        options: { native_dependencies: native_dependencies }
+      )
+    end
+    let(:requirements) do
+      Dependabot::DependencyFile.new(name: "requirements.txt", content: "graph-app[fast]==1.0.0\ngraph-lib>=1,<2\n")
+    end
+    let(:native_dependencies) do
+      { "graph-app" => "1.0.0", "graph-lib" => "1.0.0", "graph-leaf" => "1.0.0" }.map do |name, version|
+        Dependabot::Dependency.new(name: name, version: version, requirements: [], package_manager: "pip")
+      end
+    end
+    let(:by_name) { dependencies.to_h { |dep| [dep.name, dep] } }
+
+    it "adds the resolved versions and transitive packages" do
+      expect(by_name.transform_values(&:version)).to eq(
+        "graph-app" => "1.0.0",
+        "graph-lib" => "1.0.0",
+        "graph-leaf" => "1.0.0"
+      )
+    end
+
+    it "keeps the static read's requirements and extras" do
+      expect(by_name.fetch("graph-app").requirements.map { |r| r[:requirement] }).to eq(["==1.0.0"])
+      expect(by_name.fetch("graph-app").metadata).to eq(extras: "fast")
+      expect(by_name.fetch("graph-lib").requirements.map { |r| r[:requirement] }).to eq(["<2,>=1"])
+      expect(by_name.fetch("graph-leaf").requirements).to eq([])
+    end
+  end
 end

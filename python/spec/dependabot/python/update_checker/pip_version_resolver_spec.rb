@@ -153,7 +153,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
           end
           File.write(
             "dependabot-pip-report.json",
-            JSON.dump("install" => pip_report_install)
+            JSON.dump("version" => "1", "install" => pip_report_install)
           )
           ""
         end
@@ -1331,7 +1331,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
           File.write(
             "dependabot-pip-report.json",
-            JSON.dump("install" => [{ "metadata" => { "name" => "Django", "version" => "2.2.0" } }])
+            JSON.dump("version" => "1", "install" => [{ "metadata" => { "name" => "Django", "version" => "2.2.0" } }])
           )
           ""
         end
@@ -1373,7 +1373,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
             File.write(
               "dependabot-pip-report.json",
-              JSON.dump("install" => [{ "metadata" => { "name" => "Django", "version" => "2.2.0" } }])
+              JSON.dump("version" => "1", "install" => [{ "metadata" => { "name" => "Django", "version" => "2.2.0" } }])
             )
             ""
           end
@@ -1495,7 +1495,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
           File.write(
             "dependabot-pip-report.json",
-            JSON.dump("install" => [{ "metadata" => { "name" => "Django", "version" => "2.2.0" } }])
+            JSON.dump("version" => "1", "install" => [{ "metadata" => { "name" => "Django", "version" => "2.2.0" } }])
           )
           ""
         end
@@ -1672,7 +1672,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
           next method.call(command, **args) unless command.include?("pip install")
 
           attempted_requirements << File.read("constraints.txt")
-          File.write("dependabot-pip-report.json", JSON.dump("install" => []))
+          File.write("dependabot-pip-report.json", JSON.dump("version" => "1", "install" => []))
           ""
         end
       end

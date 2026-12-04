@@ -1,7 +1,7 @@
 import sys
 import json
 
-from lib import parser, hasher
+from lib import parser, hasher, pip_report
 
 if __name__ == "__main__":
     args = json.loads(sys.stdin.read())
@@ -16,6 +16,8 @@ if __name__ == "__main__":
         print(parser.parse_setup(args["args"][0]))
     elif args["function"] == "parse_pep621_pep735_dependencies":
         print(parser.parse_pep621_pep735_dependencies(args["args"][0]))
+    elif args["function"] == "pip_report_relationships":
+        print(pip_report.pip_report_relationships(args["args"][0]))
     elif args["function"] == "get_dependency_hash":
         print(hasher.get_dependency_hash(*args["args"]))
     elif args["function"] == "get_pipfile_hash":

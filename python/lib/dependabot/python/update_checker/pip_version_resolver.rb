@@ -4,16 +4,15 @@
 require "json"
 require "fileutils"
 require "pathname"
-require "shellwords"
 require "toml-rb"
 require "sorbet-runtime"
 require "excon"
 require "dependabot/registry_client"
 require "dependabot/shared_helpers"
-require "dependabot/python/authed_url_builder"
 require "dependabot/python/dependency_grapher/requirements_layers"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
+require "dependabot/python/pip_dry_run"
 require "dependabot/python/package/package_registry_finder"
 require "dependabot/python/requirement"
 require "dependabot/python/requirements_file_parser"
@@ -32,9 +31,6 @@ module Dependabot
       class PipVersionResolver
         extend T::Sig
 
-        PIP_REPORT_FILENAME = "dependabot-pip-report.json"
-        PIP_RESOLVER_FINGERPRINT =
-          "pyenv exec pip install --dry-run --ignore-installed --report <report> -r <requirements_file>"
         RESOLUTION_ERROR_PATTERN = /ResolutionImpossible|No matching distribution found/
         NO_MATCHING_DISTRIBUTION_PATTERN =
           /No\s+matching\s+distribution\s+found\s+for\s+
@@ -69,7 +65,7 @@ module Dependabot
         LowerBound = T.type_alias { [String, Gem::Version] }
         ObjectHash = T.type_alias { T::Hash[String, Object] }
 
-        class InvalidPipReport < Dependabot::DependabotError; end
+        InvalidPipReport = PipDryRun::InvalidPipReport
 
         class ResolutionContext < T::ImmutableStruct
           const :declarations, T::Array[RequirementsFileParser::Declaration]
@@ -115,6 +111,7 @@ module Dependabot
           @constraints_file_basenames = T.let(nil, T.nilable(T::Array[String]))
           @requirement_file_directories = T.let(nil, T.nilable(T::Array[String]))
           @pyproject_document_cache = T.let({}, T::Hash[String, FileParser::PyprojectDocument])
+          @pip_dry_run = T.let(nil, T.nilable(PipDryRun))
         end
 
         sig { returns(T.nilable(Dependabot::Version)) }
@@ -236,15 +233,10 @@ module Dependabot
             SharedHelpers.with_git_configured(credentials: credentials) do
               write_dependency_files(context: context, requirement_string: requirement_string)
               language_version_manager.install_required_python
-              SharedHelpers.run_shell_command(
-                pip_resolver_command(context.root),
-                allow_unsafe_shell_command: true,
-                env: pip_environment,
-                fingerprint: PIP_RESOLVER_FINGERPRINT,
-                stderr_to_stdout: true
-              )
+              installs = pip_dry_run.run(context.root)
 
               pip_report_version(
+                installs: installs,
                 context: context,
                 policy_candidate: policy_candidate,
                 requirement_string: requirement_string
@@ -502,8 +494,7 @@ module Dependabot
         end
         def native_component_unsupported?(component, declarations)
           return true unless component.source_spans_applicable
-          return true if component.has_index_options && python_index_credentials?
-          return true if pip_config_extra_indexes_override_credentials?
+          return true unless pip_dry_run.index_configuration_supported?(component)
           return true if non_native_registry_sources?
 
           declarations.any? do |declaration|
@@ -531,21 +522,6 @@ module Dependabot
             REVERSED_PYTHON_MARKER_PATTERN,
             VARIABLE_TO_VARIABLE_PYTHON_MARKER_PATTERN
           ].any? { |pattern| marker.match?(pattern) }
-        end
-
-        sig { returns(T::Boolean) }
-        def python_index_credentials?
-          credentials.any? { |credential| credential["type"] == "python_index" }
-        end
-
-        sig { returns(T::Boolean) }
-        def pip_config_extra_indexes_override_credentials?
-          return false unless credentials.any? do |credential|
-            credential["type"] == "python_index" && !credential.replaces_base?
-          end
-
-          pip_config = dependency_files.find { |file| file.name == "pip.conf" }
-          pip_config&.content&.match?(/^\s*extra-index-url\s*=/i) == true
         end
 
         sig { returns(T::Boolean) }
@@ -625,50 +601,21 @@ module Dependabot
           line[PYTHON_LINE_ENDING_PATTERN] || ""
         end
 
-        sig { params(root: String).returns(String) }
-        def pip_resolver_command(root)
-          command = [
-            "pyenv", "exec", "pip", "install", "--dry-run", "--ignore-installed",
-            "--report", PIP_REPORT_FILENAME
-          ]
-          Shellwords.join([*command, "-r", root])
-        end
-
-        sig { returns(T::Hash[String, String]) }
-        def pip_environment
-          index_credentials = credentials.select { |credential| credential["type"] == "python_index" }
-          environment = T.let({}, T::Hash[String, String])
-
-          base_credential = index_credentials.find(&:replaces_base?)
-          environment["PIP_INDEX_URL"] = AuthedUrlBuilder.authed_url(credential: base_credential) if base_credential
-
-          extra_index_urls = index_credentials.reject(&:replaces_base?).map do |credential|
-            AuthedUrlBuilder.authed_url(credential: credential)
-          end
-          environment["PIP_EXTRA_INDEX_URL"] = extra_index_urls.join(" ") if extra_index_urls.any?
-          if dependency_files.any? { |file| file.name == "pip.conf" }
-            environment["PIP_CONFIG_FILE"] = File.expand_path("pip.conf")
-          end
-
-          environment
+        sig { returns(PipDryRun) }
+        def pip_dry_run
+          @pip_dry_run ||= PipDryRun.new(dependency_files: dependency_files, credentials: credentials)
         end
 
         sig do
           params(
+            installs: T::Array[Object],
             context: ResolutionContext,
             policy_candidate: Dependabot::Version,
             requirement_string: String
           ).returns(T.nilable(Dependabot::Version))
         end
-        def pip_report_version(context:, policy_candidate:, requirement_string:)
-          report_object = T.let(JSON.parse(File.read(PIP_REPORT_FILENAME)), Object)
-          report = object_hash(report_object)
-          raise InvalidPipReport, "pip report must be an object" unless report
-
-          installs = report["install"]
-          raise InvalidPipReport, "pip report install must be an array" unless installs.is_a?(Array)
-
-          versions = installs.filter_map { |entry| version_from_pip_report_entry(T.cast(entry, Object)) }.uniq
+        def pip_report_version(installs:, context:, policy_candidate:, requirement_string:)
+          versions = installs.filter_map { |entry| version_from_pip_report_entry(entry) }.uniq
           return T.must(versions.first) if versions.one?
 
           if versions.empty? && context.declarations.all?(&:constraint)
@@ -678,8 +625,6 @@ module Dependabot
           end
 
           raise InvalidPipReport, "pip report did not contain exactly one version for #{dependency.name}"
-        rescue JSON::ParserError, Errno::ENOENT => e
-          raise InvalidPipReport, "invalid pip report: #{e.message}"
         end
 
         sig { params(entry: Object).returns(T.nilable(Dependabot::Version)) }

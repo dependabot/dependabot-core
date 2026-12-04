@@ -61,6 +61,8 @@ module Dependabot
         dependency_set += pyproject_file_dependencies if pyproject
         dependency_set += requirement_dependencies if requirement_files.any?
         dependency_set += setup_file_dependencies if setup_file || setup_cfg_file
+        # Added after the static read so it keeps each package's requirements, version and extras.
+        dependency_set += DependencySet.new(native_dependencies)
 
         dependency_set.dependencies
       end
@@ -324,6 +326,12 @@ module Dependabot
             )
         end
         dependencies
+      end
+
+      # What pip would install for each requirements root, which the dependency grapher resolves before parsing.
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      def native_dependencies
+        T.cast(options.fetch(:native_dependencies, []), T::Array[Dependabot::Dependency])
       end
 
       # Without roots every requirements file is parsed as its own manifest, so `-c` entries are kept as

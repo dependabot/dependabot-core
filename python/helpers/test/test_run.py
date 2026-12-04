@@ -85,3 +85,19 @@ import parser
             for declaration in result["result"]["declarations"]
         }
         assert "requests" in names
+
+    def test_pip_report_relationships_routing(self, tmp_path):
+        report_path = tmp_path / "report.json"
+        report_path.write_text(json.dumps({
+            "version": "1",
+            "install": [
+                {"metadata": {
+                    "name": "a", "version": "1", "requires_dist": ["b"],
+                }},
+                {"metadata": {"name": "b", "version": "1"}},
+            ],
+            "environment": {},
+        }))
+        result = run_helper("pip_report_relationships", [str(report_path)])
+
+        assert result["result"] == {"a": ["b"], "b": []}

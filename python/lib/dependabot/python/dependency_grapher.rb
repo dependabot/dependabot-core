@@ -10,6 +10,7 @@ require "dependabot/dependency_graphers/base"
 require "dependabot/python/file_parser"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
+require "dependabot/python/native_requirements_resolver"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/pipenv_runner"
 require "dependabot/python/requirements_file_parser"
@@ -17,7 +18,7 @@ require "toml-rb"
 
 module Dependabot
   module Python
-    class DependencyGrapher < Dependabot::DependencyGraphers::Base
+    class DependencyGrapher < Dependabot::DependencyGraphers::Base # rubocop:disable Metrics/ClassLength
       require_relative "dependency_grapher/lockfile_generator"
       require_relative "dependency_grapher/requirements_layers"
 
@@ -67,6 +68,8 @@ module Dependabot
         # Graphs report what each manifest installs, and pip installs only what a `-c` target pins, not the rest of it.
         # Checked last, as the package manager is memoised and must see any generated lockfile.
         file_parser.options[:requirement_roots] = true if supports_layering?
+        # Always set, as scoped graphers share these options.
+        file_parser.options[:native_dependencies] = native_resolution&.dependencies || []
         super
       end
 
@@ -87,7 +90,32 @@ module Dependabot
         groups + non_requirements_manifest_groups
       end
 
+      sig { returns(T::Hash[String, Dependabot::DependencyGraphers::ResolvedDependency]) }
+      def resolved_dependencies
+        # Memoised because marking the graph incomplete stops later calls from fetching subdependencies.
+        @resolved_dependencies ||= T.let(
+          super,
+          T.nilable(T::Hash[String, Dependabot::DependencyGraphers::ResolvedDependency])
+        )
+        mark_incomplete_resolution!
+        @resolved_dependencies
+      end
+
       private
+
+      # Roots pip couldn't resolve are reported from their declarations alone, so their transitive dependencies
+      # are missing from the graph.
+      sig { void }
+      def mark_incomplete_resolution!
+        fall_overs = native_resolution&.fall_overs&.select(&:incomplete) || []
+        return if fall_overs.empty?
+
+        errored_fetching_subdependencies!
+        @subdependency_error = Dependabot::DependencyFileNotResolvable.new(
+          "pip could not resolve " +
+          fall_overs.map { |fall_over| "#{fall_over.files.join(', ')} (#{fall_over.reason})" }.join("; ")
+        )
+      end
 
       # When a pip/pip-compile directory is split into requirements layers, any non-requirements manifest
       # sharing that directory (setup.py, setup.cfg, pyproject.toml) would otherwise fall outside every layer
@@ -265,6 +293,23 @@ module Dependabot
         NameNormaliser.normalise(dependency.name)
       end
 
+      sig { returns(T.nilable(NativeRequirementsResolver::Result)) }
+      def native_resolution
+        return @native_resolution if defined?(@native_resolution)
+
+        @native_resolution = T.let(
+          if NativeRequirementsResolver.applicable?(dependency_files)
+            NativeRequirementsResolver.new(
+              dependency_files: dependency_files,
+              credentials: file_parser.credentials,
+              requirements_file_result: RequirementsFileParser.new(dependency_files: dependency_files).parse,
+              language_version_manager: LanguageVersionManager.new(python_requirement_parser: python_requirement_parser)
+            ).resolve
+          end,
+          T.nilable(NativeRequirementsResolver::Result)
+        )
+      end
+
       sig { returns(T::Hash[String, T::Array[String]]) }
       def package_relationships
         @package_relationships ||= T.let(
@@ -281,7 +326,7 @@ module Dependabot
         when PipenvPackageManager::NAME
           pipfile_lock ? fetch_pipfile_lock_relationships : {}
         else
-          {}
+          native_resolution&.relationships || {}
         end
       end
 
