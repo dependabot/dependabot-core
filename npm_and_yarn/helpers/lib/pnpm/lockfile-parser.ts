@@ -32,16 +32,25 @@ interface PnpmDependency {
 }
 
 interface PnpmV13Project {
-  dependencies?: Record<string, string>;
-  devDependencies?: Record<string, string>;
-  optionalDependencies?: Record<string, string>;
+  dependencies?: Record<string, PnpmV13DependencyEntry>;
+  devDependencies?: Record<string, PnpmV13DependencyEntry>;
+  optionalDependencies?: Record<string, PnpmV13DependencyEntry>;
 }
+
+type PnpmV13DependencyEntry =
+  | string
+  | {
+      specifier?: string;
+      version?: string;
+    };
 
 interface PnpmV13Package {
   resolution?: {
     tarball?: string;
   };
   tarball?: string;
+  dependencies?: Record<string, PnpmV13DependencyEntry>;
+  optionalDependencies?: Record<string, PnpmV13DependencyEntry>;
 }
 
 interface PnpmV13Lockfile {
@@ -134,19 +143,67 @@ function isPnpmV13Lockfile(lockfile: unknown): lockfile is PnpmV13Lockfile {
 }
 
 function parseV13Lockfile(lockfile: PnpmV13Lockfile): PnpmDependency[] {
-  const productionDependencies = new Set<string>();
-  const developmentDependencies = new Set<string>();
+  const productionPackageKeys = new Set<string>();
+  const developmentPackageKeys = new Set<string>();
+  const packageKeysByName = new Map<string, string[]>();
+
+  for (const [depPath] of Object.entries(lockfile.packages)) {
+    const pkgInfo = dependencyPath.parse(depPath);
+    if (pkgInfo.name) {
+      const keys = packageKeysByName.get(pkgInfo.name) ?? [];
+      keys.push(depPath);
+      packageKeysByName.set(pkgInfo.name, keys);
+    }
+  }
+
+  const findPackageKey = (name: string, entry: PnpmV13DependencyEntry) => {
+    const resolvedVersion = v13ResolvedVersion(entry);
+    const matching = (packageKeysByName.get(name) ?? []).find((depPath) => {
+      const pkgInfo = dependencyPath.parse(depPath);
+      return resolvedVersion
+        ? pkgInfo.version === resolvedVersion ||
+            pkgInfo.version?.startsWith(`${resolvedVersion}_`) ||
+            pkgInfo.version?.startsWith(`${resolvedVersion}(`)
+        : true;
+    });
+    return matching;
+  };
+
+  const traverse = (
+    name: string,
+    entry: PnpmV13DependencyEntry,
+    packageKeys: Set<string>,
+    visited: Set<string>
+  ) => {
+    const depPath = findPackageKey(name, entry);
+    if (!depPath || visited.has(depPath)) {
+      return;
+    }
+
+    visited.add(depPath);
+    packageKeys.add(depPath);
+
+    const pkgSnapshot = lockfile.packages[depPath];
+    for (const [childName, childEntry] of Object.entries({
+      ...pkgSnapshot?.dependencies,
+      ...pkgSnapshot?.optionalDependencies,
+    })) {
+      traverse(childName, childEntry, packageKeys, visited);
+    }
+  };
 
   for (const project of Object.values(lockfile.projects)) {
-    Object.keys(project.dependencies ?? {}).forEach((name) =>
-      productionDependencies.add(name)
-    );
-    Object.keys(project.optionalDependencies ?? {}).forEach((name) =>
-      productionDependencies.add(name)
-    );
-    Object.keys(project.devDependencies ?? {}).forEach((name) =>
-      developmentDependencies.add(name)
-    );
+    for (const [name, entry] of Object.entries(project.dependencies ?? {})) {
+      traverse(name, entry, productionPackageKeys, new Set());
+    }
+    for (const [name, entry] of Object.entries(
+      project.optionalDependencies ?? {}
+    )) {
+      traverse(name, entry, productionPackageKeys, new Set());
+    }
+    for (const [name, entry] of Object.entries(project.devDependencies ?? {})) {
+      traverse(name, entry, developmentPackageKeys, new Set());
+    }
   }
 
   return Object.entries(lockfile.packages).flatMap(([depPath, pkgSnapshot]) => {
@@ -157,28 +214,74 @@ function parseV13Lockfile(lockfile: PnpmV13Lockfile): PnpmDependency[] {
 
     const name = pkgInfo.name;
     const version = pkgInfo.version ?? pkgInfo.nonSemverVersion ?? "";
-    const aliased = Object.values(lockfile.projects).some((project) =>
-      Object.values({
+    const specifiers: string[] = [];
+    let aliased = false;
+
+    for (const project of Object.values(lockfile.projects)) {
+      for (const entry of Object.values({
         ...project.dependencies,
         ...project.devDependencies,
         ...project.optionalDependencies,
-      }).some(
-        (dependency) =>
-          dependency === `npm:${name}` || dependency.startsWith(`npm:${name}@`)
-      )
-    );
+      })) {
+        if (typeof entry === "object" && entry !== null) {
+          const specifier = entry.specifier;
+          const resolvedVersion = entry.version;
+          if (
+            specifier &&
+            (specifier === `npm:${name}` ||
+              specifier.startsWith(`npm:${name}@`))
+          ) {
+            aliased = true;
+          }
+          if (
+            specifier &&
+            (!resolvedVersion ||
+              resolvedVersion === version ||
+              resolvedVersion.startsWith(`${version}_`) ||
+              resolvedVersion.startsWith(`${version}(`))
+          ) {
+            specifiers.push(specifier);
+          }
+        } else if (typeof entry === "string") {
+          if (entry === `npm:${name}` || entry.startsWith(`npm:${name}@`)) {
+            aliased = true;
+          }
+          if (
+            entry !== version &&
+            (entry.startsWith("^") ||
+              entry.startsWith("~") ||
+              entry.startsWith(">") ||
+              entry.startsWith("<") ||
+              entry.startsWith("=") ||
+              entry.includes("*") ||
+              entry.includes("||"))
+          ) {
+            specifiers.push(entry);
+          }
+        }
+      }
+    }
 
     return [
       {
         name,
         version,
         resolved: pkgSnapshot.resolution?.tarball ?? pkgSnapshot.tarball,
-        dev: developmentDependencies.has(name) && !productionDependencies.has(name),
-        specifiers: [],
+        dev:
+          developmentPackageKeys.has(depPath) &&
+          !productionPackageKeys.has(depPath),
+        specifiers: Array.from(new Set(specifiers)),
         aliased,
       },
     ];
   });
+}
+
+function v13ResolvedVersion(entry: PnpmV13DependencyEntry): string | undefined {
+  if (typeof entry === "string") {
+    return entry;
+  }
+  return entry.version;
 }
 
 async function readLockfileContent(directory: string): Promise<string | null> {

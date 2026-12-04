@@ -86,6 +86,39 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
     Dependabot::Experiments.reset!
   end
 
+  describe "v13 workspace importer entries" do
+    let(:project_name) { "pnpm/simple" }
+    let(:lockfile) do
+      {
+        "projects" => {
+          "." => {
+            "dependencies" => {
+              "fetch-factory" => { "specifier" => "^0.0.1", "version" => "0.0.1" }
+            }
+          },
+          "packages/a" => {
+            "dependencies" => {
+              "fetch-factory" => { "specifier" => "^0.0.2", "version" => "0.0.2" }
+            }
+          }
+        }
+      }
+    end
+
+    it "reads the manifest project instead of a separate importer entry" do
+      entries = updater.send(:importer_entries, lockfile, "fetch-factory", "packages/a/package.json")
+
+      expect(entries).to eq(
+        [
+          {
+            "specifier" => "^0.0.2",
+            "version" => "0.0.2"
+          }
+        ]
+      )
+    end
+  end
+
   describe "errors" do
     # pnpm 12 prints errors as a bordered, hard-wrapped block. These are real outputs, captured by running the
     # same fixtures through pnpm 12.10.1, and must be classified the way the pnpm 11 output is.

@@ -65,6 +65,56 @@ describe("generates an updated pnpm lock for the original file", () => {
     ]);
   });
 
+  it("that normalizes ranged and aliased v13 project entries", async () => {
+    fs.writeFileSync(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      `{
+  "lockfileVersion": "13.0",
+  "projects": {
+    ".": {
+      "dependencies": {
+        "is-number": {"specifier": "^7.0.0", "version": "7.0.0"},
+        "my-number": {"specifier": "npm:is-number@^7.0.0", "version": "7.0.0"}
+      },
+      "devDependencies": {
+        "only-dev": {"specifier": "^1.0.0", "version": "1.0.0"}
+      }
+    }
+  },
+  "packages": {
+    "is-number@7.0.0": {
+      "integrity": "sha512-v13",
+      "dependencies": {}
+    },
+    "only-dev@1.0.0": {
+      "integrity": "sha512-v13-dev"
+    }
+  }
+}`,
+      "utf8"
+    );
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "is-number",
+          version: "7.0.0",
+          dev: false,
+          specifiers: expect.arrayContaining([
+            "^7.0.0",
+            "npm:is-number@^7.0.0",
+          ]),
+        }),
+        expect.objectContaining({
+          name: "only-dev",
+          version: "1.0.0",
+          dev: true,
+        }),
+      ])
+    );
+  });
+
   it("that contains only dev dependencies but no (prod) dependencies", async () => {
     copyDependencies("only_dev_dependencies", tempDir);
     const result = await parseLockfile(tempDir);
