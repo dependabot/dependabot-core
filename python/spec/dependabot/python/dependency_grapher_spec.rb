@@ -1512,20 +1512,25 @@ RSpec.describe Dependabot::Python::DependencyGrapher do
     let(:experiment_enabled) { true }
     let(:pip_dry_run) { a_string_including("pip install --dry-run") }
 
+    def children_by_package(resolved)
+      resolved.values.to_h { |dependency| [dependency.package_url, dependency.dependencies] }
+    end
+
     before do
       Dependabot::Experiments.register(:pip_dry_run_parser, experiment_enabled)
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
     end
 
-    it "reports the packages pip would install" do
-      expect(grapher.resolved_dependencies.keys).to contain_exactly(
-        "pkg:pypi/graph-app@1.0.0",
-        "pkg:pypi/graph-lib@2.0.0",
-        "pkg:pypi/graph-leaf@1.0.0",
-        "pkg:pypi/graph-extra@1.0.0"
+    it "reports the packages pip would install and their relationships" do
+      expect(children_by_package(grapher.resolved_dependencies)).to eq(
+        "pkg:pypi/graph-app@1.0.0" => ["pkg:pypi/graph-extra@1.0.0", "pkg:pypi/graph-lib@2.0.0"],
+        "pkg:pypi/graph-lib@2.0.0" => ["pkg:pypi/graph-leaf@1.0.0"],
+        "pkg:pypi/graph-leaf@1.0.0" => [],
+        "pkg:pypi/graph-extra@1.0.0" => []
       )
       expect(grapher.resolved_dependencies.values.select(&:direct).map(&:package_url))
         .to eq(["pkg:pypi/graph-app@1.0.0"])
+      expect(grapher.errored_fetching_subdependencies).to be_falsey
     end
 
     context "when the experiment is disabled" do
@@ -1540,19 +1545,24 @@ RSpec.describe Dependabot::Python::DependencyGrapher do
     context "when pip can't resolve a requirements file" do
       let(:requirements_body) { "#{index_options}graph-app==1.0.0\ngraph-missing==1.0.0\n" }
 
-      it "falls over to the declared packages" do
+      it "falls over to the declared packages and marks the graph incomplete" do
         expect(grapher.resolved_dependencies.keys)
           .to contain_exactly("pkg:pypi/graph-app@1.0.0", "pkg:pypi/graph-missing@1.0.0")
         expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(pip_dry_run, any_args)
+        expect(grapher.errored_fetching_subdependencies).to be(true)
+        expect(grapher.subdependency_error).to be_a(Dependabot::DependencyFileNotResolvable)
+        expect(grapher.subdependency_error.message)
+          .to eq("pip could not resolve requirements.txt (pip could not find a matching distribution)")
       end
     end
 
     context "when the requirements are hashed" do
       let(:requirements_body) { "#{index_options}graph-app==1.0.0 --hash=sha256:#{'0' * 64}\n" }
 
-      it "does not resolve" do
+      it "does not resolve or mark the graph incomplete" do
         expect(grapher.resolved_dependencies.keys).to contain_exactly("pkg:pypi/graph-app@1.0.0")
         expect(Dependabot::SharedHelpers).not_to have_received(:run_shell_command).with(pip_dry_run, any_args)
+        expect(grapher.errored_fetching_subdependencies).to be_falsey
       end
     end
 
@@ -1608,12 +1618,29 @@ RSpec.describe Dependabot::Python::DependencyGrapher do
 
       it "resolves each layer on its own" do
         snapshots = grapher.manifest_group_snapshots.to_h do |snapshot|
-          [snapshot.manifest_file.name, snapshot.resolved_dependencies.keys]
+          [snapshot.manifest_file.name, children_by_package(snapshot.resolved_dependencies)]
         end
 
-        expect(snapshots.fetch("requirements.txt")).to include("pkg:pypi/graph-lib@2.0.0")
-        expect(snapshots.fetch("dev-requirements.txt"))
-          .to contain_exactly("pkg:pypi/graph-lib@1.0.0", "pkg:pypi/graph-leaf@1.0.0")
+        expect(snapshots.fetch("requirements.txt")).to include(
+          "pkg:pypi/graph-app@1.0.0" => ["pkg:pypi/graph-extra@1.0.0", "pkg:pypi/graph-lib@2.0.0"]
+        )
+        expect(snapshots.fetch("dev-requirements.txt")).to eq(
+          "pkg:pypi/graph-lib@1.0.0" => ["pkg:pypi/graph-leaf@1.0.0"],
+          "pkg:pypi/graph-leaf@1.0.0" => []
+        )
+      end
+
+      context "when one layer can't be resolved" do
+        let(:dev_requirements) do
+          Dependabot::DependencyFile.new(name: "dev-requirements.txt", content: "#{index_options}graph-missing\n")
+        end
+
+        it "marks the whole graph incomplete" do
+          grapher.manifest_group_snapshots
+
+          expect(grapher.errored_fetching_subdependencies).to be(true)
+          expect(grapher.subdependency_error.message).to include("dev-requirements.txt")
+        end
       end
     end
   end

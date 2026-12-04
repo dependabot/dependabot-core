@@ -11,8 +11,10 @@ require "dependabot/dependency_file"
 require "dependabot/experiments"
 require "dependabot/logger"
 require "dependabot/shared_helpers"
+require "dependabot/python/language"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
+require "dependabot/python/native_helpers"
 require "dependabot/python/package_manager"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/pip_dry_run"
@@ -50,6 +52,8 @@ module Dependabot
 
       class Result < T::ImmutableStruct
         const :dependencies, T::Array[Dependabot::Dependency]
+        # Each installed package's installed children, by normalised name.
+        const :relationships, T::Hash[String, T::Array[String]]
         const :fall_overs, T::Array[FallOver]
       end
 
@@ -75,33 +79,24 @@ module Dependabot
       sig { returns(Result) }
       def resolve
         dependencies = T.let([], T::Array[Dependabot::Dependency])
+        relationships = T.let(Hash.new { |hash, key| hash[key] = Set.new }, T::Hash[String, T::Set[String]])
         fall_overs = T.let([], T::Array[FallOver])
 
-        requirements_file_result.components.each do |component|
-          # Support files only help another manifest parse, so resolving them as roots would report packages
-          # nothing installs.
-          next if component.files.all? { |path| support_file?(path) }
-
-          fall_over = ineligible(component)
-          if fall_over
-            fall_overs << fall_over
-            next
-          end
-
-          component.roots.reject { |root| support_file?(root) }.each do |root|
-            dependencies.concat(resolve_root(root))
-          rescue SharedHelpers::HelperSubprocessFailed => e
-            fall_overs << FallOver.new(files: [root], reason: failure_reason(e), incomplete: true)
-          end
+        requirements_file_result.components.flat_map { |component| resolvable_roots(component, fall_overs) }
+                                .each do |root|
+          root_dependencies, root_relationships = resolve_root(root)
+          dependencies.concat(root_dependencies)
+          root_relationships.each { |parent, children| T.must(relationships[parent]).merge(children) }
+        rescue SharedHelpers::HelperSubprocessFailed => e
+          fall_overs << FallOver.new(files: [root], reason: failure_reason(e), incomplete: true)
         end
 
-        fall_overs.each do |fall_over|
-          Dependabot.logger.info(
-            "pip resolution fell over to static parsing for #{fall_over.files.join(', ')}: #{fall_over.reason}"
-          )
-        end
-
-        Result.new(dependencies: dependencies, fall_overs: fall_overs)
+        log_fall_overs(fall_overs)
+        Result.new(
+          dependencies: dependencies,
+          relationships: relationships.transform_values { |children| children.to_a.sort },
+          fall_overs: fall_overs
+        )
       end
 
       private
@@ -120,6 +115,33 @@ module Dependabot
 
       sig { returns(PipDryRun) }
       attr_reader :pip_dry_run
+
+      sig do
+        params(component: RequirementsFileParser::Component, fall_overs: T::Array[FallOver])
+          .returns(T::Array[String])
+      end
+      def resolvable_roots(component, fall_overs)
+        # Support files only help another manifest parse, so resolving them as roots would report packages
+        # nothing installs.
+        return [] if component.files.all? { |path| support_file?(path) }
+
+        fall_over = ineligible(component)
+        if fall_over
+          fall_overs << fall_over
+          return []
+        end
+
+        component.roots.reject { |root| support_file?(root) }
+      end
+
+      sig { params(fall_overs: T::Array[FallOver]).void }
+      def log_fall_overs(fall_overs)
+        fall_overs.each do |fall_over|
+          Dependabot.logger.info(
+            "pip resolution fell over to static parsing for #{fall_over.files.join(', ')}: #{fall_over.reason}"
+          )
+        end
+      end
 
       sig { params(component: RequirementsFileParser::Component).returns(T.nilable(FallOver)) }
       def ineligible(component)
@@ -153,15 +175,38 @@ module Dependabot
         "index configuration can't be resolved with the job's credentials"
       end
 
-      sig { params(root: String).returns(T::Array[Dependabot::Dependency]) }
+      sig do
+        params(root: String)
+          .returns([T::Array[Dependabot::Dependency], T::Hash[String, T::Array[String]]])
+      end
       def resolve_root(root)
         SharedHelpers.in_a_temporary_directory do
           SharedHelpers.with_git_configured(credentials: credentials) do
             write_dependency_files
             language_version_manager.install_required_python
-            pip_dry_run.run(root).map { |entry| installed_dependency(entry) }
+            installs = pip_dry_run.run(root)
+            [installs.map { |entry| installed_dependency(entry) }, report_relationships]
           end
         end
+      end
+
+      # Runs on the helpers' own Python, as the project's Python may not have `packaging` installed.
+      sig { returns(T::Hash[String, T::Array[String]]) }
+      def report_relationships
+        result = T.let(
+          SharedHelpers.run_helper_subprocess(
+            command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
+            function: "pip_report_relationships",
+            args: [PipDryRun::REPORT_FILENAME],
+            env: { "PYENV_VERSION" => Language::PRE_INSTALLED_HIGHEST_VERSION.to_s }
+          ),
+          Object
+        )
+        unless result.is_a?(Hash) && result.all? { |k, v| k.is_a?(String) && v.is_a?(Array) && v.all?(String) }
+          raise PipDryRun::InvalidPipReport, "pip report relationships must map names to lists of names"
+        end
+
+        result
       end
 
       sig { void }
