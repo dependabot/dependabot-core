@@ -55,7 +55,7 @@ RSpec.describe Dependabot::Job::SourceDefinition do
     context "with malformed optional fields" do
       let(:source_hash) do
         super().merge(
-          "directory" => 1,
+          "directory" => "/valid",
           "directories" => ["one", 2],
           "branch" => [],
           "commit" => {},
@@ -66,7 +66,7 @@ RSpec.describe Dependabot::Job::SourceDefinition do
 
       it "drops them" do
         expect(definition).to have_attributes(
-          directory: nil,
+          directory: "/valid",
           directories: nil,
           branch: nil,
           commit: nil,
@@ -76,11 +76,33 @@ RSpec.describe Dependabot::Job::SourceDefinition do
       end
     end
 
+    context "without either directory field" do
+      let(:source_hash) { super().except("directory") }
+
+      it "rejects the source" do
+        expect { definition }.to raise_error(RuntimeError, /Either directory or directories/)
+      end
+    end
+
     context "without a provider" do
       let(:source_hash) { super().except("provider") }
 
       it "fails fast" do
         expect { definition }.to raise_error(KeyError)
+      end
+    end
+
+    describe ".new" do
+      it "rejects a source with both directory fields" do
+        expect do
+          described_class.new(provider: "github", repo: "owner/repo", directory: "/", directories: [])
+        end.to raise_error(RuntimeError, /Either directory or directories/)
+      end
+
+      it "rejects a source with neither directory field" do
+        expect do
+          described_class.new(provider: "github", repo: "owner/repo")
+        end.to raise_error(RuntimeError, /Either directory or directories/)
       end
     end
 

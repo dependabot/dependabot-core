@@ -13,17 +13,36 @@ module Dependabot
     class AllowedUpdate < T::ImmutableStruct
       extend T::Sig
 
+      class DependencyType < T::Enum
+        enums do
+          All = new("all")
+          Direct = new("direct")
+          Indirect = new("indirect")
+          Production = new("production")
+          Development = new("development")
+        end
+      end
+
+      class UpdateType < T::Enum
+        enums do
+          All = new("all")
+          Security = new("security")
+        end
+      end
+
       const :dependency_name, T.nilable(String)
-      const :dependency_type, String, default: "all"
-      const :update_type, String, default: "all"
+      const :dependency_type, DependencyType, default: DependencyType::All
+      const :update_type, UpdateType, default: UpdateType::All
       const :update_types, T::Array[String], default: []
 
       sig { params(hash: T::Hash[String, Object]).returns(AllowedUpdate) }
       def self.from_hash(hash)
         new(
           dependency_name: optional_string(hash["dependency-name"], "dependency-name"),
-          dependency_type: string_with_default(hash["dependency-type"], "dependency-type", "all"),
-          update_type: string_with_default(hash["update-type"], "update-type", "all"),
+          dependency_type: DependencyType.deserialize(
+            string_with_default(hash["dependency-type"], "dependency-type", "all")
+          ),
+          update_type: UpdateType.deserialize(string_with_default(hash["update-type"], "update-type", "all")),
           update_types: string_array_with_default(hash["update-types"], "update-types")
         )
       end

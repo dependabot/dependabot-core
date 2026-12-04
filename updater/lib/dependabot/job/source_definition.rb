@@ -21,6 +21,33 @@ module Dependabot
       const :hostname, T.nilable(String)
       const :api_endpoint, T.nilable(String)
 
+      sig do
+        params(
+          provider: String,
+          repo: String,
+          directory: T.nilable(String),
+          directories: T.nilable(T::Array[String]),
+          branch: T.nilable(String),
+          commit: T.nilable(String),
+          hostname: T.nilable(String),
+          api_endpoint: T.nilable(String)
+        ).void
+      end
+      def initialize(
+        provider:,
+        repo:,
+        directory: nil,
+        directories: nil,
+        branch: nil,
+        commit: nil,
+        hostname: nil,
+        api_endpoint: nil
+      )
+        raise "Either directory or directories must be provided" unless directory.nil? ^ directories.nil?
+
+        super
+      end
+
       sig { params(hash: T::Hash[String, Object]).returns(SourceDefinition) }
       def self.from_hash(hash)
         new(

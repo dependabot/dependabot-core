@@ -18,8 +18,8 @@ RSpec.describe Dependabot::Job::AllowedUpdate do
 
       expect(update).to have_attributes(
         dependency_name: "rails",
-        dependency_type: "direct",
-        update_type: "security",
+        dependency_type: described_class::DependencyType::Direct,
+        update_type: described_class::UpdateType::Security,
         update_types: ["version-update:semver-minor"]
       )
     end
@@ -35,8 +35,8 @@ RSpec.describe Dependabot::Job::AllowedUpdate do
 
       expect(update).to have_attributes(
         dependency_name: nil,
-        dependency_type: "all",
-        update_type: "all",
+        dependency_type: described_class::DependencyType::All,
+        update_type: described_class::UpdateType::All,
         update_types: []
       )
     end
@@ -45,6 +45,14 @@ RSpec.describe Dependabot::Job::AllowedUpdate do
       expect do
         described_class.from_hash("dependency-name" => 1)
       end.to raise_error(TypeError, /dependency-name/)
+    end
+
+    it "rejects unknown dependency types" do
+      expect { described_class.from_hash("dependency-type" => "unknown") }.to raise_error(KeyError)
+    end
+
+    it "rejects unknown update types" do
+      expect { described_class.from_hash("update-type" => "unknown") }.to raise_error(KeyError)
     end
   end
 end

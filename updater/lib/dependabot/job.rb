@@ -38,7 +38,11 @@ module Dependabot
   class Job # rubocop:disable Metrics/ClassLength
     extend T::Sig
 
-    TOP_LEVEL_DEPENDENCY_TYPES = %w(direct production development).freeze
+    TOP_LEVEL_DEPENDENCY_TYPES = [
+      AllowedUpdate::DependencyType::Direct,
+      AllowedUpdate::DependencyType::Production,
+      AllowedUpdate::DependencyType::Development
+    ].freeze
     # Default cooldown period (in days) applied when `default-days` is not configured.
     DEFAULT_COOLDOWN_DAYS = Definition::DEFAULT_COOLDOWN_DAYS
     # dependabot-api's runner type for a job on a self-hosted GitHub Actions runner
@@ -361,7 +365,7 @@ module Dependabot
         # Check the update-type (defaulting to all)
         # NOTE: Preview supports specifying a "security" update type whereas
         # native will say "security-updates-only"
-        security_update = update.update_type == "security" || security_updates_only?
+        security_update = update.update_type == AllowedUpdate::UpdateType::Security || security_updates_only?
         next false if security_update && !vulnerable?(dependency, check_previous_version)
 
         # Check the dependency-name (defaulting to matching)
@@ -370,15 +374,15 @@ module Dependabot
 
         # Check the dependency-type (defaulting to all)
         dep_type = update.dependency_type
-        next false if dep_type == "indirect" &&
+        next false if dep_type == AllowedUpdate::DependencyType::Indirect &&
                       dependency.requirements.any?
         # In dependabot-api, dependency-type is defaulting to "direct" not "all". Ignoring
         # that field for security updates, since it should probably be "all".
         next false if !security_updates_only &&
                       dependency.requirements.none? &&
                       TOP_LEVEL_DEPENDENCY_TYPES.include?(dep_type)
-        next false if dependency.production? && dep_type == "development"
-        next false if !dependency.production? && dep_type == "production"
+        next false if dependency.production? && dep_type == AllowedUpdate::DependencyType::Development
+        next false if !dependency.production? && dep_type == AllowedUpdate::DependencyType::Production
 
         true
       end
@@ -630,17 +634,16 @@ module Dependabot
       return false if condition_name && !name_match?(condition_name, dependency.name)
 
       dep_type = update.dependency_type
-      return true if dep_type == "all"
+      return true if dep_type == AllowedUpdate::DependencyType::All
 
       # Indirect deps don't match top-level type rules (matching allowed_update? behavior)
       return false if dependency.requirements.none? && TOP_LEVEL_DEPENDENCY_TYPES.include?(dep_type)
 
       case dep_type
-      when "production" then dependency.production?
-      when "development" then !dependency.production?
-      when "direct" then dependency.requirements.any?
-      when "indirect" then dependency.requirements.none?
-      else true
+      when AllowedUpdate::DependencyType::Production then dependency.production?
+      when AllowedUpdate::DependencyType::Development then !dependency.production?
+      when AllowedUpdate::DependencyType::Direct then dependency.requirements.any?
+      when AllowedUpdate::DependencyType::Indirect then dependency.requirements.none?
       end
     end
 

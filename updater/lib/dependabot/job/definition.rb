@@ -153,10 +153,7 @@ module Dependabot
 
       sig { params(hash: T::Hash[Symbol, Object]).returns(SourceDefinition) }
       def self.parsed_source(hash)
-        source = SourceDefinition.from_hash(required_string_hash(hash.fetch(:source), :source))
-        raise "Either directory or directories must be provided" unless source.directory.nil? ^ source.directories.nil?
-
-        source
+        SourceDefinition.from_hash(required_string_hash(hash.fetch(:source), :source))
       end
       private_class_method :parsed_source
 
