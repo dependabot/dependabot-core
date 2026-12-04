@@ -99,6 +99,12 @@ module Dependabot
         )
       end
 
+      # What pip installs for one root. Raises when pip can't resolve it.
+      sig { params(root: String).returns(T::Array[Dependabot::Dependency]) }
+      def installed_dependencies(root)
+        in_dependency_directory { pip_dry_run.run(root).map { |entry| installed_dependency(entry, root) } }
+      end
+
       private
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -180,12 +186,23 @@ module Dependabot
           .returns([T::Array[Dependabot::Dependency], T::Hash[String, T::Array[String]]])
       end
       def resolve_root(root)
+        in_dependency_directory do
+          installs = pip_dry_run.run(root)
+          [installs.map { |entry| installed_dependency(entry, root) }, report_relationships]
+        end
+      end
+
+      sig do
+        type_parameters(:R)
+          .params(block: T.proc.returns(T.type_parameter(:R)))
+          .returns(T.type_parameter(:R))
+      end
+      def in_dependency_directory(&block)
         SharedHelpers.in_a_temporary_directory do
           SharedHelpers.with_git_configured(credentials: credentials) do
             write_dependency_files
             language_version_manager.install_required_python
-            installs = pip_dry_run.run(root)
-            [installs.map { |entry| installed_dependency(entry, root) }, report_relationships]
+            yield
           end
         end
       end

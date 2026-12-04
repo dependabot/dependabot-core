@@ -8,6 +8,7 @@ require "sorbet-runtime"
 require "dependabot/dependency"
 require "dependabot/dependency_requirement"
 require "dependabot/errors"
+require "dependabot/experiments"
 require "dependabot/python/file_parser"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/requirement_parser"
@@ -29,6 +30,7 @@ module Dependabot
       require_relative "update_checker/pip_version_resolver"
       require_relative "update_checker/requirements_updater"
       require_relative "update_checker/latest_version_finder"
+      require_relative "update_checker/security_pin_resolver"
 
       PyprojectDocument = FileParser::PyprojectDocument
 
@@ -118,6 +120,7 @@ module Dependabot
       sig { override.returns(T::Array[Dependabot::DependencyRequirement]) }
       def updated_requirements
         return updated_git_requirements if git_dependency?
+        return security_pin_requirements(lowest_resolvable_security_fix_version) || [] if pinning_transitive_dependency?
 
         updated = RequirementsUpdater.new(
           requirements: dependency.requirements,
@@ -217,6 +220,10 @@ module Dependabot
 
       sig { returns(T.nilable(Gem::Version)) }
       def fetch_lowest_resolvable_security_fix_version
+        if pinning_transitive_dependency?
+          fix_version = lowest_security_fix_version
+          return security_pin_requirements(fix_version) ? fix_version : nil
+        end
         return if resolver_type == :none
 
         fix_version = lowest_security_fix_version
@@ -258,6 +265,29 @@ module Dependabot
         else
           :requirements
         end
+      end
+
+      sig { returns(T::Boolean) }
+      def pinning_transitive_dependency?
+        resolver_type == :none && vulnerable? && Dependabot::Experiments.enabled?(:pip_transitive_hoisting)
+      end
+
+      sig { params(version: T.nilable(Gem::Version)).returns(T.nilable(T::Array[Dependabot::DependencyRequirement])) }
+      def security_pin_requirements(version)
+        return unless version
+
+        @security_pin_requirements ||= T.let(
+          {},
+          T.nilable(T::Hash[Gem::Version, T.nilable(T::Array[Dependabot::DependencyRequirement])])
+        )
+        return @security_pin_requirements[version] if @security_pin_requirements.key?(version)
+
+        @security_pin_requirements[version] = SecurityPinResolver.new(
+          dependency: dependency,
+          dependency_files: dependency_files,
+          credentials: credentials,
+          security_advisories: security_advisories
+        ).pin_requirements(version)
       end
 
       sig { returns(Symbol) }
