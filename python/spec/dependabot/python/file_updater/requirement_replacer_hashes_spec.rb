@@ -135,4 +135,50 @@ RSpec.describe Dependabot::Python::FileUpdater::RequirementReplacer do
       expect(updated_content).to eq("example==2.0.0 \n")
     end
   end
+
+  context "with multiple indexes" do
+    sig { returns(Dependabot::Python::FileUpdater::RequirementReplacer) } # rubocop:disable RSpec/DescribedClass -- Concrete type.
+    let(:replacer) do
+      described_class.new(
+        content: "example==1.0.0 --hash=sha256:0123abcd\n",
+        dependency_name: "example",
+        old_requirement: "==1.0.0",
+        new_requirement: "==2.0.0",
+        new_hash_version: "2.0.0",
+        index_urls: [nil, "https://second.example/simple"]
+      )
+    end
+
+    it "falls through a nil response to the next index" do
+      allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+        .with(hash_including(function: "get_dependency_hash"))
+        .and_return(nil, [{ "hash" => "a" * 64 }])
+
+      expect(updated_content).to include("--hash=sha256:#{'a' * 64}")
+      expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess)
+        .with(hash_including(function: "get_dependency_hash")).twice
+      expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess)
+        .with(hash_including(args: %w(example 2.0.0 sha256 https://second.example/simple))).once
+    end
+
+    it "stops at an empty first array without querying the next index" do
+      allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+        .with(hash_including(function: "get_dependency_hash"))
+        .and_return([], [{ "hash" => "a" * 64 }])
+
+      expect(updated_content).to eq("example==2.0.0 \n")
+      expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess)
+        .with(hash_including(function: "get_dependency_hash")).once
+    end
+
+    it "stops at a valid first array without querying the next index" do
+      allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+        .with(hash_including(function: "get_dependency_hash"))
+        .and_return([{ "hash" => "a" * 64 }], [{ "hash" => "b" * 64 }])
+
+      expect(updated_content).to include("--hash=sha256:#{'a' * 64}")
+      expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess)
+        .with(hash_including(function: "get_dependency_hash")).once
+    end
+  end
 end
