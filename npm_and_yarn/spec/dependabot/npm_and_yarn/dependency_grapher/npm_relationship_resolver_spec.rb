@@ -308,7 +308,8 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::NpmRelationshipResolve
             "version" => "1.0",
             "dependencies" => {
               "child" => { "version" => "2.0", "dependencies" => { "leaf" => { "version" => "3.0" } } },
-              "ignored" => false
+              "ignored" => false,
+              "ignored_truthy" => 42
             }
           }
         }
