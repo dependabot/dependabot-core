@@ -40,7 +40,7 @@ module Dependabot
 
     TOP_LEVEL_DEPENDENCY_TYPES = %w(direct production development).freeze
     # Default cooldown period (in days) applied when `default-days` is not configured.
-    DEFAULT_COOLDOWN_DAYS = 3
+    DEFAULT_COOLDOWN_DAYS = Definition::DEFAULT_COOLDOWN_DAYS
     # dependabot-api's runner type for a job on a self-hosted GitHub Actions runner
     RUNNER_TYPE_SELF_HOSTED = "actions_self_hosted"
     PERMITTED_KEYS = %i(
@@ -212,7 +212,7 @@ module Dependabot
       definition = Definition.from_hash(attributes)
 
       @id = T.let(definition.id, String)
-      @command = T.let(definition.command, String)
+      @command = T.let(definition.command.serialize, String)
       @allowed_updates = T.let(definition.allowed_updates, T::Array[AllowedUpdate])
       @commit_message_options = T.let(
         definition.commit_message_options,
@@ -249,7 +249,7 @@ module Dependabot
       @updating_a_pull_request = T.let(definition.updating_a_pull_request, T::Boolean)
       @vendor_dependencies = T.let(definition.vendor_dependencies, T::Boolean)
       @cooldown = T.let(
-        build_cooldown(definition.cooldown),
+        definition.cooldown,
         Dependabot::Package::ReleaseCooldownOptions
       )
       @multi_ecosystem_update = T.let(definition.multi_ecosystem_update, T::Boolean)
@@ -262,7 +262,6 @@ module Dependabot
       @update_config = T.let(calculate_update_config, Dependabot::Config::UpdateConfig)
 
       register_experiments
-      validate_job
     end
 
     sig { returns(T::Boolean) }
@@ -673,11 +672,6 @@ module Dependabot
       end
     end
 
-    sig { void }
-    def validate_job
-      raise "Either directory or directories must be provided" unless source.directory.nil? ^ source.directories.nil?
-    end
-
     sig { params(name1: String, name2: String).returns(T::Boolean) }
     def name_match?(name1, name2)
       WildcardMatcher.match?(
@@ -699,26 +693,6 @@ module Dependabot
       end
 
       lockfile_only ? RequirementsUpdateStrategy::LockfileOnly : nil
-    end
-
-    sig do
-      params(cooldown: T.nilable(CooldownDefinition))
-        .returns(Dependabot::Package::ReleaseCooldownOptions)
-    end
-    def build_cooldown(cooldown)
-      unless cooldown
-        return Dependabot::Package::ReleaseCooldownOptions.new(
-          default_days: default_cooldown_days
-        )
-      end
-
-      cooldown.to_options(default_days: default_cooldown_days)
-    end
-
-    # The fallback applied when `default-days` is not explicitly set.
-    sig { returns(Integer) }
-    def default_cooldown_days
-      DEFAULT_COOLDOWN_DAYS
     end
 
     # Provides a Dependabot::Config::UpdateConfig objected hydrated with

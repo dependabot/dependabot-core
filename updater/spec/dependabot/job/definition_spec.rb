@@ -49,7 +49,7 @@ RSpec.describe Dependabot::Job::Definition do
     it "parses the final constructor values" do
       expect(definition).to have_attributes(
         id: "job-id",
-        command: "update",
+        command: described_class::Command::Update,
         dependencies: ["rake"],
         exclude_paths: ["vendor/**"],
         package_manager: "bundler",
@@ -93,6 +93,81 @@ RSpec.describe Dependabot::Job::Definition do
 
       it "fails fast" do
         expect { definition }.to raise_error(TypeError, /package_manager/)
+      end
+    end
+
+    context "with an absent command" do
+      let(:attributes) { super().except(:command) }
+
+      it "uses the unspecified command" do
+        expect(definition.command).to eq(described_class::Command::Unspecified)
+      end
+    end
+
+    it "parses the supported commands" do
+      {
+        "" => described_class::Command::Unspecified,
+        "update" => described_class::Command::Update,
+        "recreate" => described_class::Command::Recreate,
+        "graph" => described_class::Command::Graph
+      }.each do |command, expected|
+        expect(described_class.from_hash(attributes.merge(command: command)).command).to eq(expected)
+      end
+    end
+
+    context "with a null command" do
+      let(:attributes) { super().merge(command: nil) }
+
+      it "rejects it" do
+        expect { definition }.to raise_error(TypeError, /command/)
+      end
+    end
+
+    context "with an unknown command" do
+      let(:attributes) { super().merge(command: "unknown") }
+
+      it "rejects it" do
+        expect { definition }.to raise_error(KeyError)
+      end
+    end
+
+    context "with unknown fields" do
+      let(:attributes) { super().merge(future_field: "value") }
+
+      it "ignores them" do
+        expect(definition.id).to eq("job-id")
+      end
+    end
+
+    context "without cooldown settings" do
+      let(:attributes) { super().except(:cooldown) }
+
+      it "resolves the default cooldown" do
+        expect(definition.cooldown.default_days).to eq(3)
+      end
+    end
+
+    context "with null cooldown settings" do
+      let(:attributes) { super().merge(cooldown: nil) }
+
+      it "resolves the default cooldown" do
+        expect(definition.cooldown.default_days).to eq(3)
+      end
+    end
+
+    context "when both directory and directories are present" do
+      let(:attributes) { super().merge(source: super()[:source].merge("directories" => [])) }
+
+      it "rejects the source" do
+        expect { definition }.to raise_error(RuntimeError, /Either directory or directories/)
+      end
+    end
+
+    context "when neither directory nor directories is present" do
+      let(:attributes) { super().merge(source: super()[:source].except("directory")) }
+
+      it "rejects the source" do
+        expect { definition }.to raise_error(RuntimeError, /Either directory or directories/)
       end
     end
   end

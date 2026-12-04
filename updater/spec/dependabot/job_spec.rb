@@ -113,6 +113,27 @@ RSpec.describe Dependabot::Job do
       expect(ruby_credential.keys).not_to include("token")
     end
 
+    it "accepts absent command and cooldown fields and ignores unknown job fields" do
+      wire = JSON.parse(job_json)
+      wire.fetch("job").delete("command")
+      wire.fetch("job").delete("cooldown")
+      wire.fetch("job")["future-field"] = { "enabled" => true }
+
+      parsed = described_class.new_update_job(job_id: "1", job_definition: JSON.parse(JSON.generate(wire)))
+
+      expect(parsed.command).to eq("")
+      expect(parsed.cooldown.default_days).to eq(described_class::DEFAULT_COOLDOWN_DAYS)
+    end
+
+    it "rejects a null command from JSON" do
+      wire = JSON.parse(job_json)
+      wire.fetch("job")["command"] = nil
+
+      expect do
+        described_class.new_update_job(job_id: "1", job_definition: JSON.parse(JSON.generate(wire)))
+      end.to raise_error(TypeError, /command/)
+    end
+
     context "when the job definition includes cooldown settings" do
       let(:cooldown) do
         {

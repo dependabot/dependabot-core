@@ -20,8 +20,19 @@ module Dependabot
     class Definition < T::ImmutableStruct
       extend T::Sig
 
+      class Command < T::Enum
+        enums do
+          Unspecified = new("")
+          Update = new("update")
+          Recreate = new("recreate")
+          Graph = new("graph")
+        end
+      end
+
+      DEFAULT_COOLDOWN_DAYS = 3
+
       const :id, String
-      const :command, String
+      const :command, Command
       const :allowed_updates, T::Array[AllowedUpdate]
       const :commit_message_options, T.nilable(T::Hash[String, Object])
       const :credentials, T::Array[Dependabot::Credential]
@@ -43,7 +54,7 @@ module Dependabot
       const :update_subdependencies, T::Boolean
       const :updating_a_pull_request, T::Boolean
       const :vendor_dependencies, T::Boolean
-      const :cooldown, T.nilable(CooldownDefinition)
+      const :cooldown, Dependabot::Package::ReleaseCooldownOptions
       const :multi_ecosystem_update, T::Boolean
       const :dependency_groups, T::Array[DependencyGroupDefinition]
       const :dependency_group_to_refresh, T.nilable(String)
@@ -57,7 +68,7 @@ module Dependabot
       def self.from_hash(hash)
         new(
           id: required_string(hash, :id),
-          command: string_with_default(hash, :command, ""),
+          command: Command.deserialize(string_with_default(hash, :command, "")),
           allowed_updates: parsed_allowed_updates(hash),
           commit_message_options: parsed_commit_message_options(hash),
           credentials: parsed_credentials(hash),
@@ -140,7 +151,10 @@ module Dependabot
 
       sig { params(hash: T::Hash[Symbol, Object]).returns(SourceDefinition) }
       def self.parsed_source(hash)
-        SourceDefinition.from_hash(required_string_hash(hash.fetch(:source), :source))
+        source = SourceDefinition.from_hash(required_string_hash(hash.fetch(:source), :source))
+        raise "Either directory or directories must be provided" unless source.directory.nil? ^ source.directories.nil?
+
+        source
       end
       private_class_method :parsed_source
 
@@ -168,10 +182,12 @@ module Dependabot
       end
       private_class_method :parsed_blocked_versions
 
-      sig { params(hash: T::Hash[Symbol, Object]).returns(T.nilable(CooldownDefinition)) }
+      sig { params(hash: T::Hash[Symbol, Object]).returns(Dependabot::Package::ReleaseCooldownOptions) }
       def self.parsed_cooldown(hash)
         cooldown = optional_string_hash(hash.fetch(:cooldown, nil), :cooldown)
-        CooldownDefinition.from_hash(cooldown) if cooldown
+        return Dependabot::Package::ReleaseCooldownOptions.new(default_days: DEFAULT_COOLDOWN_DAYS) unless cooldown
+
+        CooldownDefinition.from_hash(cooldown).to_options(default_days: DEFAULT_COOLDOWN_DAYS)
       end
       private_class_method :parsed_cooldown
 
