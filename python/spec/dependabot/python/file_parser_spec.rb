@@ -1918,4 +1918,28 @@ RSpec.describe Dependabot::Python::FileParser do
       end
     end
   end
+
+  describe "parse with Dependabot security pins" do
+    subject(:by_name) { parser.parse.to_h { |dep| [dep.name, dep] } }
+
+    let(:requirements_body) do
+      "requests==2.0.0\nurllib3==1.26.18  #{Dependabot::Python::FileParser::SECURITY_PIN_COMMENT}\n"
+    end
+    let(:experiment_enabled) { true }
+
+    before { Dependabot::Experiments.register(:pip_transitive_hoisting, experiment_enabled) }
+
+    it "tags the pinned requirement" do
+      expect(by_name.fetch("urllib3").requirements.first[:metadata]).to eq(security_pin: true)
+      expect(by_name.fetch("requests").requirements.first[:metadata]).to be_nil
+    end
+
+    context "when the experiment is disabled" do
+      let(:experiment_enabled) { false }
+
+      it "doesn't tag the requirement" do
+        expect(by_name.fetch("urllib3").requirements.first[:metadata]).to be_nil
+      end
+    end
+  end
 end

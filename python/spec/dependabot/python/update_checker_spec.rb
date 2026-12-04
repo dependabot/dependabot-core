@@ -397,6 +397,33 @@ RSpec.describe Dependabot::Python::UpdateChecker do
     end
   end
 
+  describe "#up_to_date?" do
+    subject { checker.up_to_date? }
+
+    context "when the dependency is only a Dependabot security pin" do
+      let(:dependency_requirements) do
+        [{ file: "requirements.txt", requirement: "==2.0.0", groups: [], source: nil,
+           metadata: { security_pin: true } }]
+      end
+
+      it { is_expected.to be(true) }
+
+      context "when the dependency is vulnerable" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "pip",
+              vulnerable_versions: ["<= 2.1.0"]
+            )
+          ]
+        end
+
+        it { is_expected.to be(false) }
+      end
+    end
+  end
+
   describe "#latest_version" do
     subject { checker.latest_version }
 
@@ -2071,6 +2098,36 @@ RSpec.describe Dependabot::Python::UpdateChecker do
     subject(:first_updated_requirements) { checker.updated_requirements.first }
 
     its([:requirement]) { is_expected.to eq("==2.6.0") }
+
+    context "with a Dependabot security pin alongside a declaration" do
+      let(:dependency_requirements) do
+        [
+          { file: "constraints.txt", requirement: "==2.0.0", groups: [], source: nil,
+            metadata: { security_pin: true } },
+          { file: "requirements.txt", requirement: "==2.0.0", groups: [], source: nil }
+        ]
+      end
+
+      it "leaves the pin alone" do
+        expect(checker.updated_requirements.map { |r| r[:requirement] }).to eq(["==2.0.0", "==2.6.0"])
+      end
+
+      context "when the dependency is vulnerable" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "pip",
+              vulnerable_versions: ["<= 2.1.0"]
+            )
+          ]
+        end
+
+        it "raises the pin too" do
+          expect(checker.updated_requirements.map { |r| r[:requirement] }).to eq(["==2.1.1", "==2.1.1"])
+        end
+      end
+    end
 
     context "when the requirement was in a constraint file" do
       let(:dependency) do

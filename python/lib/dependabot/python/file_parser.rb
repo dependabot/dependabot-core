@@ -52,6 +52,9 @@ module Dependabot
       # in any way if any metric collection exception start happening
       UNDETECTED_PACKAGE_MANAGER_VERSION = "0.0"
 
+      # Marks the transitive pins security updates add, so version updates can leave them alone.
+      SECURITY_PIN_COMMENT = "# Dependabot: security pin for a transitive dependency"
+
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def parse
         # TODO: setup.py from external dependencies is evaluated. Provide guards before removing this.
@@ -308,12 +311,7 @@ module Dependabot
           requirements =
             if original_file && pip_compile_file_matcher.lockfile_for_pip_compile_file?(original_file) then []
             else
-              [{
-                requirement: dep.requirement,
-                file: Pathname.new(file).cleanpath.to_path,
-                source: nil,
-                groups: group_from_filename(file)
-              }]
+              [declaration_requirement(dep)]
             end
 
           # PyYAML < 6.0 will cause `pip-compile` to fail due to incompatibility with Cython 3. Workaround it.
@@ -380,6 +378,31 @@ module Dependabot
           version = dep.version
           pins[NameNormaliser.normalise(dep.name)] ||= version if version
         end
+      end
+
+      sig { params(dep: RequirementsFileParser::Declaration).returns(T::Hash[Symbol, T.untyped]) }
+      def declaration_requirement(dep)
+        requirement = T.let(
+          {
+            requirement: dep.requirement,
+            file: Pathname.new(dep.file).cleanpath.to_path,
+            source: nil,
+            groups: group_from_filename(dep.file)
+          },
+          T::Hash[Symbol, T.untyped]
+        )
+        requirement[:metadata] = { security_pin: true } if security_pin?(dep)
+        requirement
+      end
+
+      sig { params(dep: RequirementsFileParser::Declaration).returns(T::Boolean) }
+      def security_pin?(dep)
+        return false unless Dependabot::Experiments.enabled?(:pip_transitive_hoisting)
+
+        lines = get_original_file(dep.file)&.content&.lines || []
+        lines[(dep.source.start_line - 1)...dep.source.end_line]&.any? do |line|
+          line.include?(SECURITY_PIN_COMMENT)
+        end || false
       end
 
       sig { params(name: T.nilable(String), version: T.nilable(String)).returns(T::Boolean) }

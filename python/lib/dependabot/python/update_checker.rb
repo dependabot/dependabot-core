@@ -107,16 +107,27 @@ module Dependabot
         )
       end
 
+      # Dependabot's security pins hold a transitive dependency at a fixed version, so only security updates move them.
+      sig { override.returns(T::Boolean) }
+      def up_to_date?
+        return true if requirements.any? && requirements.all? { |req| security_pin?(req) } && !vulnerable?
+
+        super
+      end
+
       sig { override.returns(T::Array[Dependabot::DependencyRequirement]) }
       def updated_requirements
         return updated_git_requirements if git_dependency?
 
-        RequirementsUpdater.new(
+        updated = RequirementsUpdater.new(
           requirements: dependency.requirements,
           latest_resolvable_version: preferred_resolvable_version&.to_s,
           update_strategy: requirements_update_strategy,
           has_lockfile: !(pipfile_lock || poetry_lock).nil?
         ).updated_requirements
+        return updated if vulnerable?
+
+        dependency.requirements.zip(updated).map { |original, req| security_pin?(original) ? original : T.must(req) }
       end
 
       sig { override.returns(T::Boolean) }
@@ -498,6 +509,11 @@ module Dependabot
       sig { returns(T::Array[Dependabot::DependencyRequirement]) }
       def requirements
         dependency.requirements
+      end
+
+      sig { params(requirement: Dependabot::DependencyRequirement).returns(T::Boolean) }
+      def security_pin?(requirement)
+        requirement.metadata_boolean("security_pin") == true
       end
 
       sig { params(name: String).returns(String) }
