@@ -6,3 +6,10 @@ pyenv exec flake8 helpers/. --count --exclude=./.*,./uv/spec/fixtures --show-sou
 
 bundle install
 bundle exec turbo_tests2 --verbose
+
+# The Bundler updater image uses an empty uv placeholder. Run this integration case with the real uv gem.
+# This separate RSpec process triggers a third-party SimpleCov `:nocov:` deprecation warning at exit.
+(
+  cd ../dependabot-updater
+  RAISE_ON_WARNINGS=false bundle exec rspec spec/dependabot/updater/operations/group_update_all_versions_uv_spec.rb
+)

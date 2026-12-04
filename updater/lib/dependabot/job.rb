@@ -371,12 +371,11 @@ module Dependabot
 
         # Check the dependency-type (defaulting to all)
         dep_type = update.dependency_type
-        next false if dep_type == "indirect" &&
-                      dependency.requirements.any?
+        next false if dep_type == "indirect" && dependency.top_level?
         # In dependabot-api, dependency-type is defaulting to "direct" not "all". Ignoring
         # that field for security updates, since it should probably be "all".
         next false if !security_updates_only &&
-                      dependency.requirements.none? &&
+                      !dependency.top_level? &&
                       TOP_LEVEL_DEPENDENCY_TYPES.include?(dep_type)
         next false if dependency.production? && dep_type == "development"
         next false if !dependency.production? && dep_type == "production"
@@ -634,13 +633,13 @@ module Dependabot
       return true if dep_type == "all"
 
       # Indirect deps don't match top-level type rules (matching allowed_update? behavior)
-      return false if dependency.requirements.none? && TOP_LEVEL_DEPENDENCY_TYPES.include?(dep_type)
+      return false if !dependency.top_level? && TOP_LEVEL_DEPENDENCY_TYPES.include?(dep_type)
 
       case dep_type
       when "production" then dependency.production?
       when "development" then !dependency.production?
-      when "direct" then dependency.requirements.any?
-      when "indirect" then dependency.requirements.none?
+      when "direct" then dependency.top_level?
+      when "indirect" then !dependency.top_level?
       else true
       end
     end

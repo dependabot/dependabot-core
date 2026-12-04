@@ -44,6 +44,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       notices: []
     ).tap do |snapshot|
       allow(snapshot).to receive(:add_handled_dependencies)
+      allow(snapshot).to receive(:group_dependencies).with(group).and_return(group_dependencies)
     end
   end
 
