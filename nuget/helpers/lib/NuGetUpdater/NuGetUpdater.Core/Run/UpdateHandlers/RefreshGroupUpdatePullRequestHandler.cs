@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 
+using NuGet.Versioning;
+
 using NuGetUpdater.Core.Run.ApiModel;
 using NuGetUpdater.Core.Updater;
 
@@ -77,6 +79,11 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 g => g.Name.Equals(job.DependencyGroupToRefresh, StringComparison.OrdinalIgnoreCase));
         var groupMatcher = group.GetGroupMatcher();
         var jobDependencies = job.Dependencies.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // A version update refreshes every member of a configured group, as the core updater does, so a dependency
+        // that became updatable after the pull request was opened joins it. New group pull requests aren't raised
+        // while this one is open, so otherwise that dependency would wait until the pull request was closed.
+        var refreshesWholeGroup = job.UpdatingAPullRequest && !job.SecurityUpdatesOnly && !isDynamicSubgroup;
         var updateOperationsPerformed = new List<UpdateOperationBase>();
         var updatedDependencies = new List<ReportedDependency>();
         var updatedDependenciesWithDirectories = new List<ReportedDependencyWithDirectory>();
@@ -99,7 +106,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
             var updateOperationsToPerform = RunWorker.GetUpdateOperations(discoveryResult).ToArray();
             var groupedUpdateOperationsToPerform = updateOperationsToPerform
                 .GroupBy(o => o.Dependency.Name, StringComparer.OrdinalIgnoreCase)
-                .Where(g => jobDependencies.Contains(g.Key))
+                .Where(g => refreshesWholeGroup || jobDependencies.Contains(g.Key))
                 .Where(g => groupMatcher.IsMatch(g.Key))
                 .ToDictionary(g => g.Key, g => g.ToArray(), StringComparer.OrdinalIgnoreCase);
             logger.Info($"Updating dependencies: {string.Join(", ", groupedUpdateOperationsToPerform.Select(g => g.Key).Distinct().OrderBy(d => d, StringComparer.OrdinalIgnoreCase))}");
@@ -111,6 +118,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 var dependencyName = dependencyGroupToUpdate.Key;
                 var relevantDependenciesToUpdate = dependencyGroupToUpdate.Value
                     .Where(o => !job.IsDependencyIgnoredByNameOnly(o.Dependency.Name))
+                    .Where(o => jobDependencies.Contains(o.Dependency.Name) || job.IsUpdatePermitted(o.Dependency))
                     .Select(o => (o.ProjectPath, o.Dependency, RunWorker.GetDependencyInfo(job, o.Dependency, groupMatchers: [groupMatcher], allowCooldown: true)))
                     .ToArray();
 
@@ -130,6 +138,13 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                         continue;
                     }
 
+                    if (!jobDependencies.Contains(dependency.Name) &&
+                        !groupMatcher.IsAllowedByVersion(NuGetVersion.Parse(dependency.Version!), NuGetVersion.Parse(analysisResult.UpdatedVersion)))
+                    {
+                        logger.Info($"Dependency {dependency.Name} skipped for group {group.Name} because update type was not allowed.");
+                        continue;
+                    }
+
                     logger.Info($"Attempting update of {dependency.Name} from {dependency.Version} to {analysisResult.UpdatedVersion} for {projectPath}.");
                     var projectDiscovery = discoveryResult.GetProjectDiscoveryFromPath(projectPath);
                     var updaterResult = await updaterWorker.RunAsync(repoContentsPath.FullName, projectPath, dependency.Name, dependency.Version!, analysisResult.UpdatedVersion, dependency.IsTopLevel);
@@ -137,7 +152,9 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                     {
                         logger.Error($"Error updating {dependency.Name} in {projectPath}: {updaterResult.Error.GetReport()}");
                         await apiHandler.RecordUpdateJobError(updaterResult.Error, logger);
-                        continue;
+
+                        // a partial refresh would drop this dependency and replace the pull request without it
+                        return;
                     }
 
                     if (updaterResult.UpdateOperations.Length == 0)
@@ -188,10 +205,18 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
             group.DependencyNameGroupTarget,
             updatedGroupDirectories);
         var prBody = await PullRequestTextGenerator.GetPullRequestBodyAsync(job, [.. updateOperationsPerformed], [.. updatedDependencies], experimentsManager);
+        // The pull request being refreshed holds `job.Dependencies`. If the refreshed update no longer covers exactly
+        // those dependencies (one is already current on the base branch, another joined the group, or the update now
+        // pins another), the new pull request replaces it, so it has to be closed rather than updated or left open
+        // beside the new one. This mirrors `should_replace_existing_pr?` in the core updater.
+        var updatedDependencyNames = updatedDependenciesWithDirectories
+            .Select(d => d.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var dependenciesChanged = job.UpdatingAPullRequest && !updatedDependencyNames.SetEquals(jobDependencies);
         var existingPullRequest = isDynamicSubgroup
             ? job.GetExistingGroupPullRequestForDependencies(updatedDependenciesWithDirectories, considerVersions: true, group.Name)
             : job.GetExistingPullRequestForDependencies(updatedDependenciesWithDirectories, considerVersions: true);
-        if (existingPullRequest is not null)
+        if (existingPullRequest is not null && !dependenciesChanged)
         {
             await apiHandler.UpdatePullRequest(new UpdatePullRequest()
             {
@@ -209,7 +234,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
             var existingPrButDifferent = isDynamicSubgroup
                 ? job.GetExistingGroupPullRequestForDependencies(updatedDependenciesWithDirectories, considerVersions: false, group.Name)
                 : job.GetExistingPullRequestForDependencies(updatedDependenciesWithDirectories, considerVersions: false);
-            if (existingPrButDifferent is not null)
+            if (existingPrButDifferent is not null || dependenciesChanged)
             {
                 await apiHandler.ClosePullRequest(ClosePullRequest.WithDependenciesChanged(job));
             }

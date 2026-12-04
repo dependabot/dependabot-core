@@ -141,6 +141,13 @@ internal class GroupUpdateAllVersionsHandler : IUpdateHandler
             }
             else
             {
+                if (ShouldDeferToExistingGroupPullRequest(job, group, directoryDiscoveries.Select(d => d.Directory)))
+                {
+                    logger.Info($"Detected existing pull request for the dependency group '{group.Name}'.");
+                    logger.Info("Deferring creation of a new pull request. The existing pull request will update in a separate job.");
+                    continue;
+                }
+
                 var succeeded = await RunEffectiveGroupUpdate(
                     job,
                     group,
@@ -160,6 +167,20 @@ internal class GroupUpdateAllVersionsHandler : IUpdateHandler
                 }
             }
         }
+    }
+
+    // An open pull request for a configured group is kept current by its own refresh job, so a new group pull
+    // request is only raised when there isn't one already. Opening another one whenever the set of updates changed
+    // left the earlier pull request open beside it.
+    internal static bool ShouldDeferToExistingGroupPullRequest(Job job, DependencyGroup group, IEnumerable<string> discoveredDirectories)
+    {
+        if (job.MultiEcosystemUpdate || job.SecurityUpdatesOnly || job.UpdatingAPullRequest)
+        {
+            return false;
+        }
+
+        var existingPullRequest = job.GetExistingGroupPullRequestForGroup(group.Name, discoveredDirectories);
+        return existingPullRequest is not null;
     }
 
     private static async Task<bool> RunEffectiveGroupUpdate(
