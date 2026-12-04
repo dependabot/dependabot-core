@@ -231,6 +231,8 @@ internal static partial class PackagesConfigUpdater
                 // at this point there's no perfect way to determine what the packages path is, but there's a really good chance that
                 // for any given package it looks something like this:
                 //   ..\..\packages\Package.Name.[version]\lib\Tfm\Package.Name.dll
+                // or, with no TFM directory:
+                //   ..\..\packages\Package.Name.[version]\lib\Package.Name.dll
                 var genericHintPathNodes = projectBuildFile.Contents.Descendants().Where(IsHintPathNode).ToArray();
                 if (genericHintPathNodes.Length > 0)
                 {
@@ -295,7 +297,9 @@ internal static partial class PackagesConfigUpdater
         return subpath;
     }
 
-    [GeneratedRegex(@"^(?<PackagesPath>.*)[/\\](?<PackageNameAndVersion>[^/\\]+)[/\\]lib[/\\](?<Tfm>[^/\\]+)[/\\](?<AssemblyName>[^/\\]+)$", RegexOptions.IgnoreCase)]
-    // e.g.,            ..\..\packages      \   Some.Package.1.2.3                \  lib  \   net45           \   Some.Package.dll
+    [GeneratedRegex(@"^(?<PackagesPath>.*)[/\\](?<PackageNameAndVersion>[^/\\]+)[/\\]lib(?:[/\\](?<Tfm>[^/\\]+))?[/\\](?<AssemblyName>[^/\\]+)$", RegexOptions.IgnoreCase)]
+    // e.g.,            ..\..\packages      \   Some.Package.1.2.3                \  lib     \   net45                \   Some.Package.dll
+    // or, for packages with assemblies directly in the lib directory:
+    //                  ..\..\packages      \   Some.Package.1.2.3                \  lib                             \   Some.Package.dll
     private static partial Regex PackageAssemblyHintPathPattern();
 }
