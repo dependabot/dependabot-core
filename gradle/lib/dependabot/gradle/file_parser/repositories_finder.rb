@@ -263,8 +263,6 @@ module Dependabot
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def containing_settings_file
-          return dependency_files.find { |file| SUPPORTED_SETTINGS_FILE_NAMES.include?(file.name) } unless lockfile?
-
           settings_files = dependency_files.select do |file|
             next false unless SUPPORTED_SETTINGS_FILE_NAMES.include?(File.basename(file.name))
 

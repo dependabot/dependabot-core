@@ -104,6 +104,20 @@ module Dependabot
           unavailable_urls << repository_url unless unavailable_urls.include?(repository_url)
         end
 
+        # A connection failure is treated like an unavailable response: it raises for the
+        # base repository and is otherwise recorded so we can raise if no versions were found.
+        sig do
+          params(error: StandardError, repository_url: String, credentials: T::Array[Dependabot::Credential]).void
+        end
+        def record_unreachable_repository(error, repository_url, credentials)
+          Kernel.raise error if central_repo_urls.include?(repository_url)
+          if base_repository_urls(credentials).include?(repository_url)
+            Kernel.raise PrivateSourceTimedOut, repository_url
+          end
+
+          unavailable_urls << repository_url unless unavailable_urls.include?(repository_url)
+        end
+
         # Maven Central, or the registry that replaces it.
         sig { params(credentials: T::Array[Dependabot::Credential]).returns(T::Array[String]) }
         def base_repository_urls(credentials)
@@ -330,6 +344,7 @@ module Dependabot
           @google_version_details ||=
             begin
               response = Dependabot::RegistryClient.get(url: dependency_metadata_url)
+              check_unavailable_response(response, url, credentials)
               Nokogiri::XML(response.body)
             end
 
@@ -344,13 +359,8 @@ module Dependabot
                                  .map { |version| { version: version, source_url: url } }
         rescue Nokogiri::XML::XPath::SyntaxError
           nil
-        rescue Excon::Error::Socket, Excon::Error::Timeout,
-               Excon::Error::TooManyRedirects
-          repository_url = T.must(url)
-          raise if central_repo_urls.include?(repository_url)
-          raise PrivateSourceTimedOut, repository_url if base_repository_urls(credentials).include?(repository_url)
-
-          unavailable_urls << repository_url unless unavailable_urls.include?(repository_url)
+        rescue Excon::Error::Socket, Excon::Error::Timeout, Excon::Error::TooManyRedirects => e
+          record_unreachable_repository(e, Gradle::FileParser::RepositoriesFinder::GOOGLE_MAVEN_REPO, credentials)
           nil
         end
 
@@ -370,12 +380,8 @@ module Dependabot
               Nokogiri::XML(response.body)
             rescue URI::InvalidURIError
               Nokogiri::XML("")
-            rescue Excon::Error::Socket, Excon::Error::Timeout,
-                   Excon::Error::TooManyRedirects
-              repository_url = string_key_value(repository_details, "url")
-              raise if central_repo_urls.include?(repository_url)
-              raise PrivateSourceTimedOut, repository_url if base_repository_urls(credentials).include?(repository_url)
-
+            rescue Excon::Error::Socket, Excon::Error::Timeout, Excon::Error::TooManyRedirects => e
+              record_unreachable_repository(e, string_key_value(repository_details, "url"), credentials)
               Nokogiri::XML("")
             end
         end

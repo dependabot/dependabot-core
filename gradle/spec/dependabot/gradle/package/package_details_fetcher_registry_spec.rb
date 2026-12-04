@@ -157,6 +157,90 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
     end
   end
 
+  context "with a custom repository in pluginManagement" do
+    # rubocop:disable RSpec/ScatteredLet -- Keep Sorbet signatures attached to their lets.
+    sig { returns(String) }
+    let(:internal_repo) { "https://internal.example.com/plugins" }
+
+    sig { returns(T::Array[Dependabot::DependencyFile]) }
+    let(:dependency_files) do
+      super() + [
+        Dependabot::DependencyFile.new(
+          name: "settings.gradle.kts",
+          content: "pluginManagement {\n  repositories {\n    maven(\"#{internal_repo}\")\n  }\n}\n"
+        )
+      ]
+    end
+    # rubocop:enable RSpec/ScatteredLet
+
+    it "raises when the custom repository times out and the replacement registry has no versions" do
+      stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml").to_return(status: 404)
+      stub_request(:get, "#{internal_repo}/#{plugin_path}/maven-metadata.xml").to_raise(Excon::Error::Timeout)
+
+      expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceBadResponse)
+    end
+  end
+
+  context "with a plugin declared in an included build" do
+    # rubocop:disable RSpec/ScatteredLet -- Keep Sorbet signatures attached to their lets.
+    sig { returns(String) }
+    let(:internal_repo) { "https://internal.example.com/plugins" }
+
+    sig { returns(T::Array[Dependabot::DependencyFile]) }
+    let(:dependency_files) do
+      super() + [
+        Dependabot::DependencyFile.new(
+          name: "settings.gradle.kts",
+          content: <<~KOTLIN
+            pluginManagement {
+              repositories {
+                gradlePluginPortal()
+              }
+            }
+            includeBuild("build-logic")
+          KOTLIN
+        ),
+        Dependabot::DependencyFile.new(
+          name: "build-logic/settings.gradle.kts",
+          content: "pluginManagement {\n  repositories {\n    maven(\"#{internal_repo}\")\n  }\n}\n"
+        ),
+        Dependabot::DependencyFile.new(
+          name: "build-logic/build.gradle.kts",
+          content: "plugins {\n  id(\"org.springframework.boot\") version \"2.0.5.RELEASE\"\n}\n"
+        )
+      ]
+    end
+
+    sig { returns(Dependabot::Dependency) }
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "org.springframework.boot",
+        version: "2.0.5.RELEASE",
+        requirements: [{
+          file: "build-logic/build.gradle.kts",
+          requirement: "2.0.5.RELEASE",
+          groups: ["plugins"],
+          source: nil
+        }],
+        package_manager: "gradle"
+      )
+    end
+    # rubocop:enable RSpec/ScatteredLet
+
+    it "queries the included build's pluginManagement repositories" do
+      stub_request(:get, "#{private_repo}/#{plugin_path}/maven-metadata.xml").to_return(status: 404)
+      stub_request(:get, "#{internal_repo}/#{plugin_path}/maven-metadata.xml")
+        .to_return(status: 200, body: plugin_metadata)
+      stub_request(:get, "#{internal_repo}/#{plugin_path}/").to_return(status: 200, body: "")
+
+      versions = fetcher.fetch_available_versions
+
+      expect(versions).not_to be_empty
+      expect(versions.map { |version| version[:source_url] }.uniq).to eq([internal_repo])
+      expect(WebMock).not_to have_requested(:any, %r{https://plugins\.gradle\.org/})
+    end
+  end
+
   context "when Google Maven is the replacement registry" do
     sig { returns(String) }
     let(:private_repo) { "https://maven.google.com" }
@@ -167,18 +251,30 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
 
       expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceTimedOut)
     end
+
+    it "raises a registry error when Google Maven returns a server error" do
+      stub_request(:get, "https://maven.google.com/org/springframework/boot/group-index.xml")
+        .to_return(status: 503, body: "Service Unavailable")
+
+      expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::RegistryError)
+    end
   end
 
   context "with a regular dependency" do
+    # rubocop:disable RSpec/ScatteredLet -- Keep Sorbet signatures attached to their lets.
+    sig { returns(String) }
+    let(:dependency_file_name) { "build.gradle" }
+
     sig { returns(Dependabot::Dependency) }
     let(:dependency) do
       Dependabot::Dependency.new(
         name: "com.google.guava:guava",
         version: "23.3-jre",
-        requirements: [{ file: "build.gradle", requirement: "23.3-jre", groups: [], source: nil }],
+        requirements: [{ file: dependency_file_name, requirement: "23.3-jre", groups: [], source: nil }],
         package_manager: "gradle"
       )
     end
+    # rubocop:enable RSpec/ScatteredLet
 
     before do
       stub_request(:get, "#{private_repo}/com/google/guava/guava/maven-metadata.xml")
@@ -198,6 +294,57 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
         .to_raise(Excon::Error::Socket.new(Errno::ECONNREFUSED.new))
 
       expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceTimedOut)
+    end
+
+    context "when declared in an included build" do
+      # rubocop:disable RSpec/ScatteredLet -- Keep Sorbet signatures attached to their lets.
+      sig { returns(String) }
+      let(:dependency_file_name) { "build-logic/library/build.gradle.kts" }
+
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:dependency_files) do
+        super() + [
+          Dependabot::DependencyFile.new(
+            name: "settings.gradle.kts",
+            content: <<~KOTLIN
+              dependencyResolutionManagement {
+                repositories {
+                  maven("https://root.example.com")
+                }
+              }
+              includeBuild("build-logic")
+            KOTLIN
+          ),
+          Dependabot::DependencyFile.new(
+            name: "build-logic/settings.gradle.kts",
+            content: <<~KOTLIN
+              dependencyResolutionManagement {
+                repositories {
+                  maven("https://included.example.com")
+                }
+              }
+            KOTLIN
+          ),
+          Dependabot::DependencyFile.new(name: dependency_file_name, content: "")
+        ]
+      end
+      # rubocop:enable RSpec/ScatteredLet
+
+      it "uses only the included build's settings repositories" do
+        path = "com/google/guava/guava"
+        included_repo = "https://included.example.com"
+        stub_request(:get, "#{private_repo}/#{path}/maven-metadata.xml").to_return(status: 404)
+        stub_request(:get, "#{included_repo}/#{path}/maven-metadata.xml")
+          .to_return(status: 200, body: fixture("maven_central_metadata", "with_release.xml"))
+        stub_request(:get, "#{included_repo}/#{path}/").to_return(status: 200, body: "")
+        stub_request(:get, %r{https://root\.example\.com/}).to_return(status: 404)
+
+        versions = fetcher.fetch_available_versions
+
+        expect(versions).not_to be_empty
+        expect(versions.map { |version| version[:source_url] }.uniq).to eq([included_repo])
+        expect(WebMock).not_to have_requested(:any, %r{https://root\.example\.com/})
+      end
     end
 
     context "with Google Maven in dependencyResolutionManagement" do
