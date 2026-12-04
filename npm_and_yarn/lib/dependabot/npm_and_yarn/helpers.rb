@@ -137,6 +137,7 @@ module Dependabot
       PNPM_V8 = 8
       PNPM_V7 = 7
       PNPM_V6 = 6
+      PNPM_V12 = 12
       PNPM_DEFAULT_VERSION = PNPM_V10
       PNPM_FALLBACK_VERSION = PNPM_V6
 
@@ -422,6 +423,7 @@ module Dependabot
 
         pnpm_lockfile_version = pnpm_lockfile_version_str.to_f
 
+        return PNPM_V12 if pnpm_lockfile_version >= 13.0
         return PNPM_V10 if pnpm_lockfile_version >= 9.0
         return PNPM_V8 if pnpm_lockfile_version >= 6.0
         return PNPM_V7 if pnpm_lockfile_version >= 5.4
@@ -1366,10 +1368,13 @@ module Dependabot
 
       sig { params(pnpm_lock: DependencyFile).returns(T.nilable(String)) }
       def self.pnpm_lockfile_version(pnpm_lock)
-        match = T.must(pnpm_lock.content).match(/^lockfileVersion: ['"]?(?<version>[\d.]+)/)
-        return match[:version] if match
+        documents = T.cast(YAML.safe_load_stream(T.must(pnpm_lock.content)), T::Array[Object])
+        lockfile = documents.reverse.find do |document|
+          document.is_a?(Hash) && document.key?("lockfileVersion")
+        end
+        return unless lockfile
 
-        nil
+        T.cast(lockfile, T::Hash[String, Object])["lockfileVersion"]&.to_s
       end
 
       sig { params(dependency_set: Dependabot::FileParsers::Base::DependencySet).returns(T::Array[Dependency]) }

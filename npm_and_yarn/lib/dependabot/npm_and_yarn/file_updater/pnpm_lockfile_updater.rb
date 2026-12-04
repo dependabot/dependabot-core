@@ -613,8 +613,8 @@ module Dependabot
         # The entries for a dependency in the importer of a manifest, or in every importer when there is no manifest
         sig { params(lockfile: T::Hash[String, Object], name: String, file_name: T.nilable(String)).returns(T::Array[Object]) }
         def importer_entries(lockfile, name, file_name)
-          importers = if lockfile.key?("importers")
-                        all = mapping(lockfile["importers"])
+          importers = if lockfile.key?("importers") || lockfile.key?("projects")
+                        all = mapping(lockfile["importers"] || lockfile["projects"])
                         file_name ? [all[Pathname.new(file_name).dirname.to_s]].compact : all.values
                       else
                         [lockfile]

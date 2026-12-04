@@ -211,6 +211,14 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser::LockfileParser do
           expect(dependencies.map(&:name)).to include("@sentry/node")
         end
       end
+
+      context "when dealing with v13 format" do
+        let(:dependency_files) { project_dependency_files("pnpm/v13_format") }
+
+        it "parses dependencies properly" do
+          expect(dependencies.map(&:name)).to include("is-number")
+        end
+      end
     end
 
     context "when dealing with npm lockfiles" do

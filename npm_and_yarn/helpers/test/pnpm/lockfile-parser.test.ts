@@ -1,4 +1,5 @@
 import { parseLockfile } from "../../lib/pnpm/index.js";
+import * as dependencyPath from "@pnpm/dependency-path";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -28,6 +29,219 @@ describe("generates an updated pnpm lock for the original file", () => {
     const result = await parseLockfile(tempDir);
 
     expect(result.length).toEqual(398);
+  });
+
+  it("that uses the v13 lockfile format", async () => {
+    fs.writeFileSync(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      `{
+  "lockfileVersion": "13.0",
+  "projects": {
+    ".": {
+      "dependencies": {
+        "is-number": "7.0.0",
+      },
+    },
+  },
+  "packages": {
+    "is-number@7.0.0": {
+      "integrity": "sha512-41Cifkg6e8TylSpdtTpeLVMqvSBEVzTttHvERD741+pnZ8ANv0004MRL43QKPDlK9cGvNp6NZWZUBlbGXYxxng==",
+      "engines": {"node": ">=0.12.0"},
+    },
+  },
+}`,
+      "utf8"
+    );
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual([
+      {
+        name: "is-number",
+        version: "7.0.0",
+        resolved: undefined,
+        dev: false,
+        specifiers: ["7.0.0"],
+        aliased: false,
+      },
+    ]);
+  });
+
+  it("that normalizes ranged and aliased v13 project entries", async () => {
+    fs.writeFileSync(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      `{
+  "lockfileVersion": "13.0",
+  "projects": {
+    ".": {
+      "dependencies": {
+        "is-number": {"specifier": "^7.0.0", "version": "7.0.0"},
+        "my-number": {"specifier": "npm:is-number@^7.0.0", "version": "7.0.0"}
+      },
+      "devDependencies": {
+        "only-dev": {"specifier": "^1.0.0", "version": "1.0.0"}
+      }
+    }
+  },
+  "packages": {
+    "is-number@7.0.0": {
+      "integrity": "sha512-v13",
+      "dependencies": {}
+    },
+    "only-dev@1.0.0": {
+      "integrity": "sha512-v13-dev"
+    }
+  }
+}`,
+      "utf8"
+    );
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "is-number",
+          version: "7.0.0",
+          dev: false,
+          specifiers: expect.arrayContaining([
+            "^7.0.0",
+            "npm:is-number@^7.0.0",
+          ]),
+        }),
+        expect.objectContaining({
+          name: "only-dev",
+          version: "1.0.0",
+          dev: true,
+        }),
+      ])
+    );
+  });
+
+  it("only assigns v13 project specifiers to their package and resolved version", async () => {
+    fs.writeFileSync(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      `{
+  "lockfileVersion": "13.0",
+  "projects": {
+    ".": {
+      "dependencies": {
+        "chalk": {"specifier": "1.0.0", "version": "1.0.0"},
+        "unrelated": {"specifier": "2.0.0", "version": "2.0.0"},
+        "only-exact": {"specifier": "3.0.0"}
+      }
+    }
+  },
+  "packages": {
+    "chalk@1.0.0": {},
+    "chalk@2.0.0": {},
+    "unrelated@2.0.0": {},
+    "only-exact@3.0.0": {},
+    "only-exact@4.0.0": {}
+  }
+}`,
+      "utf8"
+    );
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "chalk",
+          version: "1.0.0",
+          specifiers: ["1.0.0"],
+        }),
+        expect.objectContaining({
+          name: "chalk",
+          version: "2.0.0",
+          specifiers: [],
+        }),
+        expect.objectContaining({
+          name: "unrelated",
+          version: "2.0.0",
+          specifiers: ["2.0.0"],
+        }),
+        expect.objectContaining({
+          name: "only-exact",
+          version: "3.0.0",
+          specifiers: ["3.0.0"],
+        }),
+        expect.objectContaining({
+          name: "only-exact",
+          version: "4.0.0",
+          specifiers: [],
+        }),
+      ])
+    );
+  });
+
+  it("traverses a shared dependency graph once for each dependency type", async () => {
+    const packageCount = 30;
+    const projectCount = 40;
+    const packages = Object.fromEntries(
+      Array.from({ length: packageCount }, (_, index) => [
+        `pkg-${index}@1.0.0`,
+        index + 1 < packageCount
+          ? { dependencies: { [`pkg-${index + 1}`]: "1.0.0" } }
+          : {},
+      ])
+    );
+    const projects = Object.fromEntries(
+      Array.from({ length: projectCount }, (_, index) => [
+        `packages/project-${index}`,
+        { devDependencies: { "pkg-0": "1.0.0" } },
+      ])
+    );
+    fs.writeFileSync(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      JSON.stringify({ lockfileVersion: "13.0", projects, packages }),
+      "utf8"
+    );
+
+    const parseDependencyPath = jest.spyOn(dependencyPath, "parse");
+    try {
+      await parseLockfile(tempDir);
+      expect(parseDependencyPath.mock.calls.length).toBeLessThan(200);
+    } finally {
+      parseDependencyPath.mockRestore();
+    }
+  });
+
+  it("traverses aliased v13 project roots using the target package name", async () => {
+    fs.writeFileSync(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      `{
+  "lockfileVersion": "13.0",
+  "projects": {
+    ".": {
+      "devDependencies": {
+        "tool": {"specifier": "npm:eslint@9.0.0"}
+      }
+    }
+  },
+  "packages": {
+    "eslint@9.0.0": {
+      "dependencies": {"debug": "4.0.0"}
+    },
+    "debug@4.0.0": {}
+  }
+}`,
+      "utf8"
+    );
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "eslint",
+          version: "9.0.0",
+          dev: true,
+        }),
+        expect.objectContaining({
+          name: "debug",
+          version: "4.0.0",
+          dev: true,
+        }),
+      ])
+    );
   });
 
   it("that contains only dev dependencies but no (prod) dependencies", async () => {

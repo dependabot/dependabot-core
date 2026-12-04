@@ -102,6 +102,19 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser::PnpmLock do
         end
       end
 
+      context "with duplicate v13 records and matching specifiers" do
+        let(:helper_result) do
+          [
+            record.merge("version" => "1.0.0", "specifiers" => ["^1.0.0"]),
+            record.merge("version" => "2.0.0", "specifiers" => ["^2.0.0"])
+          ]
+        end
+
+        it "selects the locked version matching the requested requirement" do
+          expect(lockfile.details("chalk", "^2.0.0", nil)).to have_attributes(version: "2.0.0")
+        end
+      end
+
       context "with an empty helper result" do
         let(:helper_result) { [] }
 

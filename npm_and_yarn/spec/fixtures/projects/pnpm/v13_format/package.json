@@ -1,0 +1,9 @@
+{
+  "name": "pnpm-v13-lockfile",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@12.21.0",
+  "dependencies": {
+    "is-number": "7.0.0"
+  }
+}

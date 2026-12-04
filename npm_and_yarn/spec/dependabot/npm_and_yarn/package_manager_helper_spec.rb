@@ -151,6 +151,8 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
           .with("pnpm@7", env: nil).and_return("7.33.7")
         allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_version)
           .with("pnpm", env: nil).and_return("12.9.1")
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_version)
+          .with("pnpm@12", env: nil).and_return("12.9.1")
       end
 
       context "when the lockfile is older than the default pnpm can read" do
@@ -174,6 +176,40 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
 
         it "reports the default pnpm" do
           expect(helper.package_manager.version.to_s).to eq("12.9.1")
+        end
+      end
+
+      context "when the lockfile uses quoted v13 key and value" do
+        let(:pnpm_lockfile) do
+          instance_double(
+            Dependabot::DependencyFile,
+            name: "pnpm-lock.yaml",
+            content: %({"lockfileVersion": "13.0", "projects": {}})
+          )
+        end
+
+        it "detects pnpm 12 instead of falling back to pnpm 6" do
+          expect(helper.package_manager.detected_version).to eq("12")
+        end
+      end
+
+      context "when an environment document precedes the v13 project document" do
+        let(:pnpm_lockfile) do
+          instance_double(
+            Dependabot::DependencyFile,
+            name: "pnpm-lock.yaml",
+            content: <<~LOCKFILE
+              ---
+              lockfileVersion: "9.0"
+              projects: {}
+              ---
+              {"lockfileVersion": "13.0", "projects": {}}
+            LOCKFILE
+          )
+        end
+
+        it "detects the project document's pnpm version" do
+          expect(helper.package_manager.detected_version).to eq("12")
         end
       end
 

@@ -41,15 +41,21 @@ module Dependabot
             # pnpm dependencies are already resolved: {"name": "version"}
             # Strip any peer metadata suffixes like "7.49.0(react@18.2.0)"
             resolved_children = children.filter_map do |child_name, child_version|
-              clean_version = child_version.to_s.sub(/\(.*\)$/, "")
-              next if clean_version.empty?
-
-              "#{child_name}@#{clean_version}"
+              resolved_child(child_name, child_version)
             end
 
             rels[name_version] ||= []
             rels[name_version].concat(resolved_children).uniq!
           end
+        end
+
+        sig { params(child_name: String, child_version: Object).returns(T.nilable(String)) }
+        def resolved_child(child_name, child_version)
+          resolved = child_version.is_a?(Hash) ? child_version["version"] : child_version
+          clean_version = resolved.to_s.sub(/\(.*\)$/, "")
+          return if clean_version.empty?
+
+          "#{child_name}@#{clean_version}"
         end
       end
     end
