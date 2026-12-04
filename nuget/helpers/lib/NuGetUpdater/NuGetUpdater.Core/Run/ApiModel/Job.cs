@@ -168,7 +168,8 @@ public sealed record Job
             .ToHashSet(StringComparer.Ordinal);
         return ExistingGroupPullRequests.FirstOrDefault(pr =>
         {
-            if (!pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.OrdinalIgnoreCase))
+            // group names are case-sensitive, so `Backend` and `backend` are separate groups
+            if (!pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.Ordinal))
             {
                 return false;
             }
