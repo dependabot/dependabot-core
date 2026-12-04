@@ -155,6 +155,45 @@ public sealed record Job
         return GetExistingPullRequestForDependencies(dependencies, considerVersions, dependencyGroupName, matchGroupName: true, treatEmptyDirectoryAsWildcard: false);
     }
 
+    /// <summary>
+    /// Finds an open pull request for the named dependency group, regardless of which dependencies or versions it
+    /// contains. A pull request whose dependencies all report a directory only counts when those directories are
+    /// within <paramref name="jobDirectories"/>; one without directory information always counts. This mirrors
+    /// <c>find_existing_group_pr</c> in the core updater.
+    /// </summary>
+    public GroupPullRequest? GetExistingGroupPullRequestForGroup(string dependencyGroupName, IEnumerable<string> jobDirectories)
+    {
+        var normalizedJobDirectories = jobDirectories
+            .Select(NormalizeDirectory)
+            .ToHashSet(StringComparer.Ordinal);
+        return ExistingGroupPullRequests.FirstOrDefault(pr =>
+        {
+            if (!pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            if (pr.Dependencies.Any(d => d.Directory is null))
+            {
+                // older pull requests didn't record directories
+                return true;
+            }
+
+            return pr.Dependencies.All(d => normalizedJobDirectories.Contains(NormalizeDirectory(d.Directory!)));
+        });
+    }
+
+    private static string NormalizeDirectory(string directory)
+    {
+        var normalized = directory.Replace('\\', '/').TrimEnd('/');
+        if (!normalized.StartsWith('/'))
+        {
+            normalized = $"/{normalized}";
+        }
+
+        return normalized;
+    }
+
     private Tuple<string?, ImmutableArray<PullRequestDependency>>? GetExistingPullRequestForDependencies(
         IEnumerable<ReportedDependencyWithDirectory> dependencies,
         bool considerVersions,
