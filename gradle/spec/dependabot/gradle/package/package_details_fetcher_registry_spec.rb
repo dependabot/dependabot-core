@@ -169,6 +169,80 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
     end
   end
 
+  context "with a regular dependency" do
+    sig { returns(Dependabot::Dependency) }
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "com.google.guava:guava",
+        version: "23.3-jre",
+        requirements: [{ file: "build.gradle", requirement: "23.3-jre", groups: [], source: nil }],
+        package_manager: "gradle"
+      )
+    end
+
+    before do
+      stub_request(:get, "#{private_repo}/com/google/guava/guava/maven-metadata.xml")
+        .to_return(status: 200, body: fixture("maven_central_metadata", "with_release.xml"))
+      stub_request(:get, "#{private_repo}/com/google/guava/guava/").to_return(status: 200, body: "")
+    end
+
+    it "surfaces a timeout from the replacement registry" do
+      stub_request(:get, "#{private_repo}/com/google/guava/guava/maven-metadata.xml")
+        .to_raise(Excon::Error::Timeout)
+
+      expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceTimedOut)
+    end
+
+    it "surfaces a connection failure from the replacement registry" do
+      stub_request(:get, "#{private_repo}/com/google/guava/guava/maven-metadata.xml")
+        .to_raise(Excon::Error::Socket.new(Errno::ECONNREFUSED.new))
+
+      expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceTimedOut)
+    end
+
+    context "with Google Maven in dependencyResolutionManagement" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:dependency_files) do
+        super() + [
+          Dependabot::DependencyFile.new(
+            name: "settings.gradle.kts",
+            content: "dependencyResolutionManagement {\n  repositories {\n    google()\n  }\n}\n"
+          )
+        ]
+      end
+
+      before do
+        stub_request(:get, "https://maven.google.com/com/google/guava/group-index.xml")
+          .to_raise(Excon::Error::Timeout)
+      end
+
+      it "continues with the replacement registry when Google Maven times out" do
+        versions = fetcher.fetch_available_versions
+
+        expect(versions).not_to be_empty
+        expect(versions.map { |version| version[:source_url] }.uniq).to eq([private_repo])
+      end
+
+      it "raises when Google Maven times out and the replacement registry has no versions" do
+        stub_request(:get, "#{private_repo}/com/google/guava/guava/maven-metadata.xml").to_return(status: 404)
+
+        expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceBadResponse)
+      end
+    end
+
+    context "when Google Maven is the replacement registry" do
+      sig { returns(String) }
+      let(:private_repo) { "https://maven.google.com" }
+
+      it "surfaces a timeout from Google Maven" do
+        stub_request(:get, "https://maven.google.com/com/google/guava/group-index.xml")
+          .to_raise(Excon::Error::Timeout)
+
+        expect { fetcher.fetch_available_versions }.to raise_error(Dependabot::PrivateSourceTimedOut)
+      end
+    end
+  end
+
   it "uses the replacement registry for POM release-date fallback" do
     pom_url = "#{private_repo}/#{plugin_path}/2.0.5.RELEASE/org.springframework.boot.gradle.plugin-2.0.5.RELEASE.pom"
     stub_request(:head, pom_url)
