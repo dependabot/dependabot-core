@@ -209,7 +209,15 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
             var existingPrButDifferent = isDynamicSubgroup
                 ? job.GetExistingGroupPullRequestForDependencies(updatedDependenciesWithDirectories, considerVersions: false, group.Name)
                 : job.GetExistingPullRequestForDependencies(updatedDependenciesWithDirectories, considerVersions: false);
-            if (existingPrButDifferent is not null)
+
+            // The pull request being refreshed holds `job.Dependencies`. If the refreshed update no longer covers
+            // exactly those dependencies (one is already current on the base branch, or the update now pins another),
+            // the new pull request replaces it, so it has to be closed rather than left open beside the new one.
+            var updatedDependencyNames = updatedDependenciesWithDirectories
+                .Select(d => d.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var dependenciesChanged = job.UpdatingAPullRequest && !updatedDependencyNames.SetEquals(jobDependencies);
+            if (existingPrButDifferent is not null || dependenciesChanged)
             {
                 await apiHandler.ClosePullRequest(ClosePullRequest.WithDependenciesChanged(job));
             }
