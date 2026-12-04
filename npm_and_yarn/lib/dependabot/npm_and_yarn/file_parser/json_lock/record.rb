@@ -116,6 +116,12 @@ module Dependabot
             object_value(object.fetch("dependencies", {}), "#{@context}.dependencies").keys
           end
 
+          sig { returns(T::Boolean) }
+          def graph_version_present?
+            value = object["version"]
+            !value.nil? && value != ""
+          end
+
           sig { params(name: String).returns(T.nilable(Record)) }
           def legacy_entry(name)
             dependencies = object["dependencies"]

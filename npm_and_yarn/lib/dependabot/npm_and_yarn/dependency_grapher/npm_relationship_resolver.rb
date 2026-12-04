@@ -46,12 +46,12 @@ module Dependabot
             children = details.graph_dependency_names
             next if children.empty?
 
-            version = details.version
-            next if version.nil? || version.empty?
+            next unless details.graph_version_present?
 
             resolved = resolve_v3_children(packages, path, children)
             next if resolved.empty?
 
+            version = T.must(details.version)
             package_name = details.name || path.split("node_modules/").last.to_s
             rels["#{package_name}@#{version}"] = resolved
           end
@@ -117,11 +117,13 @@ module Dependabot
             nested = details.graph_entries("dependencies")
             next if nested.empty?
 
-            version = details.version
-            next if version.nil? || version.empty?
+            next unless details.graph_version_present?
 
             children = resolve_v1_children(nested)
-            rels["#{name}@#{version}"] = children unless children.empty?
+            unless children.empty?
+              version = T.must(details.version)
+              rels["#{name}@#{version}"] = children
+            end
             rels.merge!(build_v1_relationships(details))
           end
         end

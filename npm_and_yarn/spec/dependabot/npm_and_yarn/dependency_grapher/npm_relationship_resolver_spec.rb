@@ -141,6 +141,129 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::NpmRelationshipResolve
     end
   end
 
+  context "with a modern malformed parent version" do
+    # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) { { "packages" => packages } }
+
+    sig { returns(Object) }
+    let(:parent_version) { 42 }
+
+    sig { returns(T::Hash[String, Object]) }
+    let(:packages) do
+      {
+        "node_modules/kept" => { "version" => "1.0", "dependencies" => { "child" => "*" } },
+        "node_modules/child" => { "version" => "2.0" },
+        "node_modules/unused" => { "version" => parent_version, "dependencies" => { "missing" => "*" } }
+      }
+    end
+    # rubocop:enable RSpec/ScatteredLet
+
+    it "keeps valid relationships when every child of the malformed row is missing" do
+      expect(relationships).to eq("kept@1.0" => ["child@2.0"])
+    end
+
+    context "with a versionless child" do
+      before { packages["node_modules/missing"] = {} }
+
+      it "skips a parent version that would not be emitted" do
+        expect(relationships).to eq("kept@1.0" => ["child@2.0"])
+      end
+    end
+
+    context "without a parent version" do
+      sig { returns(Object) }
+      let(:parent_version) { nil }
+
+      before { packages["node_modules/missing"] = { "version" => false } }
+
+      it "skips the parent before decoding its child" do
+        expect(relationships).to eq("kept@1.0" => ["child@2.0"])
+      end
+    end
+
+    context "with an empty parent version" do
+      sig { returns(Object) }
+      let(:parent_version) { "" }
+
+      before { packages["node_modules/missing"] = { "version" => false } }
+
+      it "skips the parent before decoding its child" do
+        expect(relationships).to eq("kept@1.0" => ["child@2.0"])
+      end
+    end
+
+    context "with a usable child" do
+      before { packages["node_modules/missing"] = { "version" => "4.0" } }
+
+      it "still reports a malformed parent version that would be emitted" do
+        expect { relationships }
+          .to raise_error(Dependabot::DependencyFileNotParseable, /unused.*version/) do |error|
+          expect(error.file_path).to eq(lockfile.path)
+        end
+      end
+    end
+  end
+
+  context "with a legacy malformed parent version" do
+    # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+    sig { returns(Object) }
+    let(:parent_version) { 42 }
+
+    sig { returns(T::Hash[String, Object]) }
+    let(:child_data) { {} }
+
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) do
+      {
+        "dependencies" => {
+          "kept" => { "version" => "1.0", "dependencies" => { "child" => { "version" => "2.0" } } },
+          "unused" => { "version" => parent_version, "dependencies" => { "missing" => child_data } }
+        }
+      }
+    end
+    # rubocop:enable RSpec/ScatteredLet
+
+    it "keeps valid relationships when every child of the malformed row is skipped" do
+      expect(relationships).to eq("kept@1.0" => ["child@2.0"])
+    end
+
+    context "with malformed descendants" do
+      sig { returns(T::Hash[String, Object]) }
+      let(:child_data) { { "version" => false, "dependencies" => { "leaf" => { "version" => "3.0" } } } }
+
+      context "without a parent version" do
+        sig { returns(Object) }
+        let(:parent_version) { nil }
+
+        it "skips the parent without decoding or recursing into its descendants" do
+          expect(relationships).to eq("kept@1.0" => ["child@2.0"])
+        end
+      end
+
+      context "with an empty parent version" do
+        sig { returns(Object) }
+        let(:parent_version) { "" }
+
+        it "skips the parent without decoding or recursing into its descendants" do
+          expect(relationships).to eq("kept@1.0" => ["child@2.0"])
+        end
+      end
+    end
+
+    context "with a usable child" do
+      sig { returns(T::Hash[String, Object]) }
+      let(:child_data) { { "version" => "4.0" } }
+
+      it "still reports a malformed parent version that would be emitted" do
+        expect { relationships }
+          .to raise_error(Dependabot::DependencyFileNotParseable, /unused.*version/) do |error|
+          expect(error.file_path).to eq(lockfile.path)
+        end
+      end
+    end
+  end
+
   context "with a non-object nearest child" do
     sig { returns(T::Hash[String, Object]) }
     let(:data) do
