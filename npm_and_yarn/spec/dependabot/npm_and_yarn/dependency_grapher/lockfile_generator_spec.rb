@@ -182,6 +182,33 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::LockfileGenerator do
             fingerprint: "install --lockfile-only --ignore-scripts"
           )
       end
+
+      # Helpers decides from its dependency files whether pnpm ignores an ancestor workspace, so files left by an
+      # earlier job for a sub-directory without a workspace must not apply to this one
+      context "when an earlier job on this thread was for a sub-directory" do
+        before do
+          Dependabot::NpmAndYarn::Helpers.dependency_files = [
+            Dependabot::DependencyFile.new(name: "package.json", content: "{}", directory: "/frontend")
+          ]
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_return("")
+          allow(File).to receive(:exist?).and_call_original
+          allow(File).to receive(:exist?).with("pnpm-lock.yaml").and_return(true)
+          allow(File).to receive(:read).and_call_original
+          allow(File).to receive(:read).with("pnpm-lock.yaml").and_return("")
+        end
+
+        after { Dependabot::NpmAndYarn::Helpers.dependency_files = nil }
+
+        it "runs pnpm for this job's directory" do
+          generator.generate
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install --lockfile-only --ignore-scripts",
+            fingerprint: "pnpm install --lockfile-only --ignore-scripts",
+            env: anything
+          )
+        end
+      end
     end
   end
 
