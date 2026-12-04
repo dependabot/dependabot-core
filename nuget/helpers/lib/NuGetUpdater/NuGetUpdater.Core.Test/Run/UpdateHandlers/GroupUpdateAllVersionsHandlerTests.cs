@@ -1711,10 +1711,11 @@ public class GroupUpdateAllVersionsHandlerTests : UpdateHandlersTestsBase
     }
 
     [Theory]
-    [InlineData("/src", false)] // existing pull request for this directory; its own refresh job keeps it current
-    [InlineData(null, false)] // existing pull request from before directories were recorded
-    [InlineData("/other", true)] // existing pull request belongs to a different directory
-    public async Task ExistingGroupPullRequestWithDifferentUpdatesDefersCreation(string? existingPullRequestDirectory, bool expectPullRequest)
+    [InlineData("test-group", "/src", false)] // existing pull request for this directory; its own refresh job keeps it current
+    [InlineData("test-group", null, false)] // existing pull request from before directories were recorded
+    [InlineData("test-group", "/other", true)] // existing pull request belongs to a different directory
+    [InlineData("Test-Group", "/src", true)] // group names are case-sensitive, so this pull request is for another group
+    public async Task ExistingGroupPullRequestWithDifferentUpdatesDefersCreation(string existingPullRequestGroupName, string? existingPullRequestDirectory, bool expectPullRequest)
     {
         // the existing group pull request is for an older version than the one now available; another pull request
         // for the same group must not be opened next to it
@@ -1790,7 +1791,7 @@ public class GroupUpdateAllVersionsHandlerTests : UpdateHandlersTestsBase
                 ExistingGroupPullRequests = [
                     new()
                     {
-                        DependencyGroupName = "test-group",
+                        DependencyGroupName = existingPullRequestGroupName,
                         Dependencies = [
                             new()
                             {
