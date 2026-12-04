@@ -1864,4 +1864,82 @@ RSpec.describe Dependabot::Python::FileParser do
       expect(by_name.fetch("graph-leaf").requirements).to eq([])
     end
   end
+
+  describe "parse in a security update job" do
+    subject(:dependencies) { parser.parse }
+
+    let(:wheels) { File.expand_path("../../fixtures/pip_dry_run/wheels", __dir__) }
+    let(:requirements) do
+      Dependabot::DependencyFile.new(
+        name: "requirements.txt",
+        content: "--no-index\n--find-links #{wheels}\ngraph-app==1.0.0\ngraph-leaf>=1\n"
+      )
+    end
+    let(:python_version) do
+      Dependabot::DependencyFile.new(
+        name: ".python-version",
+        content: "#{Dependabot::Python::Language::PRE_INSTALLED_HIGHEST_VERSION}\n"
+      )
+    end
+    let(:security_updates_only) { true }
+    let(:parser) do
+      described_class.new(
+        dependency_files: [requirements, python_version],
+        source: source,
+        credentials: [],
+        options: { security_updates_only: security_updates_only }
+      )
+    end
+    let(:by_name) { dependencies.to_h { |dep| [dep.name, dep] } }
+
+    before do
+      Dependabot::Experiments.register(:pip_dry_run_parser, true)
+      Dependabot::Experiments.register(:pip_transitive_hoisting, true)
+    end
+
+    it "adds the transitive packages pip installs, with the roots that install them" do
+      expect(by_name.fetch("graph-lib")).to have_attributes(
+        version: "2.0.0",
+        requirements: [],
+        subdependency_metadata: [{ root: "requirements.txt" }]
+      )
+    end
+
+    it "keeps the static read of declared packages" do
+      expect(by_name.fetch("graph-leaf").version).to be_nil
+      expect(by_name.fetch("graph-leaf").requirements.map { |r| r[:requirement] }).to eq([">=1"])
+    end
+
+    context "when the job isn't security updates only" do
+      let(:security_updates_only) { false }
+
+      it "only reports declared packages" do
+        expect(by_name.keys).to contain_exactly("graph-app", "graph-leaf")
+      end
+    end
+  end
+
+  describe "parse with Dependabot security pins" do
+    subject(:by_name) { parser.parse.to_h { |dep| [dep.name, dep] } }
+
+    let(:requirements_body) do
+      "requests==2.0.0\nurllib3==1.26.18  #{Dependabot::Python::FileParser::SECURITY_PIN_COMMENT}\n"
+    end
+    let(:experiment_enabled) { true }
+
+    before { Dependabot::Experiments.register(:pip_transitive_hoisting, experiment_enabled) }
+
+    it "tags the pinned requirement" do
+      expect(by_name.fetch("urllib3").requirements.first[:metadata]).to eq(security_pin: true)
+      expect(by_name.fetch("requests").requirements.first[:metadata]).to be_nil
+    end
+
+    context "when the experiment is disabled" do
+      let(:experiment_enabled) { false }
+
+      it "doesn't tag the requirement" do
+        expect(by_name.fetch("urllib3").requirements.first[:metadata]).to be_nil
+      end
+    end
+  end
 end

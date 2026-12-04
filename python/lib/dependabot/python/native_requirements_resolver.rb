@@ -99,6 +99,12 @@ module Dependabot
         )
       end
 
+      # What pip installs for one root. Raises when pip can't resolve it.
+      sig { params(root: String).returns(T::Array[Dependabot::Dependency]) }
+      def installed_dependencies(root)
+        in_dependency_directory { pip_dry_run.run(root).map { |entry| installed_dependency(entry, root) } }
+      end
+
       private
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -180,12 +186,23 @@ module Dependabot
           .returns([T::Array[Dependabot::Dependency], T::Hash[String, T::Array[String]]])
       end
       def resolve_root(root)
+        in_dependency_directory do
+          installs = pip_dry_run.run(root)
+          [installs.map { |entry| installed_dependency(entry, root) }, report_relationships]
+        end
+      end
+
+      sig do
+        type_parameters(:R)
+          .params(block: T.proc.returns(T.type_parameter(:R)))
+          .returns(T.type_parameter(:R))
+      end
+      def in_dependency_directory(&block)
         SharedHelpers.in_a_temporary_directory do
           SharedHelpers.with_git_configured(credentials: credentials) do
             write_dependency_files
             language_version_manager.install_required_python
-            installs = pip_dry_run.run(root)
-            [installs.map { |entry| installed_dependency(entry) }, report_relationships]
+            yield
           end
         end
       end
@@ -220,8 +237,8 @@ module Dependabot
         File.write(".python-version", language_version_manager.python_major_minor)
       end
 
-      sig { params(entry: Object).returns(Dependabot::Dependency) }
-      def installed_dependency(entry)
+      sig { params(entry: Object, root: String).returns(Dependabot::Dependency) }
+      def installed_dependency(entry, root)
         metadata = entry.is_a?(Hash) ? T.let(entry["metadata"], Object) : nil
         name = metadata.is_a?(Hash) ? T.let(metadata["name"], Object) : nil
         version = metadata.is_a?(Hash) ? T.let(metadata["version"], Object) : nil
@@ -233,7 +250,9 @@ module Dependabot
           name: NameNormaliser.normalise(name),
           version: version,
           requirements: [],
-          package_manager: "pip"
+          package_manager: "pip",
+          # Security updates pin a transitive dependency in the roots that install it.
+          subdependency_metadata: [{ root: root }]
         )
       end
 

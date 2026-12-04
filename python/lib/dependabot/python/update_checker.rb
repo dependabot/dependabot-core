@@ -8,6 +8,7 @@ require "sorbet-runtime"
 require "dependabot/dependency"
 require "dependabot/dependency_requirement"
 require "dependabot/errors"
+require "dependabot/experiments"
 require "dependabot/python/file_parser"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/requirement_parser"
@@ -29,6 +30,7 @@ module Dependabot
       require_relative "update_checker/pip_version_resolver"
       require_relative "update_checker/requirements_updater"
       require_relative "update_checker/latest_version_finder"
+      require_relative "update_checker/security_pin_resolver"
 
       PyprojectDocument = FileParser::PyprojectDocument
 
@@ -51,6 +53,7 @@ module Dependabot
       sig { override.returns(T.nilable(Gem::Version)) }
       def latest_resolvable_version
         return latest_resolvable_version_for_git_dependency if git_dependency?
+        return if resolver_type == :none
 
         @latest_resolvable_version ||= T.let(
           if resolver_type == :requirements
@@ -69,6 +72,7 @@ module Dependabot
       sig { override.returns(T.nilable(Gem::Version)) }
       def latest_resolvable_version_with_no_unlock
         return T.cast(dependency.version, T.nilable(Gem::Version)) if git_dependency? && git_commit_checker.pinned?
+        return if resolver_type == :none
 
         @latest_resolvable_version_with_no_unlock ||= T.let(
           if resolver_type == :requirements
@@ -105,16 +109,28 @@ module Dependabot
         )
       end
 
+      # Dependabot's security pins hold a transitive dependency at a fixed version, so only security updates move them.
+      sig { override.returns(T::Boolean) }
+      def up_to_date?
+        return true if requirements.any? && requirements.all? { |req| security_pin?(req) } && !vulnerable?
+
+        super
+      end
+
       sig { override.returns(T::Array[Dependabot::DependencyRequirement]) }
       def updated_requirements
         return updated_git_requirements if git_dependency?
+        return security_pin_requirements(lowest_resolvable_security_fix_version) || [] if pinning_transitive_dependency?
 
-        RequirementsUpdater.new(
+        updated = RequirementsUpdater.new(
           requirements: dependency.requirements,
           latest_resolvable_version: preferred_resolvable_version&.to_s,
           update_strategy: requirements_update_strategy,
           has_lockfile: !(pipfile_lock || poetry_lock).nil?
         ).updated_requirements
+        return updated if vulnerable?
+
+        dependency.requirements.zip(updated).map { |original, req| security_pin?(original) ? original : T.must(req) }
       end
 
       sig { override.returns(T::Boolean) }
@@ -204,6 +220,12 @@ module Dependabot
 
       sig { returns(T.nilable(Gem::Version)) }
       def fetch_lowest_resolvable_security_fix_version
+        if pinning_transitive_dependency?
+          fix_version = lowest_security_fix_version
+          return security_pin_requirements(fix_version) ? fix_version : nil
+        end
+        return if resolver_type == :none
+
         fix_version = lowest_security_fix_version
         return latest_resolvable_version if fix_version.nil?
 
@@ -245,13 +267,37 @@ module Dependabot
         end
       end
 
+      sig { returns(T::Boolean) }
+      def pinning_transitive_dependency?
+        resolver_type == :none && vulnerable? && Dependabot::Experiments.enabled?(:pip_transitive_hoisting)
+      end
+
+      sig { params(version: T.nilable(Gem::Version)).returns(T.nilable(T::Array[Dependabot::DependencyRequirement])) }
+      def security_pin_requirements(version)
+        return unless version
+
+        @security_pin_requirements ||= T.let(
+          {},
+          T.nilable(T::Hash[Gem::Version, T.nilable(T::Array[Dependabot::DependencyRequirement])])
+        )
+        return @security_pin_requirements[version] if @security_pin_requirements.key?(version)
+
+        @security_pin_requirements[version] = SecurityPinResolver.new(
+          dependency: dependency,
+          dependency_files: dependency_files,
+          credentials: credentials,
+          security_advisories: security_advisories
+        ).pin_requirements(version)
+      end
+
       sig { returns(Symbol) }
       def subdependency_resolver
         return :pipenv if pipfile_lock
         return :poetry if poetry_lock
         return :pip_compile if pip_compile_files.any?
 
-        raise "Claimed to be a sub-dependency, but no lockfile exists!"
+        # Plain pip has no lockfile to update a sub-dependency in.
+        :none
       end
 
       sig { returns(Symbol) }
@@ -493,6 +539,11 @@ module Dependabot
       sig { returns(T::Array[Dependabot::DependencyRequirement]) }
       def requirements
         dependency.requirements
+      end
+
+      sig { params(requirement: Dependabot::DependencyRequirement).returns(T::Boolean) }
+      def security_pin?(requirement)
+        requirement.metadata_boolean("security_pin") == true
       end
 
       sig { params(name: String).returns(String) }

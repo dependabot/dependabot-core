@@ -474,6 +474,53 @@ RSpec.describe Dependabot::Python::FileUpdater::RequirementFileUpdater do
       end
     end
 
+    context "with a Dependabot security pin" do
+      let(:dependency_files) { [requirements, constraints] }
+      let(:requirements) do
+        Dependabot::DependencyFile.new(content: "requests==2.31.0\n-c constraints.txt\n", name: "requirements.txt")
+      end
+      let(:constraints) do
+        Dependabot::DependencyFile.new(content: constraints_content, name: "constraints.txt")
+      end
+      let(:pin_comment) { Dependabot::Python::FileParser::SECURITY_PIN_COMMENT }
+      let(:constraints_content) { "idna==3.6" }
+      let(:previous_requirements) { [] }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "urllib3",
+          version: "2.6.0",
+          requirements: [{
+            file: "constraints.txt",
+            requirement: "==2.6.0",
+            groups: [],
+            source: nil,
+            metadata: { security_pin: true }
+          }],
+          previous_requirements: previous_requirements,
+          package_manager: "pip"
+        )
+      end
+
+      context "when the file doesn't declare the dependency yet" do
+        it "appends the pin" do
+          expect(updated_files.map(&:name)).to eq(["constraints.txt"])
+          expect(updated_files.first.content).to eq("idna==3.6\nurllib3==2.6.0  #{pin_comment}\n")
+        end
+      end
+
+      context "when the pin is already there" do
+        let(:constraints_content) { "urllib3==2.0.0  #{pin_comment}\n" }
+        let(:previous_requirements) do
+          [{ file: "constraints.txt", requirement: "==2.0.0", groups: [], source: nil,
+             metadata: { security_pin: true } }]
+        end
+
+        it "raises it and keeps the comment" do
+          expect(updated_files.first.content).to eq("urllib3==2.6.0  #{pin_comment}\n")
+        end
+      end
+    end
+
     context "with only a setup.py" do
       subject(:updated_setup_file) do
         updated_files.find { |f| f.name == "setup.py" }

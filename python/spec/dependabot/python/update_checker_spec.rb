@@ -338,6 +338,25 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       it { is_expected.to be_falsey }
     end
 
+    context "with a vulnerable sub-dependency and no lockfile" do
+      let(:dependency_requirements) { [] }
+      let(:security_advisories) do
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dependency_name,
+            package_manager: "pip",
+            vulnerable_versions: ["<= 2.1.0"]
+          )
+        ]
+      end
+
+      it { is_expected.to be(false) }
+
+      it "has no resolvable security fix" do
+        expect(checker.lowest_resolvable_security_fix_version).to be_nil
+      end
+    end
+
     context "when a dependency in a poetry-based Python library and also in an additional requirements file" do
       let(:dependency_files) { [pyproject, requirements_file] }
       let(:pyproject_fixture_name) { "tilde_version.toml" }
@@ -375,6 +394,132 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       end
 
       it { is_expected.to be_truthy }
+    end
+  end
+
+  describe "security updates for a transitive dependency" do
+    let(:wheels) { File.expand_path("../../fixtures/pip_dry_run/wheels", __dir__) }
+    let(:index_options) { "--no-index\n--find-links #{wheels}\n" }
+    let(:requirements_file) do
+      Dependabot::DependencyFile.new(
+        name: "requirements.txt",
+        content: "#{index_options}graph-app==1.0.0\n-c constraints.txt\n"
+      )
+    end
+    let(:constraints_file) do
+      Dependabot::DependencyFile.new(name: "constraints.txt", content: "graph-leaf==1.0.0\n")
+    end
+    let(:python_version) do
+      Dependabot::DependencyFile.new(
+        name: ".python-version",
+        content: "#{Dependabot::Python::Language::PRE_INSTALLED_HIGHEST_VERSION}\n"
+      )
+    end
+    let(:dependency_files) { [requirements_file, constraints_file, python_version] }
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "graph-lib",
+        version: "1.0.0",
+        requirements: [],
+        package_manager: "pip",
+        subdependency_metadata: [{ root: "requirements.txt" }]
+      )
+    end
+    let(:security_advisories) do
+      [
+        Dependabot::SecurityAdvisory.new(
+          dependency_name: "graph-lib",
+          package_manager: "pip",
+          vulnerable_versions: ["< 2.0.0"]
+        )
+      ]
+    end
+    let(:fix_version) { "2.0.0" }
+    let(:experiment_enabled) { true }
+    let(:pins) do
+      checker.updated_requirements.map { |r| [r[:file], r[:requirement], r.metadata_boolean("security_pin")] }
+    end
+
+    before do
+      Dependabot::Experiments.register(:pip_dry_run_parser, true)
+      Dependabot::Experiments.register(:pip_transitive_hoisting, experiment_enabled)
+      version = Dependabot::Python::Version.new(fix_version)
+      allow(checker).to receive_messages(lowest_security_fix_version: version, latest_version: version)
+    end
+
+    it "pins the fix in the constraints file the root already uses" do
+      expect(checker.lowest_resolvable_security_fix_version.to_s).to eq("2.0.0")
+      expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+      expect(pins).to eq([["constraints.txt", "==2.0.0", true]])
+    end
+
+    context "when the root has no constraints file" do
+      let(:requirements_file) do
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: "#{index_options}graph-app==1.0.0\n")
+      end
+      let(:dependency_files) { [requirements_file, python_version] }
+
+      it "pins the fix in the root" do
+        expect(pins).to eq([["requirements.txt", "==2.0.0", true]])
+      end
+    end
+
+    context "when the experiment is off" do
+      let(:experiment_enabled) { false }
+
+      it "declines" do
+        expect(checker.lowest_resolvable_security_fix_version).to be_nil
+      end
+    end
+
+    context "when the fix can't be installed" do
+      let(:fix_version) { "3.0.0" }
+
+      it "declines" do
+        expect(checker.lowest_resolvable_security_fix_version).to be_nil
+      end
+    end
+
+    context "when another root using the constraints file can't install the fix" do
+      let(:other_root) do
+        Dependabot::DependencyFile.new(
+          name: "other.txt",
+          content: "#{index_options}graph-app==1.0.0\n-c constraints.txt\n-c legacy.txt\n"
+        )
+      end
+      let(:legacy_constraints) { Dependabot::DependencyFile.new(name: "legacy.txt", content: "graph-lib<2\n") }
+      let(:dependency_files) { [requirements_file, constraints_file, other_root, legacy_constraints, python_version] }
+
+      it "declines" do
+        expect(checker.lowest_resolvable_security_fix_version).to be_nil
+      end
+    end
+  end
+
+  describe "#up_to_date?" do
+    subject { checker.up_to_date? }
+
+    context "when the dependency is only a Dependabot security pin" do
+      let(:dependency_requirements) do
+        [{ file: "requirements.txt", requirement: "==2.0.0", groups: [], source: nil,
+           metadata: { security_pin: true } }]
+      end
+
+      it { is_expected.to be(true) }
+
+      context "when the dependency is vulnerable" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "pip",
+              vulnerable_versions: ["<= 2.1.0"]
+            )
+          ]
+        end
+
+        it { is_expected.to be(false) }
+      end
     end
   end
 
@@ -2052,6 +2197,36 @@ RSpec.describe Dependabot::Python::UpdateChecker do
     subject(:first_updated_requirements) { checker.updated_requirements.first }
 
     its([:requirement]) { is_expected.to eq("==2.6.0") }
+
+    context "with a Dependabot security pin alongside a declaration" do
+      let(:dependency_requirements) do
+        [
+          { file: "constraints.txt", requirement: "==2.0.0", groups: [], source: nil,
+            metadata: { security_pin: true } },
+          { file: "requirements.txt", requirement: "==2.0.0", groups: [], source: nil }
+        ]
+      end
+
+      it "leaves the pin alone" do
+        expect(checker.updated_requirements.map { |r| r[:requirement] }).to eq(["==2.0.0", "==2.6.0"])
+      end
+
+      context "when the dependency is vulnerable" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "pip",
+              vulnerable_versions: ["<= 2.1.0"]
+            )
+          ]
+        end
+
+        it "raises the pin too" do
+          expect(checker.updated_requirements.map { |r| r[:requirement] }).to eq(["==2.1.1", "==2.1.1"])
+        end
+      end
+    end
 
     context "when the requirement was in a constraint file" do
       let(:dependency) do
