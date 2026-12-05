@@ -1526,6 +1526,27 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
     end
   end
 
+  describe "when the lockfile is in the v13 format" do
+    let(:project_name) { "pnpm/lockfile_v13" }
+    let(:dependency_name) { "etag" }
+    let(:version) { "1.8.1" }
+    let(:previous_version) { "1.7.0" }
+    let(:requirements) do
+      [{ file: "package.json", requirement: "1.8.1", groups: ["dependencies"], source: nil }]
+    end
+    let(:previous_requirements) do
+      [{ file: "package.json", requirement: "1.7.0", groups: ["dependencies"], source: nil }]
+    end
+
+    it "updates the dependency and keeps the format" do
+      document = Dependabot::NpmAndYarn::PnpmLockfileDocument.read(updated_pnpm_lock_content)
+
+      expect(Dependabot::NpmAndYarn::Helpers.pnpm_lockfile_version_in(updated_pnpm_lock_content)).to eq("13.0")
+      expect(document.dig("importers", ".", "dependencies", "etag", "version")).to eq("1.8.1")
+      expect(document["packages"].keys).to eq(["etag@1.8.1"])
+    end
+  end
+
   describe "when a catalog requirement already allows the new version" do
     let(:project_name) { "pnpm/catalog_prettier" }
     let(:pnpm_lock) { files.find { |f| f.name == "pnpm-lock.yaml" } }

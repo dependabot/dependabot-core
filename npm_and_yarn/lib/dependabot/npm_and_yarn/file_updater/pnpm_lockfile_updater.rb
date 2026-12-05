@@ -16,6 +16,7 @@ module Dependabot
         extend T::Sig
 
         require_relative "npmrc_builder"
+        require "dependabot/npm_and_yarn/pnpm_lockfile_document"
         require "dependabot/npm_and_yarn/pnpm_resolutions"
         require_relative "package_json_updater"
 
@@ -345,10 +346,12 @@ module Dependabot
           unpinned = @unpinned_dependency_names
           return if unpinned.empty?
 
+          # Each lockfile is read once: reading a v13 lockfile runs the native helper
+          original = PnpmResolutions.new(original_content)
           resolutions = PnpmResolutions.new(updated_content)
           dependencies.select { |d| unpinned.include?(d.name) }.each do |dep|
             requested = Version.new(dep.version)
-            changed = PnpmResolutions.changed_versions(original_content, updated_content, dep.name)
+            changed = resolutions.changed_versions_since(original, dep.name)
             above = changed.reject { |v| Version.correct?(v) && Version.new(v) <= requested }
             next if above.empty? && resolutions.versions(dep.name).include?(dep.version)
 
@@ -562,11 +565,9 @@ module Dependabot
 
         sig { params(content: String).returns(T.nilable(T::Hash[String, Object])) }
         def parsed_lockfile(content)
-          # pnpm 11+ can write the lockfile as two YAML documents, an environment one and then the project's
-          documents = T.cast(YAML.safe_load_stream(content), T::Array[Object])
-          parsed = documents.last
-          parsed.is_a?(Hash) ? mapping(parsed) : nil
-        rescue Psych::Exception
+          parsed = PnpmLockfileDocument.read(content)
+          parsed.empty? ? nil : parsed
+        rescue Psych::Exception, Dependabot::DependencyFileNotParseable
           nil
         end
 
