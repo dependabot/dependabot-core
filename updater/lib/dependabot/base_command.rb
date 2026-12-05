@@ -52,7 +52,10 @@ module Dependabot
       # Append summary to logs
       Dependabot.logger.info(service.summary) unless service.noop?
       # Write a summary.md file if we are running in Actions
-      service.write_workflow_summary(command: job.command, package_manager: job.package_manager)
+      service.write_workflow_summary(
+        command: constructed_job&.command || "",
+        package_manager: constructed_job&.package_manager || ""
+      )
       raise Dependabot::RunFailure if Dependabot::Environment.github_actions? && service.failure?
     end
 
@@ -60,7 +63,7 @@ module Dependabot
     def handle_exception(err)
       Dependabot.logger.error(err.message)
       err.backtrace&.each { |line| Dependabot.logger.error(line) }
-      service.capture_exception(error: err, job: job)
+      service.capture_exception(error: err, job: constructed_job)
       service.record_update_job_error(error_type: "unknown_error", error_details: { message: err.message })
       # We don't set this flag in GHES because there older GHES version does not support reporting unknown errors.
       handle_unknown_error(err) if Experiments.enabled?(:record_update_job_unknown_error)
@@ -80,20 +83,32 @@ module Dependabot
         ErrorAttributes::MESSAGE => err.message,
         ErrorAttributes::BACKTRACE => err.backtrace&.join("\n"),
         ErrorAttributes::FINGERPRINT => fingerprint,
-        ErrorAttributes::CONTEXT => ErrorReportContext.build(error: err),
-        ErrorAttributes::PACKAGE_MANAGER => job.package_manager,
-        ErrorAttributes::JOB_ID => job.id,
-        ErrorAttributes::DEPENDENCIES => job.dependencies,
-        ErrorAttributes::DEPENDENCY_GROUPS => job.dependency_groups.map(&:to_h)
-      }.compact
+        ErrorAttributes::CONTEXT => ErrorReportContext.build(error: err)
+      }.compact.merge(job_error_context)
       service.record_update_job_unknown_error(error_type: "updater_error", error_details: error_details)
       service.increment_metric(
         "updater.update_job_unknown_error",
         tags: {
-          package_manager: job.package_manager,
+          package_manager: constructed_job&.package_manager || "unknown",
           class_name: err.class.name
         }
       )
+    end
+
+    sig { returns(T.nilable(Dependabot::Job)) }
+    def constructed_job
+      @job = T.let(@job, T.nilable(Dependabot::Job))
+    end
+
+    sig { returns(T::Hash[String, Object]) }
+    def job_error_context
+      current_job = constructed_job
+      {
+        ErrorAttributes::PACKAGE_MANAGER => current_job&.package_manager,
+        ErrorAttributes::JOB_ID => job_id,
+        ErrorAttributes::DEPENDENCIES => current_job&.dependencies,
+        ErrorAttributes::DEPENDENCY_GROUPS => current_job&.dependency_groups&.map(&:to_h)
+      }.compact
     end
 
     sig { returns(String) }

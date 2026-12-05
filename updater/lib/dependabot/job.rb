@@ -18,6 +18,7 @@ require "dependabot/updater/update_type_helper"
 require "dependabot/job/allowed_update"
 require "dependabot/job/blocked_version"
 require "dependabot/job/definition"
+require "dependabot/job/input"
 require "dependabot/job/dependency_group_definition"
 require "dependabot/job/existing_group_pull_request"
 require "dependabot/job/ignore_condition"
@@ -38,9 +39,13 @@ module Dependabot
   class Job # rubocop:disable Metrics/ClassLength
     extend T::Sig
 
-    TOP_LEVEL_DEPENDENCY_TYPES = %w(direct production development).freeze
+    TOP_LEVEL_DEPENDENCY_TYPES = [
+      AllowedUpdate::DependencyType::Direct,
+      AllowedUpdate::DependencyType::Production,
+      AllowedUpdate::DependencyType::Development
+    ].freeze
     # Default cooldown period (in days) applied when `default-days` is not configured.
-    DEFAULT_COOLDOWN_DAYS = 3
+    DEFAULT_COOLDOWN_DAYS = Definition::DEFAULT_COOLDOWN_DAYS
     # dependabot-api's runner type for a job on a self-hosted GitHub Actions runner
     RUNNER_TYPE_SELF_HOSTED = "actions_self_hosted"
     PERMITTED_KEYS = %i(
@@ -154,11 +159,8 @@ module Dependabot
       ).returns(Job)
     end
     def self.new_fetch_job(job_id:, job_definition:, repo_contents_path: nil)
-      standardised = standardise_keys(job_attributes(job_definition))
-      # Sorbet cannot type a splat from a dynamically-sized key array.
-      attrs = standardised.select { |key, _value| PERMITTED_KEYS.include?(key) } # rubocop:disable Style/HashSlice
-
-      new(attrs.merge(id: job_id, repo_contents_path: repo_contents_path))
+      input = parse_input(job_id: job_id, job_definition: job_definition, repo_contents_path: repo_contents_path)
+      new(input.fetch_definition)
     end
 
     sig do
@@ -169,12 +171,28 @@ module Dependabot
       ).returns(Job)
     end
     def self.new_update_job(job_id:, job_definition:, repo_contents_path: nil)
-      job_hash = standardise_keys(job_attributes(job_definition))
-      # Sorbet cannot type a splat from a dynamically-sized key array.
-      attrs = job_hash.select { |key, _value| PERMITTED_KEYS.include?(key) } # rubocop:disable Style/HashSlice
-      attrs[:credentials] = job_hash[:credentials_metadata] || []
+      input = parse_input(job_id: job_id, job_definition: job_definition, repo_contents_path: repo_contents_path)
+      new(input.fetch_definition, input.update_credentials)
+    end
 
-      new(attrs.merge(id: job_id, repo_contents_path: repo_contents_path))
+    sig do
+      params(
+        job_id: String,
+        job_definition: T::Hash[String, Object],
+        repo_contents_path: T.nilable(String)
+      ).returns(Input)
+    end
+    def self.parse_input(job_id:, job_definition:, repo_contents_path: nil)
+      job_hash = standardise_keys(job_attributes(job_definition))
+      attrs = job_hash.select { |key, _value| PERMITTED_KEYS.include?(key) } # rubocop:disable Style/HashSlice
+      definition = Definition.from_hash(attrs.merge(id: job_id, repo_contents_path: repo_contents_path))
+
+      Input.new(
+        fetch_definition: definition,
+        credential_metadata: job_hash[:credentials_metadata],
+        root_credentials: job_definition["credentials"],
+        root_credentials_present: job_definition.key?("credentials")
+      )
     end
 
     sig { params(hash: T::Hash[String, Object]).returns(T::Hash[Symbol, Object]) }
@@ -207,18 +225,23 @@ module Dependabot
 
     # NOTE: "attributes" are fetched and injected at run time from
     # dependabot-api using the UpdateJobPrivateSerializer
-    sig { params(attributes: T::Hash[Symbol, Object]).void }
-    def initialize(attributes) # rubocop:disable Metrics/AbcSize,Metrics/MethodLength
-      definition = Definition.from_hash(attributes)
+    sig do
+      params(
+        attributes: T.any(T::Hash[Symbol, Object], Definition),
+        credentials: T.nilable(T::Array[Dependabot::Credential])
+      ).void
+    end
+    def initialize(attributes, credentials = nil) # rubocop:disable Metrics/AbcSize,Metrics/MethodLength
+      definition = attributes.is_a?(Definition) ? attributes : Definition.from_hash(attributes)
 
       @id = T.let(definition.id, String)
-      @command = T.let(definition.command, String)
+      @command = T.let(definition.command.serialize, String)
       @allowed_updates = T.let(definition.allowed_updates, T::Array[AllowedUpdate])
       @commit_message_options = T.let(
         definition.commit_message_options,
         T.nilable(T::Hash[String, Object])
       )
-      @credentials = T.let(definition.credentials, T::Array[Dependabot::Credential])
+      @credentials = T.let(credentials || definition.credentials, T::Array[Dependabot::Credential])
       @dependencies = T.let(definition.dependencies, T.nilable(T::Array[String]))
       @exclude_paths = T.let(definition.exclude_paths, T.nilable(T::Array[String]))
       @existing_pull_requests = T.let(definition.existing_pull_requests, T::Array[PullRequest])
@@ -249,7 +272,7 @@ module Dependabot
       @updating_a_pull_request = T.let(definition.updating_a_pull_request, T::Boolean)
       @vendor_dependencies = T.let(definition.vendor_dependencies, T::Boolean)
       @cooldown = T.let(
-        build_cooldown(definition.cooldown),
+        definition.cooldown,
         Dependabot::Package::ReleaseCooldownOptions
       )
       @multi_ecosystem_update = T.let(definition.multi_ecosystem_update, T::Boolean)
@@ -262,7 +285,6 @@ module Dependabot
       @update_config = T.let(calculate_update_config, Dependabot::Config::UpdateConfig)
 
       register_experiments
-      validate_job
     end
 
     sig { returns(T::Boolean) }
@@ -362,7 +384,7 @@ module Dependabot
         # Check the update-type (defaulting to all)
         # NOTE: Preview supports specifying a "security" update type whereas
         # native will say "security-updates-only"
-        security_update = update.update_type == "security" || security_updates_only?
+        security_update = update.update_type == AllowedUpdate::UpdateType::Security || security_updates_only?
         next false if security_update && !vulnerable?(dependency, check_previous_version)
 
         # Check the dependency-name (defaulting to matching)
@@ -371,15 +393,15 @@ module Dependabot
 
         # Check the dependency-type (defaulting to all)
         dep_type = update.dependency_type
-        next false if dep_type == "indirect" &&
+        next false if dep_type == AllowedUpdate::DependencyType::Indirect &&
                       dependency.requirements.any?
         # In dependabot-api, dependency-type is defaulting to "direct" not "all". Ignoring
         # that field for security updates, since it should probably be "all".
         next false if !security_updates_only &&
                       dependency.requirements.none? &&
                       TOP_LEVEL_DEPENDENCY_TYPES.include?(dep_type)
-        next false if dependency.production? && dep_type == "development"
-        next false if !dependency.production? && dep_type == "production"
+        next false if dependency.production? && dep_type == AllowedUpdate::DependencyType::Development
+        next false if !dependency.production? && dep_type == AllowedUpdate::DependencyType::Production
 
         true
       end
@@ -631,17 +653,16 @@ module Dependabot
       return false if condition_name && !name_match?(condition_name, dependency.name)
 
       dep_type = update.dependency_type
-      return true if dep_type == "all"
+      return true if dep_type == AllowedUpdate::DependencyType::All
 
       # Indirect deps don't match top-level type rules (matching allowed_update? behavior)
       return false if dependency.requirements.none? && TOP_LEVEL_DEPENDENCY_TYPES.include?(dep_type)
 
       case dep_type
-      when "production" then dependency.production?
-      when "development" then !dependency.production?
-      when "direct" then dependency.requirements.any?
-      when "indirect" then dependency.requirements.none?
-      else true
+      when AllowedUpdate::DependencyType::Production then dependency.production?
+      when AllowedUpdate::DependencyType::Development then !dependency.production?
+      when AllowedUpdate::DependencyType::Direct then dependency.requirements.any?
+      when AllowedUpdate::DependencyType::Indirect then dependency.requirements.none?
       end
     end
 
@@ -673,11 +694,6 @@ module Dependabot
       end
     end
 
-    sig { void }
-    def validate_job
-      raise "Either directory or directories must be provided" unless source.directory.nil? ^ source.directories.nil?
-    end
-
     sig { params(name1: String, name2: String).returns(T::Boolean) }
     def name_match?(name1, name2)
       WildcardMatcher.match?(
@@ -699,26 +715,6 @@ module Dependabot
       end
 
       lockfile_only ? RequirementsUpdateStrategy::LockfileOnly : nil
-    end
-
-    sig do
-      params(cooldown: T.nilable(CooldownDefinition))
-        .returns(Dependabot::Package::ReleaseCooldownOptions)
-    end
-    def build_cooldown(cooldown)
-      unless cooldown
-        return Dependabot::Package::ReleaseCooldownOptions.new(
-          default_days: default_cooldown_days
-        )
-      end
-
-      cooldown.to_options(default_days: default_cooldown_days)
-    end
-
-    # The fallback applied when `default-days` is not explicitly set.
-    sig { returns(Integer) }
-    def default_cooldown_days
-      DEFAULT_COOLDOWN_DAYS
     end
 
     # Provides a Dependabot::Config::UpdateConfig objected hydrated with

@@ -16,6 +16,13 @@ RSpec.describe Dependabot::FileFetcherCommand do
 
   let(:api_client) { double(Dependabot::ApiClient) }
   let(:job_id) { "123123" }
+  let(:parsed_job_definition) do
+    Dependabot::Job.parse_input(
+      job_id: job_id,
+      job_definition: job_definition,
+      repo_contents_path: Dependabot::Environment.repo_contents_path
+    )
+  end
 
   before do
     allow(Dependabot::ApiClient).to receive(:new).and_return(api_client)
@@ -33,9 +40,9 @@ RSpec.describe Dependabot::FileFetcherCommand do
         Dir.mktmpdir,
         "output.json"
       ),
-      job_definition: job_definition,
       job_path: nil
     )
+    allow(Dependabot::Environment).to receive(:job_definition) { parsed_job_definition }
   end
 
   describe "#perform_job" do
@@ -48,6 +55,56 @@ RSpec.describe Dependabot::FileFetcherCommand do
     after do
       # The job definition in this context loads an experiment, so reset it
       Dependabot::Experiments.reset!
+    end
+
+    describe "#run with invalid job input" do
+      before do
+        allow(Dependabot::Environment).to receive_messages(repo_contents_path: nil, github_actions?: false)
+      end
+
+      shared_examples "a reported validation failure" do
+        it "records the error and marks the job as processed" do
+          expect(api_client).to receive(:record_update_job_error).with(
+            error_type: "file_fetcher_error",
+            error_details: hash_including(
+              Dependabot::ErrorAttributes::CLASS => "KeyError",
+              Dependabot::ErrorAttributes::JOB_ID => job_id
+            )
+          )
+          expect(api_client).to receive(:mark_job_as_processed).with("unknown")
+
+          expect { job.run }.not_to raise_error
+        end
+      end
+
+      context "with an unknown command" do
+        before { job_definition["job"]["command"] = "invalid" }
+
+        it_behaves_like "a reported validation failure"
+      end
+
+      context "with an unknown allowed-update type" do
+        before { job_definition["job"]["allowed-updates"][0]["dependency-type"] = "invalid" }
+
+        it_behaves_like "a reported validation failure"
+      end
+
+      context "when the exception reaches the base command" do
+        before do
+          allow(Dependabot::OpenTelemetry).to receive(:tracer).and_raise(KeyError, "invalid job")
+          allow(Dependabot::Experiments).to receive(:enabled?).and_return(true)
+          allow(api_client).to receive(:record_update_job_unknown_error)
+          allow(api_client).to receive(:increment_metric)
+        end
+
+        it "records the error and marks the job as processed without constructing a job" do
+          expect(api_client).to receive(:record_update_job_error).with(
+            error_type: "unknown_error", error_details: { message: "invalid job" }
+          )
+          expect(api_client).to receive(:mark_job_as_processed).with(nil)
+          expect { job.run }.not_to raise_error
+        end
+      end
     end
 
     it "fetches the files", :vcr do
@@ -641,10 +698,7 @@ RSpec.describe Dependabot::FileFetcherCommand do
     end
 
     before do
-      allow(Dependabot::Environment).to receive_messages(
-        job_definition: job_definition,
-        repo_contents_path: nil
-      )
+      allow(Dependabot::Environment).to receive(:repo_contents_path).and_return(nil)
       allow_any_instance_of(DummyPackageManager::FileFetcher).to receive(:commit).and_return("a" * 40)
       allow_any_instance_of(DummyPackageManager::FileFetcher)
         .to receive(:files)
@@ -902,10 +956,7 @@ RSpec.describe Dependabot::FileFetcherCommand do
     let(:repo_contents_path) { Dir.mktmpdir }
 
     before do
-      allow(Dependabot::Environment).to receive_messages(
-        job_definition: job_definition,
-        repo_contents_path: repo_contents_path
-      )
+      allow(Dependabot::Environment).to receive(:repo_contents_path).and_return(repo_contents_path)
     end
 
     after do

@@ -43,11 +43,10 @@ module Dependabot
     sig { override.returns(Dependabot::Job) }
     def job
       @job ||= T.let(
-        Job.new_update_job(
-          job_id: job_id,
-          job_definition: Environment.job_definition,
-          repo_contents_path: Environment.repo_contents_path
-        ),
+        begin
+          job_input = Environment.job_definition
+          Job.new(job_input.fetch_definition, job_input.update_credentials)
+        end,
         T.nilable(Dependabot::Job)
       )
     end
@@ -60,7 +59,7 @@ module Dependabot
     private
 
     sig { params(error: StandardError).void }
-    def handle_error(error) # rubocop:disable Metrics/AbcSize, Metrics/MethodLength, Metrics/PerceivedComplexity
+    def handle_error(error) # rubocop:disable Metrics/AbcSize, Metrics/PerceivedComplexity
       # This happens if the repo gets removed after a job gets kicked off.
       # The service will handle the removal without any prompt from the updater,
       # so no need to add an error to the errors array
@@ -83,14 +82,10 @@ module Dependabot
             ErrorAttributes::BACKTRACE => error.backtrace&.join("\n"),
             ErrorAttributes::FINGERPRINT => (if error.respond_to?(:sentry_context)
                                                T.cast(error, Dependabot::HasSentryContext).sentry_context[:fingerprint]
-                                             end),
-            ErrorAttributes::PACKAGE_MANAGER => job.package_manager,
-            ErrorAttributes::JOB_ID => job.id,
-            ErrorAttributes::DEPENDENCIES => job.dependencies,
-            ErrorAttributes::DEPENDENCY_GROUPS => job.dependency_groups.map(&:to_h)
-          }.compact
+                                             end)
+          }.compact.merge(job_error_context)
 
-          service.capture_exception(error: error, job: job)
+          service.capture_exception(error: error, job: constructed_job)
 
           # Set an unknown error type as update_files_error to be added to the job
           Dependabot::ErrorDetails.new(

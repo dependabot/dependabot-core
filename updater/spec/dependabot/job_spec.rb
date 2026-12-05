@@ -113,6 +113,42 @@ RSpec.describe Dependabot::Job do
       expect(ruby_credential.keys).not_to include("token")
     end
 
+    it "accepts absent command and cooldown fields and ignores unknown job fields" do
+      wire = JSON.parse(job_json)
+      wire.fetch("job").delete("command")
+      wire.fetch("job").delete("cooldown")
+      wire.fetch("job")["future-field"] = { "enabled" => true }
+
+      parsed = described_class.new_update_job(job_id: "1", job_definition: JSON.parse(JSON.generate(wire)))
+
+      expect(parsed.command).to eq("")
+      expect(parsed.cooldown.default_days).to eq(described_class::DEFAULT_COOLDOWN_DAYS)
+    end
+
+    it "rejects a null command from JSON" do
+      wire = JSON.parse(job_json)
+      wire.fetch("job")["command"] = nil
+
+      expect do
+        described_class.new_update_job(job_id: "1", job_definition: JSON.parse(JSON.generate(wire)))
+      end.to raise_error(TypeError, /command/)
+    end
+
+    %w(version security).each do |command|
+      it "accepts the CLI #{command} command for fetch and update jobs" do
+        wire = JSON.parse(job_json)
+        wire.fetch("job")["command"] = command
+
+        fetch_job = described_class.new_fetch_job(job_id: "1", job_definition: wire)
+        update_job = described_class.new_update_job(job_id: "1", job_definition: wire)
+
+        expect(fetch_job.command).to eq(command)
+        expect(update_job.command).to eq(command)
+        expect(fetch_job).not_to be_update_graph
+        expect(update_job).not_to be_update_graph
+      end
+    end
+
     context "when the job definition includes cooldown settings" do
       let(:cooldown) do
         {
