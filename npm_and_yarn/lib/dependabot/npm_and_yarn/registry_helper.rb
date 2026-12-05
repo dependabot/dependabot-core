@@ -283,7 +283,7 @@ module Dependabot
         scoped_registry = T.let(nil, T.nilable(String))
         auth_token = T.let(nil, T.nilable(String))
 
-        content.split("\n").each do |line|
+        content.scrub.split("\n").each do |line|
           # Split using the provided separator
           key, value = line.strip.split(separator, 2)
           next unless key && value
