@@ -43,6 +43,13 @@ public sealed record Job
     public ImmutableArray<Dictionary<string, object>>? CredentialsMetadata { get; init; } = null;
     public Cooldown? Cooldown { get; init; } = null;
 
+    /// <summary>
+    /// The job's own directories before root-directory resolution replaced them in <see cref="Source"/>. Empty when
+    /// the directories weren't changed.
+    /// </summary>
+    [JsonIgnore]
+    public ImmutableArray<string> DirectoriesBeforeRootResolution { get; init; } = [];
+
     public ImmutableArray<string> GetRawDirectories()
     {
         var builder = ImmutableArray.CreateBuilder<string>();
@@ -182,6 +189,20 @@ public sealed record Job
 
             return pr.Dependencies.All(d => normalizedJobDirectories.Contains(NormalizeDirectory(d.Directory!)));
         });
+    }
+
+    /// <summary>
+    /// Whether an open pull request for a group other than <paramref name="dependencyGroupName"/> already updates the
+    /// dependency in <paramref name="directory"/>. A pull request dependency without a directory matches any directory.
+    /// </summary>
+    public bool IsDependencyInOtherGroupPullRequest(string dependencyName, string directory, string dependencyGroupName)
+    {
+        var normalizedDirectory = NormalizeDirectory(directory);
+        return ExistingGroupPullRequests
+            .Where(pr => !pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.Ordinal))
+            .SelectMany(pr => pr.Dependencies)
+            .Any(d => d.DependencyName.Equals(dependencyName, StringComparison.OrdinalIgnoreCase) &&
+                (d.Directory is null || NormalizeDirectory(d.Directory) == normalizedDirectory));
     }
 
     private static string NormalizeDirectory(string directory)

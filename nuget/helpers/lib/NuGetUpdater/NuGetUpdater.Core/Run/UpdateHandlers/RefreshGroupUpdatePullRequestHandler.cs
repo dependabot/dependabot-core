@@ -84,6 +84,14 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
         // that became updatable after the pull request was opened joins it. New group pull requests aren't raised
         // while this one is open, so otherwise that dependency would wait until the pull request was closed.
         var refreshesWholeGroup = job.UpdatingAPullRequest && !job.SecurityUpdatesOnly && !isDynamicSubgroup;
+
+        // A dependency that isn't in the pull request yet only joins it if a new group pull request could have
+        // included it, and not when another group's open pull request already updates it.
+        var creationJob = job with { UpdatingAPullRequest = false };
+        bool IsEligibleNewMember(Dependency dependency, string directory) =>
+            creationJob.IsUpdatePermitted(dependency) &&
+            !job.IsDependencyInOtherGroupPullRequest(dependency.Name, directory, group.Name);
+
         var updateOperationsPerformed = new List<UpdateOperationBase>();
         var updatedDependencies = new List<ReportedDependency>();
         var updatedDependenciesWithDirectories = new List<ReportedDependencyWithDirectory>();
@@ -118,17 +126,26 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 var dependencyName = dependencyGroupToUpdate.Key;
                 var relevantDependenciesToUpdate = dependencyGroupToUpdate.Value
                     .Where(o => !job.IsDependencyIgnoredByNameOnly(o.Dependency.Name))
-                    .Where(o => jobDependencies.Contains(o.Dependency.Name) || job.IsUpdatePermitted(o.Dependency))
+                    .Where(o => jobDependencies.Contains(o.Dependency.Name) || IsEligibleNewMember(o.Dependency, directory))
                     .Select(o => (o.ProjectPath, o.Dependency, RunWorker.GetDependencyInfo(job, o.Dependency, groupMatchers: [groupMatcher], allowCooldown: true)))
                     .ToArray();
 
                 foreach (var (projectPath, dependency, dependencyInfo) in relevantDependenciesToUpdate)
                 {
+                    // An error on a dependency already in the pull request stops the refresh, so the pull request
+                    // isn't replaced by one without it. A dependency that would only be joining is skipped instead,
+                    // so it doesn't hold up the dependencies already in the pull request.
+                    var isNewMember = !jobDependencies.Contains(dependency.Name);
                     var analysisResult = await analyzeWorker.RunAsync(repoContentsPath.FullName, discoveryResult, dependencyInfo);
                     if (analysisResult.Error is not null)
                     {
                         logger.Error($"Error analyzing {dependency.Name} in {projectPath}: {analysisResult.Error.GetReport()}");
                         await apiHandler.RecordUpdateJobError(analysisResult.Error, logger);
+                        if (isNewMember)
+                        {
+                            continue;
+                        }
+
                         return;
                     }
 
@@ -138,7 +155,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                         continue;
                     }
 
-                    if (!jobDependencies.Contains(dependency.Name) &&
+                    if (isNewMember &&
                         !groupMatcher.IsAllowedByVersion(NuGetVersion.Parse(dependency.Version!), NuGetVersion.Parse(analysisResult.UpdatedVersion)))
                     {
                         logger.Info($"Dependency {dependency.Name} skipped for group {group.Name} because update type was not allowed.");
@@ -147,13 +164,26 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
 
                     logger.Info($"Attempting update of {dependency.Name} from {dependency.Version} to {analysisResult.UpdatedVersion} for {projectPath}.");
                     var projectDiscovery = discoveryResult.GetProjectDiscoveryFromPath(projectPath);
+
+                    // a failed update of a joining dependency may leave partial edits; this lets them be undone
+                    ModifiedFilesTracker? newMemberTracker = null;
+                    if (isNewMember)
+                    {
+                        newMemberTracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
+                        await newMemberTracker.StartTrackingAsync(discoveryResult);
+                    }
+
                     var updaterResult = await updaterWorker.RunAsync(repoContentsPath.FullName, projectPath, dependency.Name, dependency.Version!, analysisResult.UpdatedVersion, dependency.IsTopLevel);
                     if (updaterResult.Error is not null)
                     {
                         logger.Error($"Error updating {dependency.Name} in {projectPath}: {updaterResult.Error.GetReport()}");
                         await apiHandler.RecordUpdateJobError(updaterResult.Error, logger);
+                        if (newMemberTracker is not null)
+                        {
+                            await newMemberTracker.StopTrackingAsync(restoreOriginalContents: true);
+                            continue;
+                        }
 
-                        // a partial refresh would drop this dependency and replace the pull request without it
                         return;
                     }
 

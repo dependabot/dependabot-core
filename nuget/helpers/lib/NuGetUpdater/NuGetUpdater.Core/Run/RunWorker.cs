@@ -74,7 +74,7 @@ public class RunWorker
 
         _logger.Info($"  Updated job directories from [{string.Join(", ", originalDirectories)}] to [{string.Join(", ", rootDirectories)}]");
         var updatedSource = job.Source with { Directory = null, Directories = rootDirectories.ToArray() };
-        return job with { Source = updatedSource };
+        return job with { Source = updatedSource, DirectoriesBeforeRootResolution = originalDirectories };
     }
 
     private static readonly ImmutableArray<IUpdateHandler> UpdateHandlers =
