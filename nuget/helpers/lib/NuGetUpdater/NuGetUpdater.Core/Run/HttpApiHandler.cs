@@ -16,6 +16,7 @@ public class HttpApiHandler : IApiHandler, IApiRetryDelayProvider
 
     private readonly string _apiUrl;
     private readonly string _jobId;
+    private readonly string? _jobToken;
     private readonly Func<TimeSpan, Task> _retryDelay;
 
     public HttpApiHandler(string apiUrl, string jobId)
@@ -24,9 +25,15 @@ public class HttpApiHandler : IApiHandler, IApiRetryDelayProvider
     }
 
     internal HttpApiHandler(string apiUrl, string jobId, Func<TimeSpan, Task> retryDelay)
+        : this(apiUrl, jobId, Environment.GetEnvironmentVariable("DEPENDABOT_JOB_TOKEN"), retryDelay)
+    {
+    }
+
+    internal HttpApiHandler(string apiUrl, string jobId, string? jobToken, Func<TimeSpan, Task> retryDelay)
     {
         _apiUrl = apiUrl.TrimEnd('/');
         _jobId = jobId;
+        _jobToken = jobToken;
         _retryDelay = retryDelay;
     }
 
@@ -42,6 +49,12 @@ public class HttpApiHandler : IApiHandler, IApiRetryDelayProvider
         {
             Content = content
         };
+        if (!string.IsNullOrEmpty(_jobToken))
+        {
+            // the raw job token, matching the Ruby updater's API client
+            message.Headers.TryAddWithoutValidation("Authorization", _jobToken);
+        }
+
         var response = await HttpClient.SendAsync(message);
         if (!response.IsSuccessStatusCode)
         {
