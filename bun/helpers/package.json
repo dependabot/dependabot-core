@@ -5,21 +5,18 @@
     "helper": "run.js"
   },
   "scripts": {
-    "lint": "eslint .",
-    "test": "jest"
+    "lint": "eslint ."
   },
   "dependencies": {
-    "@dependabot/yarn-lib": "^1.22.22",
     "@npmcli/arborist": "^8.0.0",
-    "nock": "^13.5.6",
-    "semver": "^7.6.3"
+    "ini": "^5.0.0",
+    "nock": "^13.5.6"
   },
   "devDependencies": {
     "@eslint/js": "^9.16.0",
     "eslint": "^9.16.0",
     "eslint-config-prettier": "^9.1.0",
     "globals": "^13.24.0",
-    "jest": "^29.7.0",
     "prettier": "^3.4.2"
   }
 }

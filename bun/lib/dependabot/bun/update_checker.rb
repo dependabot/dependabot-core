@@ -19,7 +19,6 @@ module Dependabot
       require_relative "update_checker/latest_version_finder"
       require_relative "update_checker/version_resolver"
       require_relative "update_checker/subdependency_version_resolver"
-      require_relative "update_checker/conflicting_dependency_resolver"
       require_relative "update_checker/vulnerability_auditor"
 
       sig do
@@ -202,19 +201,10 @@ module Dependabot
 
       sig { override.returns(T::Array[Dependabot::UpdateCheckers::Conflict]) }
       def conflicting_dependencies
-        conflicts = ConflictingDependencyResolver.new(
-          dependency_files: dependency_files,
-          credentials: credentials
-        ).conflicting_dependencies(
-          dependency: dependency,
-          target_version: lowest_security_fix_version
-        )
-        return conflicts unless vulnerability_audit_performed?
+        return [] unless vulnerability_audit_performed?
 
         audit = vulnerability_audit
-        vulnerable = !audit.fix_available && audit.explanation ? [audit.to_h] : []
-
-        conflicts + vulnerable
+        !audit.fix_available && audit.explanation ? [audit.to_h] : []
       end
 
       private
