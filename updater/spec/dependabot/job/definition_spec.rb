@@ -22,6 +22,7 @@ RSpec.describe Dependabot::Job::Definition do
         experiments: { "feature" => true, "timeout" => 60 },
         ignore_conditions: [{ "dependency-name" => "rake" }],
         package_manager: "bundler",
+        pull_request_description: "short",
         reject_external_code: false,
         repo_contents_path: "/tmp/repo",
         requirements_update_strategy: nil,
@@ -53,6 +54,7 @@ RSpec.describe Dependabot::Job::Definition do
         dependencies: ["rake"],
         exclude_paths: ["vendor/**"],
         package_manager: "bundler",
+        pull_request_description: "short",
         repo_contents_path: "/tmp/repo",
         security_updates_only: false,
         token: "token",
@@ -93,6 +95,14 @@ RSpec.describe Dependabot::Job::Definition do
 
       it "fails fast" do
         expect { definition }.to raise_error(TypeError, /package_manager/)
+      end
+    end
+
+    context "with a non-string pull_request_description" do
+      let(:attributes) { super().merge(pull_request_description: 123) }
+
+      it "fails fast" do
+        expect { definition }.to raise_error(TypeError, /pull_request_description/)
       end
     end
   end

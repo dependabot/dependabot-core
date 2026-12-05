@@ -833,6 +833,28 @@ RSpec.describe Dependabot::Job do
     end
   end
 
+  describe "#pull_request_description" do
+    it "defaults to nil on the job and auto in update_config" do
+      expect(job.pull_request_description).to be_nil
+      expect(job.update_config.pull_request_description).to eq("auto")
+    end
+
+    it "is read from the pull-request-description key of the job details" do
+      job_definition = JSON.parse(fixture("jobs/job_with_credentials.json"))
+      job_definition["job"]["pull-request-description"] = "short"
+
+      job = described_class.new_update_job(job_id: "1", job_definition: job_definition)
+
+      expect(job.pull_request_description).to eq("short")
+      expect(job.update_config.pull_request_description).to eq("short")
+    end
+
+    it "raises InvalidConfigError for an invalid value" do
+      expect { described_class.new(attributes.merge(pull_request_description: "garbage")) }
+        .to raise_error(Dependabot::Config::InvalidConfigError, /invalid pull-request-description/)
+    end
+  end
+
   describe "#vulnerable?" do
     subject(:vulnerable_for_update) { job.vulnerable?(dependency, check_previous_version) }
 
