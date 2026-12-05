@@ -18,7 +18,7 @@ import {
   type ProjectSnapshot,
 } from "@pnpm/lockfile-file";
 import * as dependencyPath from "@pnpm/dependency-path";
-import { readLockfile as readLockfileWithPnpm } from "@pnpm/napi";
+import type * as PnpmNapi from "@pnpm/napi";
 import { readFile, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -101,7 +101,11 @@ async function readLockfile(directory: string) {
   }
 }
 
-export function readDocument(directory: string) {
+// Loaded on first use so a missing native addon only breaks v13 reads
+export async function readDocument(directory: string) {
+  const { readLockfile: readLockfileWithPnpm } =
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    require("@pnpm/napi") as typeof PnpmNapi;
   return readLockfileWithPnpm<LockfileFileV9>({ dir: directory });
 }
 
