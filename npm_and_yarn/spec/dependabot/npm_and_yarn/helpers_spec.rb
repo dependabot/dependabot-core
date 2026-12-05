@@ -744,6 +744,30 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "::pnpm_version_numeric" do
+    def lockfile(content)
+      Dependabot::DependencyFile.new(name: "pnpm-lock.yaml", content: content)
+    end
+
+    it "maps a v13 lockfile to pnpm 12" do
+      content = "{\n\t\"lockfileVersion\": \"13.0\",\n}\n"
+
+      expect(described_class.pnpm_version_numeric(lockfile(content))).to eq(12)
+    end
+  end
+
+  describe "::pnpm_lockfile_version_in" do
+    it "reads the main document's version after an env document" do
+      content = "---\nlockfileVersion: '9.0'\n---\n{\n\t\"lockfileVersion\": \"13.0\",\n}\n"
+
+      expect(described_class.pnpm_lockfile_version_in(content)).to eq("13.0")
+    end
+
+    it "ignores a nested lockfileVersion key" do
+      expect(described_class.pnpm_lockfile_version_in("settings:\n  lockfileVersion: '9.0'\n")).to be_nil
+    end
+  end
+
   describe "::dependencies_with_all_versions_metadata" do
     let(:foo_a) do
       Dependabot::Dependency.new(
