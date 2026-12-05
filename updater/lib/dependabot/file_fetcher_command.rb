@@ -117,10 +117,13 @@ module Dependabot
     sig { params(error: StandardError).void }
     def close_pull_request_if_dependency_removed(error)
       return unless error.is_a?(Dependabot::DependencyFileNotFound)
-      return unless job.command == "update" || job.command == "recreate"
-      return if job.source.directories && !single_directory_normalized?
 
-      service.close_pull_request(job.dependencies || [], :dependency_removed)
+      current_job = constructed_job
+      return unless current_job
+      return unless current_job.command == "update" || current_job.command == "recreate"
+      return if current_job.source.directories && !single_directory_normalized?
+
+      service.close_pull_request(current_job.dependencies || [], :dependency_removed)
     end
 
     sig { void }
@@ -356,12 +359,8 @@ module Dependabot
             ErrorAttributes::FINGERPRINT =>
                     (if error.respond_to?(:sentry_context)
                        T.cast(error, Dependabot::HasSentryContext).sentry_context[:fingerprint]
-                     end),
-            ErrorAttributes::PACKAGE_MANAGER => job.package_manager,
-            ErrorAttributes::JOB_ID => job.id,
-            ErrorAttributes::DEPENDENCIES => job.dependencies,
-            ErrorAttributes::DEPENDENCY_GROUPS => job.dependency_groups.map(&:to_h)
-          }.compact,
+                     end)
+          }.compact.merge(job_error_context),
           Dependabot::ErrorDetails::DetailHash
         )
 
@@ -378,7 +377,7 @@ module Dependabot
 
       return unless error_details.error_type == "file_fetcher_error"
 
-      service.capture_exception(error: error, job: job)
+      service.capture_exception(error: error, job: constructed_job)
     end
 
     sig { params(error: StandardError).returns(T.any(Integer, Float)) }

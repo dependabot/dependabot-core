@@ -159,11 +159,8 @@ module Dependabot
       ).returns(Job)
     end
     def self.new_fetch_job(job_id:, job_definition:, repo_contents_path: nil)
-      standardised = standardise_keys(job_attributes(job_definition))
-      # Sorbet cannot type a splat from a dynamically-sized key array.
-      attrs = standardised.select { |key, _value| PERMITTED_KEYS.include?(key) } # rubocop:disable Style/HashSlice
-
-      new(attrs.merge(id: job_id, repo_contents_path: repo_contents_path))
+      input = parse_input(job_id: job_id, job_definition: job_definition, repo_contents_path: repo_contents_path)
+      new(input.fetch_definition)
     end
 
     sig do
@@ -174,12 +171,8 @@ module Dependabot
       ).returns(Job)
     end
     def self.new_update_job(job_id:, job_definition:, repo_contents_path: nil)
-      job_hash = standardise_keys(job_attributes(job_definition))
-      # Sorbet cannot type a splat from a dynamically-sized key array.
-      attrs = job_hash.select { |key, _value| PERMITTED_KEYS.include?(key) } # rubocop:disable Style/HashSlice
-      attrs[:credentials] = job_hash[:credentials_metadata] || []
-
-      new(attrs.merge(id: job_id, repo_contents_path: repo_contents_path))
+      input = parse_input(job_id: job_id, job_definition: job_definition, repo_contents_path: repo_contents_path)
+      new(input.fetch_definition, input.update_credentials)
     end
 
     sig do
