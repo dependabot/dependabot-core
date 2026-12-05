@@ -27,6 +27,7 @@ module Dependabot
         enums do
           All = new("all")
           Security = new("security")
+          Indirect = new("indirect")
         end
       end
 

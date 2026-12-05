@@ -54,5 +54,11 @@ RSpec.describe Dependabot::Job::AllowedUpdate do
     it "rejects unknown update types" do
       expect { described_class.from_hash("update-type" => "unknown") }.to raise_error(KeyError)
     end
+
+    it "accepts the legacy indirect update type" do
+      update = described_class.from_hash("update-type" => "indirect")
+
+      expect(update.update_type).to eq(described_class::UpdateType::Indirect)
+    end
   end
 end
