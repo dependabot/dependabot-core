@@ -1710,6 +1710,155 @@ public class GroupUpdateAllVersionsHandlerTests : UpdateHandlersTestsBase
         );
     }
 
+    [Theory]
+    [InlineData("test-group", "/src", null, false)] // existing pull request for this directory; its own refresh job keeps it current
+    [InlineData("test-group", null, null, false)] // existing pull request from before directories were recorded
+    [InlineData("test-group", "/other", null, true)] // existing pull request belongs to a different directory
+    [InlineData("Test-Group", "/src", null, true)] // group names are case-sensitive, so this pull request is for another group
+    [InlineData("test-group", "/src/client", "/src/client", false)] // recorded before root-directory resolution changed the job's directory to /src
+    public async Task ExistingGroupPullRequestWithDifferentUpdatesDefersCreation(string existingPullRequestGroupName, string? existingPullRequestDirectory, string? directoryBeforeRootResolution, bool expectPullRequest)
+    {
+        // the existing group pull request is for an older version than the one now available; another pull request
+        // for the same group must not be opened next to it
+        var updatedDependencyList = new UpdatedDependencyList()
+        {
+            Dependencies = [
+                new()
+                {
+                    Name = "Some.Dependency",
+                    Version = "1.0.0",
+                    Requirements = [
+                        new() { Requirement = "1.0.0", File = "/src/project.csproj", Groups = ["dependencies"] },
+                    ],
+                },
+            ],
+            DependencyFiles = ["/src/project.csproj"],
+        };
+        var expectedApiMessages = new List<object>()
+        {
+            new IncrementMetric()
+            {
+                Metric = "updater.started",
+                Tags = new()
+                {
+                    ["operation"] = "group_update_all_versions",
+                }
+            },
+            updatedDependencyList,
+        };
+        if (expectPullRequest)
+        {
+            expectedApiMessages.Add(new CreatePullRequest()
+            {
+                Dependencies = [
+                    new()
+                    {
+                        Name = "Some.Dependency",
+                        Directory = "/src",
+                        Version = "2.0.1",
+                        Requirements = [
+                            new() { Requirement = "2.0.1", File = "/src/project.csproj", Groups = ["dependencies"], Source = new() { SourceUrl = null } },
+                        ],
+                        PreviousVersion = "1.0.0",
+                        PreviousRequirements = [
+                            new() { Requirement = "1.0.0", File = "/src/project.csproj", Groups = ["dependencies"] },
+                        ],
+                    },
+                ],
+                UpdatedDependencyFiles = [
+                    new()
+                    {
+                        Directory = "/src",
+                        Name = "project.csproj",
+                        Content = "updated contents",
+                    },
+                ],
+                BaseCommitSha = "TEST-COMMIT-SHA",
+                CommitMessage = EndToEndTests.TestPullRequestCommitMessage,
+                PrTitle = EndToEndTests.TestPullRequestTitle,
+                PrBody = EndToEndTests.TestPullRequestBody,
+                DependencyGroup = "test-group",
+            });
+        }
+
+        expectedApiMessages.Add(updatedDependencyList);
+        expectedApiMessages.Add(new MarkAsProcessed("TEST-COMMIT-SHA"));
+
+        await TestAsync(
+            job: new Job()
+            {
+                Source = CreateJobSource("/src"),
+                DirectoriesBeforeRootResolution = directoryBeforeRootResolution is null ? [] : [directoryBeforeRootResolution],
+                DependencyGroups = [new() { Name = "test-group" }],
+                ExistingGroupPullRequests = [
+                    new()
+                    {
+                        DependencyGroupName = existingPullRequestGroupName,
+                        Dependencies = [
+                            new()
+                            {
+                                DependencyName = "Some.Dependency",
+                                DependencyVersion = NuGetVersion.Parse("2.0.0"),
+                                Directory = existingPullRequestDirectory,
+                            }
+                        ]
+                    }
+                ]
+            },
+            files: [
+                ("src/project.csproj", "initial contents"),
+            ],
+            discoveryWorker: TestDiscoveryWorker.FromResults(
+                ("/src", new WorkspaceDiscoveryResult()
+                {
+                    Path = "/src",
+                    Projects = [
+                        new()
+                        {
+                            FilePath = "project.csproj",
+                            Dependencies = [
+                                new("Some.Dependency", "1.0.0", DependencyType.PackageReference, TargetFrameworks: ["net9.0"]),
+                            ],
+                            ImportedFiles = [],
+                            AdditionalFiles = [],
+                        }
+                    ],
+                })
+            ),
+            analyzeWorker: new TestAnalyzeWorker(input =>
+            {
+                var dependencyInfo = input.Item3;
+                var newVersion = dependencyInfo.Name switch
+                {
+                    "Some.Dependency" => "2.0.1",
+                    _ => throw new NotImplementedException($"Test didn't expect to update dependency {dependencyInfo.Name}"),
+                };
+                return Task.FromResult(new AnalysisResult()
+                {
+                    CanUpdate = true,
+                    UpdatedVersion = newVersion,
+                    UpdatedDependencies = [],
+                });
+            }),
+            updaterWorker: new TestUpdaterWorker(async input =>
+            {
+                var repoRoot = input.Item1;
+                var workspacePath = input.Item2;
+                var dependencyName = input.Item3;
+                var newVersion = input.Item5;
+
+                await File.WriteAllTextAsync(Path.Join(repoRoot, workspacePath), "updated contents");
+
+                return new UpdateOperationResult()
+                {
+                    UpdateOperations = [new DirectUpdate() { DependencyName = dependencyName, NewVersion = NuGetVersion.Parse(newVersion), UpdatedFiles = [workspacePath] }],
+                };
+            }),
+            expectedUpdateHandler: GroupUpdateAllVersionsHandler.Instance,
+            expectedApiMessages: [.. expectedApiMessages]
+        );
+    }
+
     [Fact]
     public async Task RevisionOnlyUpdateIsGroupedWhenUpdateTypesNotSpecified()
     {

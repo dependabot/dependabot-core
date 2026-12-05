@@ -43,6 +43,13 @@ public sealed record Job
     public ImmutableArray<Dictionary<string, object>>? CredentialsMetadata { get; init; } = null;
     public Cooldown? Cooldown { get; init; } = null;
 
+    /// <summary>
+    /// The job's own directories before root-directory resolution replaced them in <see cref="Source"/>. Empty when
+    /// the directories weren't changed.
+    /// </summary>
+    [JsonIgnore]
+    public ImmutableArray<string> DirectoriesBeforeRootResolution { get; init; } = [];
+
     public ImmutableArray<string> GetRawDirectories()
     {
         var builder = ImmutableArray.CreateBuilder<string>();
@@ -153,6 +160,60 @@ public sealed record Job
         string dependencyGroupName)
     {
         return GetExistingPullRequestForDependencies(dependencies, considerVersions, dependencyGroupName, matchGroupName: true, treatEmptyDirectoryAsWildcard: false);
+    }
+
+    /// <summary>
+    /// Finds an open pull request for the named dependency group, regardless of which dependencies or versions it
+    /// contains. A pull request whose dependencies all report a directory only counts when those directories are
+    /// within <paramref name="jobDirectories"/>; one without directory information always counts. This mirrors
+    /// <c>find_existing_group_pr</c> in the core updater.
+    /// </summary>
+    public GroupPullRequest? GetExistingGroupPullRequestForGroup(string dependencyGroupName, IEnumerable<string> jobDirectories)
+    {
+        var normalizedJobDirectories = jobDirectories
+            .Select(NormalizeDirectory)
+            .ToHashSet(StringComparer.Ordinal);
+        return ExistingGroupPullRequests.FirstOrDefault(pr =>
+        {
+            // group names are case-sensitive, so `Backend` and `backend` are separate groups
+            if (!pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (pr.Dependencies.Any(d => d.Directory is null))
+            {
+                // older pull requests didn't record directories
+                return true;
+            }
+
+            return pr.Dependencies.All(d => normalizedJobDirectories.Contains(NormalizeDirectory(d.Directory!)));
+        });
+    }
+
+    /// <summary>
+    /// Whether an open pull request for a group other than <paramref name="dependencyGroupName"/> already updates the
+    /// dependency in <paramref name="directory"/>. A pull request dependency without a directory matches any directory.
+    /// </summary>
+    public bool IsDependencyInOtherGroupPullRequest(string dependencyName, string directory, string dependencyGroupName)
+    {
+        var normalizedDirectory = NormalizeDirectory(directory);
+        return ExistingGroupPullRequests
+            .Where(pr => !pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.Ordinal))
+            .SelectMany(pr => pr.Dependencies)
+            .Any(d => d.DependencyName.Equals(dependencyName, StringComparison.OrdinalIgnoreCase) &&
+                (d.Directory is null || NormalizeDirectory(d.Directory) == normalizedDirectory));
+    }
+
+    private static string NormalizeDirectory(string directory)
+    {
+        var normalized = directory.Replace('\\', '/').TrimEnd('/');
+        if (!normalized.StartsWith('/'))
+        {
+            normalized = $"/{normalized}";
+        }
+
+        return normalized;
     }
 
     private Tuple<string?, ImmutableArray<PullRequestDependency>>? GetExistingPullRequestForDependencies(
