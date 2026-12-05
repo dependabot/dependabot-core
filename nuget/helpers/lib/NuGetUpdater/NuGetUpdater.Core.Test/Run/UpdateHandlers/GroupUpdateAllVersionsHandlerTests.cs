@@ -1711,11 +1711,12 @@ public class GroupUpdateAllVersionsHandlerTests : UpdateHandlersTestsBase
     }
 
     [Theory]
-    [InlineData("test-group", "/src", false)] // existing pull request for this directory; its own refresh job keeps it current
-    [InlineData("test-group", null, false)] // existing pull request from before directories were recorded
-    [InlineData("test-group", "/other", true)] // existing pull request belongs to a different directory
-    [InlineData("Test-Group", "/src", true)] // group names are case-sensitive, so this pull request is for another group
-    public async Task ExistingGroupPullRequestWithDifferentUpdatesDefersCreation(string existingPullRequestGroupName, string? existingPullRequestDirectory, bool expectPullRequest)
+    [InlineData("test-group", "/src", null, false)] // existing pull request for this directory; its own refresh job keeps it current
+    [InlineData("test-group", null, null, false)] // existing pull request from before directories were recorded
+    [InlineData("test-group", "/other", null, true)] // existing pull request belongs to a different directory
+    [InlineData("Test-Group", "/src", null, true)] // group names are case-sensitive, so this pull request is for another group
+    [InlineData("test-group", "/src/client", "/src/client", false)] // recorded before root-directory resolution changed the job's directory to /src
+    public async Task ExistingGroupPullRequestWithDifferentUpdatesDefersCreation(string existingPullRequestGroupName, string? existingPullRequestDirectory, string? directoryBeforeRootResolution, bool expectPullRequest)
     {
         // the existing group pull request is for an older version than the one now available; another pull request
         // for the same group must not be opened next to it
@@ -1787,6 +1788,7 @@ public class GroupUpdateAllVersionsHandlerTests : UpdateHandlersTestsBase
             job: new Job()
             {
                 Source = CreateJobSource("/src"),
+                DirectoriesBeforeRootResolution = directoryBeforeRootResolution is null ? [] : [directoryBeforeRootResolution],
                 DependencyGroups = [new() { Name = "test-group" }],
                 ExistingGroupPullRequests = [
                     new()
