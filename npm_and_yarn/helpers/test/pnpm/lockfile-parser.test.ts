@@ -135,7 +135,8 @@ describe("generates an updated pnpm lock for the original file", () => {
     expect(result.length).toEqual(9);
   });
 
-  // v13 is tab-indented JSON with no snapshots section; exact specifiers stand alone.
+  // v13 is tab-indented JSON with no snapshots section; exact specifiers stand alone,
+  // and a tarball package's name is left to its dependency path.
   it("that is written in the v13 lockfile format", async () => {
     copyDependencies("lockfile_v13", tempDir);
     const result = await parseLockfile(tempDir);
@@ -155,6 +156,14 @@ describe("generates an updated pnpm lock for the original file", () => {
         resolved: undefined,
         dev: false,
         specifiers: ["^1.0.0"],
+        aliased: false,
+      },
+      {
+        name: "fresh",
+        version: "0.5.2",
+        resolved: "https://registry.npmjs.org/fresh/-/fresh-0.5.2.tgz",
+        dev: false,
+        specifiers: [],
         aliased: false,
       },
       {

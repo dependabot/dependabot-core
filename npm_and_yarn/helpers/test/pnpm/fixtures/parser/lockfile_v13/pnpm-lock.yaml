@@ -7,6 +7,7 @@
 					"specifier": "^1.0.0",
 					"version": "1.8.0",
 				},
+				"fresh": "https://registry.npmjs.org/fresh/-/fresh-0.5.2.tgz",
 			},
 			"devDependencies": {
 				"debug": "4.3.4",
@@ -25,6 +26,13 @@
 		},
 		"etag@1.8.0": {
 			"integrity": "sha512-cNpO3IDp+dpOoM+0nNZYJc3ztKz+t6jLuX2Xs87qsFIrlgAqm83zPHtgrbxIREdky8mNTB2o2gIYqx9155CQlA==",
+			"engines": {
+				"node": ">= 0.6",
+			},
+		},
+		"fresh@https://registry.npmjs.org/fresh/-/fresh-0.5.2.tgz": {
+			"resolution": {"tarball": "https://registry.npmjs.org/fresh/-/fresh-0.5.2.tgz"},
+			"version": "0.5.2",
 			"engines": {
 				"node": ">= 0.6",
 			},

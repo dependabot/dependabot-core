@@ -197,17 +197,10 @@ function nameVerDevFromPkgSnapshot(
   projectSnapshots: ProjectSnapshot[],
   catalogs: CatalogSnapshots | undefined
 ): PnpmDependency {
-  let name: string;
-  let version: string;
-
-  if (!pkgSnapshot.name) {
-    const pkgInfo = dependencyPath.parse(depPath);
-    name = pkgInfo.name ?? depPath;
-    version = pkgInfo.version ?? "";
-  } else {
-    name = pkgSnapshot.name;
-    version = pkgSnapshot.version ?? "";
-  }
+  // PNPM's Rust reader drops a name it can derive from the dependency path
+  const pkgInfo = dependencyPath.parse(depPath);
+  const name = pkgSnapshot.name ?? pkgInfo.name ?? depPath;
+  const version = pkgSnapshot.version ?? pkgInfo.version ?? "";
 
   const specifiers: string[] = [];
   let aliased = false;
