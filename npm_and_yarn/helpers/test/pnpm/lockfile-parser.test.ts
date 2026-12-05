@@ -134,4 +134,37 @@ describe("generates an updated pnpm lock for the original file", () => {
 
     expect(result.length).toEqual(9);
   });
+
+  // v13 is tab-indented JSON with no snapshots section; exact specifiers stand alone.
+  it("that is written in the v13 lockfile format", async () => {
+    copyDependencies("lockfile_v13", tempDir);
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual([
+      {
+        name: "debug",
+        version: "4.3.4",
+        resolved: undefined,
+        dev: false,
+        specifiers: ["4.3.4"],
+        aliased: false,
+      },
+      {
+        name: "etag",
+        version: "1.8.0",
+        resolved: undefined,
+        dev: false,
+        specifiers: ["^1.0.0"],
+        aliased: false,
+      },
+      {
+        name: "ms",
+        version: "2.1.2",
+        resolved: undefined,
+        dev: false,
+        specifiers: [],
+        aliased: false,
+      },
+    ]);
+  });
 });
