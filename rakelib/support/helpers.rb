@@ -33,6 +33,7 @@ class RakeHelpers
     docker/dependabot-docker.gemspec
     dotnet_sdk/dependabot-dotnet_sdk.gemspec
     elm/dependabot-elm.gemspec
+    flux_helmrelease/dependabot-flux_helmrelease.gemspec
     git_submodules/dependabot-git_submodules.gemspec
     github_actions/dependabot-github_actions.gemspec
     go_modules/dependabot-go_modules.gemspec

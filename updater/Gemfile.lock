@@ -101,6 +101,12 @@ PATH
       dependabot-common (= 0.407.0)
 
 PATH
+  remote: ../flux_helmrelease
+  specs:
+    dependabot-flux_helmrelease (0.407.0)
+      dependabot-common (= 0.407.0)
+
+PATH
   remote: ../git_submodules
   specs:
     dependabot-git_submodules (0.407.0)
@@ -611,6 +617,7 @@ DEPENDENCIES
   dependabot-docker_compose!
   dependabot-dotnet_sdk!
   dependabot-elm!
+  dependabot-flux_helmrelease!
   dependabot-git_submodules!
   dependabot-github_actions!
   dependabot-go_modules!
@@ -703,6 +710,7 @@ CHECKSUMS
   dependabot-docker_compose (0.407.0)
   dependabot-dotnet_sdk (0.407.0)
   dependabot-elm (0.407.0)
+  dependabot-flux_helmrelease (0.407.0)
   dependabot-git_submodules (0.407.0)
   dependabot-github_actions (0.407.0)
   dependabot-go_modules (0.407.0)

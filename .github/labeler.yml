@@ -38,6 +38,10 @@
 - changed-files:
   - any-glob-to-any-file: elm/**
 
+"L: flux:helmrelease":
+- changed-files:
+  - any-glob-to-any-file: flux_helmrelease/**
+
 "L: git:submodules":
 - changed-files:
   - any-glob-to-any-file: git_submodules/**

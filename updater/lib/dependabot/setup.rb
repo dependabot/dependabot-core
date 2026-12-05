@@ -38,6 +38,7 @@ Sentry.init do |config|
     docker|
     dotnet_sdk|
     elm|
+    flux_helmrelease|
     git_submodules|
     github_actions|
     go_modules|
@@ -84,6 +85,7 @@ require "dependabot/docker"
 require "dependabot/docker_compose"
 require "dependabot/dotnet_sdk"
 require "dependabot/elm"
+require "dependabot/flux_helmrelease"
 require "dependabot/git_submodules"
 require "dependabot/github_actions"
 require "dependabot/go_modules"

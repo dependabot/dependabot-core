@@ -40,6 +40,7 @@ Gem::Specification.new do |spec|
   spec.add_dependency "dependabot-docker_compose", Dependabot::VERSION
   spec.add_dependency "dependabot-dotnet_sdk", Dependabot::VERSION
   spec.add_dependency "dependabot-elm", Dependabot::VERSION
+  spec.add_dependency "dependabot-flux_helmrelease", Dependabot::VERSION
   spec.add_dependency "dependabot-github_actions", Dependabot::VERSION
   spec.add_dependency "dependabot-git_submodules", Dependabot::VERSION
   spec.add_dependency "dependabot-go_modules", Dependabot::VERSION

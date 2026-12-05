@@ -29,6 +29,7 @@ variable "ECOSYSTEMS" {
     { name = "docker", image = "docker", dockerfile = "docker/Dockerfile" },
     { name = "dotnet_sdk", image = "dotnet-sdk", dockerfile = "dotnet_sdk/Dockerfile" },
     { name = "elm", image = "elm", dockerfile = "elm/Dockerfile" },
+    { name = "flux_helmrelease", image = "flux-helmrelease", dockerfile = "flux_helmrelease/Dockerfile" },
     { name = "git_submodules", image = "gitsubmodule", dockerfile = "git_submodules/Dockerfile" },
     { name = "github_actions", image = "github-actions", dockerfile = "github_actions/Dockerfile" },
     { name = "go_modules", image = "gomod", dockerfile = "go_modules/Dockerfile" },

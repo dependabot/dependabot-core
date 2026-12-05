@@ -58,6 +58,9 @@ dotnet_sdk:
 elm:
   - *shared
   - 'elm/**'
+flux_helmrelease:
+  - *shared
+  - 'flux_helmrelease/**'
 git_submodules:
   - *shared
   - 'git_submodules/**'
