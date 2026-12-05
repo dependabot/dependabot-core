@@ -143,7 +143,7 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
           Dependabot::Credential.new(
             {
               "type" => "maven_repository",
-              "url" => "https://mirror.example.com/maven/",
+              "url" => "https://mirror.example.com/maven////",
               "username" => "hello",
               "password" => "world"
             }
@@ -162,6 +162,13 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
 
       before do
         stub_request(:get, mirror_metadata_url).to_return(status: 404)
+      end
+
+      it "normalizes the registry URL without changing the configured credential" do
+        versions
+
+        expect(a_request(:get, mirror_metadata_url)).to have_been_made.once
+        expect(credentials.first["url"]).to eq("https://mirror.example.com/maven////")
       end
 
       describe "the first version" do
@@ -343,6 +350,309 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
           its([:released_at]) do
             # lastUpdated from fixture: 20190404053033 (2019-04-04 05:30:33 UTC)
             is_expected.to eq(Time.utc(2019, 4, 4, 5, 30, 33))
+          end
+        end
+      end
+
+      context "with a replaces-base Maven registry" do
+        let(:private_plugin_metadata_url) do
+          "https://registry.example.com/maven/org/springframework/boot/" \
+            "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+        end
+        let(:credentials) do
+          [
+            Dependabot::Credential.new(
+              {
+                "type" => "maven_repository",
+                "url" => "https://registry.example.com/maven/",
+                "username" => "hello",
+                "password" => "world",
+                "replaces-base" => true
+              }
+            )
+          ]
+        end
+
+        before do
+          stub_request(:get, private_plugin_metadata_url)
+            .to_return(status: 200, body: gradle_plugin_releases)
+        end
+
+        it "fetches plugin versions from the private registry without accessing the Plugin Portal" do
+          expect(versions.map { |release| release[:source_url] }.uniq)
+            .to eq(["https://registry.example.com/maven"])
+          expect(a_request(:get, private_plugin_metadata_url)).to have_been_made
+          expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
+        end
+
+        context "when plugin metadata is missing from the private registry" do
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+          end
+
+          it "returns no versions without falling back to the Plugin Portal" do
+            expect(versions).to be_empty
+            expect(a_request(:get, private_plugin_metadata_url)).to have_been_made
+            expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
+          end
+        end
+
+        context "when pluginManagement declares a private repository" do
+          let(:dependency_files) { [buildfile, settings_file] }
+          let(:settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    maven(url = uri("https://plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:plugin_management_metadata_url) do
+            "https://plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+            stub_request(:get, plugin_management_metadata_url)
+              .to_return(status: 200, body: gradle_plugin_releases)
+          end
+
+          it "uses the declared repository without accessing the implicit Plugin Portal" do
+            expect(versions.map { |release| release[:source_url] }.uniq)
+              .to eq(["https://plugin-registry.example.com/maven"])
+            expect(a_request(:get, private_plugin_metadata_url)).to have_been_made
+            expect(a_request(:get, plugin_management_metadata_url)).to have_been_made
+            expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
+          end
+        end
+
+        context "when the plugin is declared in an included build" do
+          let(:dependency_files) { [buildfile, root_settings_file, included_buildfile, included_settings_file] }
+          let(:dependency_requirements) do
+            [{
+              file: "included/build.gradle.kts",
+              requirement: "2.0.5.RELEASE",
+              groups: ["plugins"],
+              source: nil
+            }]
+          end
+          let(:root_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    gradlePluginPortal()
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:included_buildfile) do
+            Dependabot::DependencyFile.new(name: "included/build.gradle.kts", content: "")
+          end
+          let(:included_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "included/settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    maven(url = uri("https://included-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:included_plugin_metadata_url) do
+            "https://included-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+            stub_request(:get, included_plugin_metadata_url)
+              .to_return(status: 200, body: gradle_plugin_releases)
+            stub_request(:get, gradle_plugin_metadata_url).to_return(status: 404)
+          end
+
+          it "uses repositories from the nearest settings file" do
+            expect(versions.map { |release| release[:source_url] }.uniq)
+              .to eq(["https://included-plugin-registry.example.com/maven"])
+            expect(a_request(:get, included_plugin_metadata_url)).to have_been_made
+            expect(a_request(:any, %r{\Ahttps://plugins\.gradle\.org/})).not_to have_been_made
+          end
+        end
+
+        context "when plugin requirements belong to different builds" do
+          let(:dependency_files) { [buildfile, root_settings_file, included_buildfile, included_settings_file] }
+          let(:dependency_requirements) do
+            [
+              { file: "build.gradle", requirement: "2.0.5.RELEASE", groups: ["plugins"], source: nil },
+              { file: "included/build.gradle.kts", requirement: "2.0.5.RELEASE", groups: ["plugins"], source: nil }
+            ]
+          end
+          let(:root_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    maven(url = uri("https://root-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:included_buildfile) do
+            Dependabot::DependencyFile.new(
+              name: "included/build.gradle.kts",
+              content: <<~KOTLIN
+                buildscript {
+                  repositories {
+                    maven(url = uri("https://included-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:included_settings_file) do
+            Dependabot::DependencyFile.new(name: "included/settings.gradle.kts", content: "")
+          end
+          let(:root_plugin_metadata_url) do
+            "https://root-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+          let(:included_plugin_metadata_url) do
+            "https://included-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+            stub_request(:get, root_plugin_metadata_url).to_return(
+              status: 200,
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version><version>2.0</version>" \
+                    "<version>2.1.4.RELEASE</version></versions></versioning></metadata>"
+            )
+            stub_request(:get, included_plugin_metadata_url).to_return(
+              status: 200,
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version><version>2.0.0</version>" \
+                    "<version>2.2.0.RELEASE</version></versions></versioning></metadata>"
+            )
+          end
+
+          it "returns only exact versions available in every build" do
+            expect(versions.map { |release| release[:version].to_s }.uniq).to eq(["2.0.5.RELEASE"])
+            expect(a_request(:get, root_plugin_metadata_url)).to have_been_made
+            expect(a_request(:get, included_plugin_metadata_url)).to have_been_made
+          end
+        end
+
+        context "when a root-imported catalog is stored under an included build" do
+          let(:dependency_files) do
+            [buildfile, root_settings_file, catalog_file, included_settings_file]
+          end
+          let(:dependency_requirements) do
+            [{
+              file: "build-logic/gradle/libs.versions.toml",
+              requirement: "2.0.5.RELEASE",
+              groups: ["plugins"],
+              source: nil
+            }]
+          end
+          let(:root_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                dependencyResolutionManagement {
+                  versionCatalogs {
+                    create("libs") {
+                      from(files("./build-logic/gradle/libs.versions.toml"))
+                    }
+                  }
+                }
+                pluginManagement {
+                  repositories {
+                    maven(url = uri("https://root-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:catalog_file) do
+            Dependabot::DependencyFile.new(name: "build-logic/gradle/libs.versions.toml", content: "")
+          end
+          let(:included_settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "build-logic/settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    maven(url = uri("https://included-plugin-registry.example.com/maven"))
+                  }
+                }
+              KOTLIN
+            )
+          end
+          let(:root_plugin_metadata_url) do
+            "https://root-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+          let(:included_plugin_metadata_url) do
+            "https://included-plugin-registry.example.com/maven/org/springframework/boot/" \
+              "org.springframework.boot.gradle.plugin/maven-metadata.xml"
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+            stub_request(:get, root_plugin_metadata_url).to_return(
+              status: 200,
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version>" \
+                    "<version>2.1.4.RELEASE</version></versions></versioning></metadata>"
+            )
+            stub_request(:get, included_plugin_metadata_url).to_return(
+              status: 200,
+              body: "<metadata><versioning><versions><version>2.0.5.RELEASE</version>" \
+                    "<version>2.2.0.RELEASE</version></versions></versioning></metadata>"
+            )
+          end
+
+          it "uses repositories from every build that imports the catalog" do
+            expect(versions.map { |release| release[:version].to_s }.uniq).to eq(["2.0.5.RELEASE"])
+            expect(a_request(:get, root_plugin_metadata_url)).to have_been_made
+            expect(a_request(:get, included_plugin_metadata_url)).to have_been_made
+          end
+        end
+
+        context "when pluginManagement explicitly declares the Plugin Portal" do
+          let(:dependency_files) { [buildfile, settings_file] }
+          let(:settings_file) do
+            Dependabot::DependencyFile.new(
+              name: "settings.gradle.kts",
+              content: <<~KOTLIN
+                pluginManagement {
+                  repositories {
+                    gradlePluginPortal()
+                  }
+                }
+              KOTLIN
+            )
+          end
+
+          before do
+            stub_request(:get, private_plugin_metadata_url).to_return(status: 404)
+          end
+
+          it "still accesses the explicitly declared Plugin Portal" do
+            expect(versions.map { |release| release[:source_url] }.uniq)
+              .to eq(["https://plugins.gradle.org/m2"])
+            expect(a_request(:get, private_plugin_metadata_url)).to have_been_made
+            expect(a_request(:get, gradle_plugin_metadata_url)).to have_been_made
           end
         end
       end

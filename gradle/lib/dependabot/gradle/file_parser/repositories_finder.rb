@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 
 require "dependabot/gradle/file_parser"
+require "dependabot/maven/utils/url_helpers"
 
 module Dependabot
   module Gradle
@@ -25,7 +26,7 @@ module Dependabot
 
         GROOVY_MAVEN_REPO_REGEX = /maven\s*\{[^\}]*\surl[\s\(]=?[^'"]*['"](?<url>[^'"]+)['"]/
 
-        KOTLIN_MAVEN_REPO_REGEX = /maven\((url\s?\=\s?)?["](?<url>[^"]+)["]\)/
+        KOTLIN_MAVEN_REPO_REGEX = /maven\((url\s?\=\s?)?(?:uri\(\s*)?["](?<url>[^"]+)["]\s*\)?\)/
 
         MAVEN_REPO_REGEX = /(#{KOTLIN_MAVEN_REPO_REGEX}|#{GROOVY_MAVEN_REPO_REGEX})/
 
@@ -33,12 +34,14 @@ module Dependabot
           params(
             dependency_files: T::Array[Dependabot::DependencyFile],
             target_dependency_file: T.nilable(Dependabot::DependencyFile),
-            credentials: T::Array[Dependabot::Credential]
+            credentials: T::Array[Dependabot::Credential],
+            settings_file: T.nilable(Dependabot::DependencyFile)
           ).void
         end
-        def initialize(dependency_files:, target_dependency_file:, credentials: [])
+        def initialize(dependency_files:, target_dependency_file:, credentials: [], settings_file: nil)
           @dependency_files = dependency_files
           @credentials = credentials
+          @settings_file = settings_file
           raise "No target file!" unless target_dependency_file
 
           @target_dependency_file = T.let(target_dependency_file, Dependabot::DependencyFile)
@@ -61,6 +64,27 @@ module Dependabot
           return repository_urls unless repository_urls.empty?
 
           [central_repo_url]
+        end
+
+        sig { returns(T::Array[String]) }
+        def plugin_management_repository_urls
+          settings_file = top_level_settings_file
+          return [] unless settings_file
+
+          settings_file_content = comment_free_content(settings_file)
+          plugin_management_blocks = T.let([], T::Array[String])
+
+          settings_file_content.scan(/(?:^|\s)pluginManagement\s*\{/) do
+            mtch = T.must(Regexp.last_match)
+            plugin_management_blocks << T.must(mtch.post_match[0..closing_bracket_index(mtch.post_match)])
+          end
+
+          repository_urls_from(plugin_management_blocks.join("\n"))
+        end
+
+        sig { returns(T.nilable(Dependabot::DependencyFile)) }
+        def build_settings_file
+          top_level_settings_file
         end
 
         private
@@ -185,7 +209,9 @@ module Dependabot
             cred["type"] == "maven_repository" && replaces_base?(cred) && cred["url"]
           end
 
-          base_credential ? T.must(base_credential["url"]).gsub(%r{/+$}, "") : CENTRAL_REPO_URL
+          return CENTRAL_REPO_URL unless base_credential
+
+          Maven::Utils::UrlHelpers.strip_trailing_slashes(T.must(base_credential["url"]))
         end
 
         sig { params(credential: T.any(Dependabot::Credential, T::Hash[String, Object])).returns(T::Boolean) }
@@ -230,14 +256,18 @@ module Dependabot
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def top_level_buildfile
+          build_directory =
+            if top_level_settings_file
+              File.dirname(T.must(top_level_settings_file).name)
+            elsif lockfile?
+              File.dirname(target_dependency_file.name)
+            else
+              "."
+            end
+
           @top_level_buildfile = T.let(
             @top_level_buildfile || dependency_files.find do |f|
-              if lockfile?
-                directory = File.dirname(top_level_settings_file&.name || target_dependency_file.name)
-                SUPPORTED_BUILD_FILE_NAMES.include?(File.basename(f.name)) && File.dirname(f.name) == directory
-              else
-                SUPPORTED_BUILD_FILE_NAMES.include?(f.name)
-              end
+              SUPPORTED_BUILD_FILE_NAMES.include?(File.basename(f.name)) && File.dirname(f.name) == build_directory
             end,
             T.nilable(Dependabot::DependencyFile)
           )
@@ -246,15 +276,13 @@ module Dependabot
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def top_level_settings_file
           @top_level_settings_file = T.let(
-            @top_level_settings_file || containing_settings_file,
+            @settings_file || @top_level_settings_file || containing_settings_file,
             T.nilable(Dependabot::DependencyFile)
           )
         end
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def containing_settings_file
-          return dependency_files.find { |file| SUPPORTED_SETTINGS_FILE_NAMES.include?(file.name) } unless lockfile?
-
           settings_files = dependency_files.select do |file|
             next false unless SUPPORTED_SETTINGS_FILE_NAMES.include?(File.basename(file.name))
 

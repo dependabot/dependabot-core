@@ -7,6 +7,7 @@ require "nokogiri"
 require "sorbet-runtime"
 require "dependabot/registry_client"
 require "dependabot/maven/utils/auth_headers_finder"
+require "dependabot/maven/utils/url_helpers"
 
 module Dependabot
   module Maven
@@ -231,7 +232,7 @@ module Dependabot
         def check_unavailable_response(response, repository_url)
           return unless response.status == 429 || response.status >= 500
 
-          if base_repository_urls.include?(strip_trailing_slashes(repository_url))
+          if base_repository_urls.include?(Utils::UrlHelpers.strip_trailing_slashes(repository_url))
             raise RegistryError.new(
               response.status,
               "RegistryError: #{response.status} response status from #{repository_url}"
@@ -394,7 +395,7 @@ module Dependabot
           credentials
             .select { |cred| cred["type"] == REPOSITORY_TYPE && cred[URL_KEY] }
             .map do |cred|
-              url_value = cred.fetch(URL_KEY).gsub(%r{/+$}, "")
+              url_value = Utils::UrlHelpers.strip_trailing_slashes(cred.fetch(URL_KEY))
               {
                 URL_KEY => url_value,
                 AUTH_HEADERS_KEY => auth_headers(url_value)
@@ -426,12 +427,8 @@ module Dependabot
         sig { returns(T::Array[String]) }
         def base_repository_urls
           replaces_base = credentials.filter_map { |c| c[URL_KEY] if c["type"] == REPOSITORY_TYPE && c.replaces_base? }
-          (central_repo_urls(DEFAULT_CENTRAL_REPO_URL) + replaces_base).map { |url| strip_trailing_slashes(url) }
-        end
-
-        sig { params(url: String).returns(String) }
-        def strip_trailing_slashes(url)
-          url.dup.tap { |u| u.delete_suffix!("/") while u.end_with?("/") }
+          (central_repo_urls(DEFAULT_CENTRAL_REPO_URL) + replaces_base)
+            .map { |url| Utils::UrlHelpers.strip_trailing_slashes(url) }
         end
 
         sig { returns(T::Array[String]) }

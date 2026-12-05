@@ -1,0 +1,38 @@
+[
+  {
+    "name": "build.gradle",
+    "path": "included/build.gradle",
+    "sha": "included-build-gradle-sha",
+    "size": 1,
+    "url": "https://api.github.com/repos/gocardless/bump/contents/included/build.gradle?ref=sha",
+    "html_url": "https://github.com/gocardless/bump/blob/sha/included/build.gradle",
+    "git_url": "https://api.github.com/repos/gocardless/bump/git/blobs/included-build-gradle-sha",
+    "download_url": "https://raw.githubusercontent.com/gocardless/bump/sha/included/build.gradle",
+    "type": "file",
+    "_links": {}
+  },
+  {
+    "name": "settings.gradle",
+    "path": "included/settings.gradle",
+    "sha": "included-settings-gradle-sha",
+    "size": 1,
+    "url": "https://api.github.com/repos/gocardless/bump/contents/included/settings.gradle?ref=sha",
+    "html_url": "https://github.com/gocardless/bump/blob/sha/included/settings.gradle",
+    "git_url": "https://api.github.com/repos/gocardless/bump/git/blobs/included-settings-gradle-sha",
+    "download_url": "https://raw.githubusercontent.com/gocardless/bump/sha/included/settings.gradle",
+    "type": "file",
+    "_links": {}
+  },
+  {
+    "name": "gradle",
+    "path": "included/gradle",
+    "sha": "included-gradle-dir-sha",
+    "size": 0,
+    "url": "https://api.github.com/repos/gocardless/bump/contents/included/gradle?ref=sha",
+    "html_url": "https://github.com/gocardless/bump/tree/sha/included/gradle",
+    "git_url": "https://api.github.com/repos/gocardless/bump/git/trees/included-gradle-dir-sha",
+    "download_url": null,
+    "type": "dir",
+    "_links": {}
+  }
+]

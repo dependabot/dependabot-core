@@ -5,11 +5,13 @@ require "nokogiri"
 require "dependabot/shared_helpers"
 require "dependabot/update_checkers/version_filters"
 require "dependabot/gradle/file_parser/repositories_finder"
+require "dependabot/gradle/file_fetcher"
 require "dependabot/gradle/update_checker"
 require "dependabot/gradle/version"
 require "dependabot/gradle/requirement"
 require "dependabot/gradle/distributions"
 require "dependabot/maven/utils/auth_headers_finder"
+require "dependabot/maven/utils/url_helpers"
 require "sorbet-runtime"
 require "dependabot/logger"
 require "dependabot/gradle/metadata_finder"
@@ -48,6 +50,213 @@ module Dependabot
       module RepositoryDetailsHelpers
         extend T::Sig
 
+        sig do
+          params(credentials: T::Array[Dependabot::Credential]).returns(T::Array[T::Hash[String, Object]])
+        end
+        def plugin_portal_repository_details(credentials)
+          return [] if credentials.any? { |c| c["type"] == "maven_repository" && replaces_base?(c) }
+
+          [{ "url" => Gradle::FileParser::RepositoriesFinder::GRADLE_PLUGINS_REPO, "auth_headers" => {} }]
+        end
+
+        sig { params(credential: T.any(Dependabot::Credential, T::Hash[String, Object])).returns(T::Boolean) }
+        def replaces_base?(credential)
+          return credential.replaces_base? if credential.is_a?(Dependabot::Credential)
+
+          credential["replaces-base"] == true
+        end
+
+        sig do
+          params(
+            dependency: Dependabot::Dependency,
+            dependency_files: T::Array[Dependabot::DependencyFile],
+            credentials: T::Array[Dependabot::Credential],
+            auth_headers_finder: Dependabot::Maven::Utils::AuthHeadersFinder
+          ).returns(T::Array[T::Array[T::Hash[String, Object]]])
+        end
+        def plugin_repository_details_by_build(dependency:, dependency_files:, credentials:, auth_headers_finder:)
+          requirement_files =
+            (dependency.requirements.filter_map(&:file) +
+              (dependency.subdependency_metadata || []).filter_map { |metadata| metadata[:file] })
+            .filter_map { |name| dependency_files.find { |file| file.name == name } }.uniq
+
+          if requirement_files.empty?
+            return [
+              plugin_repository_details(
+                credentials: credentials,
+                declared_repositories: [],
+                dependency_repositories: []
+              ) + credentials_repository_details(credentials: credentials, auth_headers_finder: auth_headers_finder)
+            ]
+          end
+
+          grouped_details = T.let({}, T::Hash[String, T::Array[T::Hash[String, Object]]])
+          requirement_files.each do |target_dependency_file|
+            plugin_repository_settings_files(target_dependency_file, dependency_files).each do |settings_file|
+              add_plugin_repository_details_for_build(
+                grouped_details: grouped_details,
+                target_dependency_file: target_dependency_file,
+                settings_file: settings_file,
+                dependency_files: dependency_files,
+                credentials: credentials,
+                auth_headers_finder: auth_headers_finder
+              )
+            end
+          end
+          grouped_details.values.map(&:uniq)
+        end
+
+        sig do
+          params(
+            grouped_details: T::Hash[String, T::Array[T::Hash[String, Object]]],
+            target_dependency_file: Dependabot::DependencyFile,
+            settings_file: T.nilable(Dependabot::DependencyFile),
+            dependency_files: T::Array[Dependabot::DependencyFile],
+            credentials: T::Array[Dependabot::Credential],
+            auth_headers_finder: Dependabot::Maven::Utils::AuthHeadersFinder
+          ).void
+        end
+        def add_plugin_repository_details_for_build(
+          grouped_details:,
+          target_dependency_file:,
+          settings_file:,
+          dependency_files:,
+          credentials:,
+          auth_headers_finder:
+        )
+          finder = Gradle::FileParser::RepositoriesFinder.new(
+            dependency_files: dependency_files,
+            target_dependency_file: target_dependency_file,
+            credentials: credentials,
+            settings_file: settings_file
+          )
+          declared_repositories = repository_details_for_urls(
+            finder.plugin_management_repository_urls,
+            auth_headers_finder
+          )
+          dependency_repositories = repository_details_for_urls(finder.repository_urls, auth_headers_finder)
+          build_settings_file = settings_file || finder.build_settings_file
+          build_key = build_settings_file&.name || File.dirname(target_dependency_file.name)
+          repositories = plugin_repository_details(
+            credentials: credentials,
+            declared_repositories: declared_repositories,
+            dependency_repositories: dependency_repositories
+          ) + credentials_repository_details(credentials: credentials, auth_headers_finder: auth_headers_finder)
+          (grouped_details[build_key] ||= []).concat(repositories)
+        end
+
+        sig do
+          params(
+            urls: T::Array[String],
+            auth_headers_finder: Dependabot::Maven::Utils::AuthHeadersFinder
+          ).returns(T::Array[T::Hash[String, Object]])
+        end
+        def repository_details_for_urls(urls, auth_headers_finder)
+          urls.map { |url| { "url" => url, "auth_headers" => auth_headers_finder.auth_headers(url) } }
+        end
+
+        sig do
+          params(
+            target_dependency_file: Dependabot::DependencyFile,
+            dependency_files: T::Array[Dependabot::DependencyFile]
+          ).returns(T::Array[T.nilable(Dependabot::DependencyFile)])
+        end
+        def plugin_repository_settings_files(target_dependency_file, dependency_files)
+          return [nil] unless target_dependency_file.name.end_with?(".toml")
+
+          supported_settings = Gradle::FileParser::RepositoriesFinder::SUPPORTED_SETTINGS_FILE_NAMES
+          importing_settings_files = dependency_files.select do |file|
+            next false unless supported_settings.include?(File.basename(file.name))
+
+            settings_file_imports_catalog?(file, target_dependency_file.name)
+          end
+          importing_settings_files.empty? ? [nil] : importing_settings_files.uniq
+        end
+
+        sig do
+          params(settings_file: Dependabot::DependencyFile, catalog_path: String).returns(T::Boolean)
+        end
+        def settings_file_imports_catalog?(settings_file, catalog_path)
+          parser = Gradle::FileFetcher::SettingsFileParser.new(settings_file: settings_file)
+          settings_directory = File.dirname(settings_file.name)
+          catalog_paths = parser.version_catalog_paths + ["gradle/libs.versions.toml"]
+
+          catalog_paths.any? do |path|
+            File.expand_path(path, settings_directory) == File.expand_path(catalog_path)
+          end
+        end
+
+        sig do
+          params(version_groups: T::Array[T::Array[T::Hash[Symbol, Object]]])
+            .returns(T::Array[T::Hash[Symbol, Object]])
+        end
+        def common_version_details(version_groups)
+          first_group = version_groups.first || []
+          other_groups = version_groups.drop(1)
+          first_group.select do |details|
+            other_groups.all? do |group|
+              group.any? { |other| other[:version].to_s == details[:version].to_s }
+            end
+          end
+        end
+
+        sig { returns(T.nilable(T::Array[T::Hash[Symbol, Object]])) }
+        def distribution_version_details
+          DistributionsFetcher.available_versions.map do |info|
+            build_time = info[:build_time]
+            release_date = begin
+              Time.parse(build_time) if build_time.is_a?(String)
+            rescue StandardError
+              nil
+            end
+
+            {
+              version: info[:version],
+              released_at: release_date,
+              source_url: Distributions::DISTRIBUTION_REPOSITORY_URL
+            }
+          end
+        rescue StandardError
+          nil
+        end
+
+        sig do
+          params(
+            credentials: T::Array[Dependabot::Credential],
+            declared_repositories: T::Array[T::Hash[String, Object]],
+            dependency_repositories: T::Array[T::Hash[String, Object]]
+          ).returns(T::Array[T::Hash[String, Object]])
+        end
+        def plugin_repository_details(credentials:, declared_repositories:, dependency_repositories:)
+          declared_plugin_portal = declared_repositories.any? do |repo|
+            repo["url"] == Gradle::FileParser::RepositoriesFinder::GRADLE_PLUGINS_REPO
+          end
+          plugin_portal_repositories = []
+          plugin_portal_repositories = plugin_portal_repository_details(credentials) unless declared_plugin_portal
+
+          plugin_portal_repositories + declared_repositories + dependency_repositories
+        end
+
+        sig do
+          params(
+            credentials: T::Array[Dependabot::Credential],
+            auth_headers_finder: Dependabot::Maven::Utils::AuthHeadersFinder
+          ).returns(T::Array[T::Hash[String, String]])
+        end
+        def credentials_repository_details(credentials:, auth_headers_finder:)
+          credentials
+            .select { |cred| cred["type"] == "maven_repository" }
+            .map do |cred|
+            url = Maven::Utils::UrlHelpers.strip_trailing_slashes(cred.fetch("url"))
+            { "url" => url, "auth_headers" => auth_headers_finder.auth_headers(url) }
+          end
+        end
+
+        sig { returns(T::Array[T::Hash[String, Object]]) }
+        def distribution_repository_details
+          [{ "url" => Gradle::Distributions::DISTRIBUTION_REPOSITORY_URL, "auth_headers" => {} }]
+        end
+
         sig { params(hash: T::Hash[String, Object], key: String).returns(String) }
         def string_key_value(hash, key)
           value = hash.fetch(key)
@@ -77,7 +286,7 @@ module Dependabot
         def check_unavailable_response(response, repository_url, credentials)
           return unless response.status == 429 || response.status >= 500
 
-          if base_repository_urls(credentials).include?(strip_trailing_slashes(repository_url))
+          if base_repository_urls(credentials).include?(Maven::Utils::UrlHelpers.strip_trailing_slashes(repository_url))
             Kernel.raise RegistryError.new(
               response.status,
               "RegistryError: #{response.status} response status from #{repository_url}"
@@ -95,14 +304,9 @@ module Dependabot
           credentials.each do |cred|
             next unless cred["type"] == "maven_repository" && cred.replaces_base? && cred["url"]
 
-            urls << strip_trailing_slashes(T.must(cred["url"]))
+            urls << Maven::Utils::UrlHelpers.strip_trailing_slashes(T.must(cred["url"]))
           end
           urls
-        end
-
-        sig { params(url: String).returns(String) }
-        def strip_trailing_slashes(url)
-          url.dup.tap { |u| u.delete_suffix!("/") while u.end_with?("/") }
         end
 
         sig { params(versions_found: T::Boolean).void }
@@ -142,6 +346,10 @@ module Dependabot
           @forbidden_urls = forbidden_urls
           @cooldown_options = cooldown_options
           @repositories = T.let(nil, T.nilable(T::Array[T::Hash[String, Object]]))
+          @plugin_repository_groups = T.let(
+            nil,
+            T.nilable(T::Array[T::Array[T::Hash[String, Object]]])
+          )
           @google_version_details = T.let(nil, T.nilable(Nokogiri::XML::Document))
           @dependency_repository_details = T.let(nil, T.nilable(T::Array[T::Hash[String, Object]]))
           @release_details = T.let(nil, T.nilable(T::Hash[String, T::Hash[Symbol, Object]]))
@@ -164,21 +372,14 @@ module Dependabot
         sig { returns(T::Array[T::Hash[Symbol, Object]]) }
         def fetch_available_versions
           package_releases = T.let([], T::Array[T::Hash[Symbol, Object]])
-          version_details =
-            repositories.map do |repository_details|
-              url = repository_details.fetch("url")
-              next distribution_version_details if url == Gradle::Distributions::DISTRIBUTION_REPOSITORY_URL
-              next google_version_details if url == Gradle::FileParser::RepositoriesFinder::GOOGLE_MAVEN_REPO
+          version_groups = if plugin?
+                             plugin_repository_groups.map { |group| version_details_for_repositories(group) }
+                           else
+                             [version_details_for_repositories(repositories)]
+                           end
+          version_details = plugin? ? common_version_details(version_groups) : version_groups.flatten
 
-              dependency_metadata(repository_details).css("versions > version")
-                                                     .select { |node| version_class.correct?(node.content) }
-                                                     .map { |node| version_class.new(node.content) }
-                                                     .map do |version|
-                { version: version, source_url: url }
-              end
-            end.flatten.compact
-
-          version_details = version_details.sort_by { |details| details.fetch(:version) }
+          version_details = version_details.sort_by { |details| Gradle::Version.new(details.fetch(:version).to_s) }
           release_date_info = @cooldown_options ? release_details : {}
           version_details.each do |info|
             package_releases << {
@@ -265,9 +466,12 @@ module Dependabot
           details = if distribution?
                       distribution_repository_details
                     elsif plugin?
-                      plugin_repository_details + credentials_repository_details
+                      plugin_repository_groups.flatten.uniq
                     else
-                      dependency_repository_details + credentials_repository_details
+                      dependency_repository_details + credentials_repository_details(
+                        credentials: credentials,
+                        auth_headers_finder: auth_headers_finder
+                      )
                     end
 
           @repositories =
@@ -278,24 +482,30 @@ module Dependabot
             end
         end
 
-        sig { returns(T.nilable(T::Array[T::Hash[Symbol, Object]])) }
-        def distribution_version_details
-          DistributionsFetcher.available_versions.map do |info|
-            build_time = info[:build_time]
-            release_date = begin
-              Time.parse(build_time) if build_time.is_a?(String)
-            rescue StandardError
-              nil
-            end
+        sig { returns(T::Array[T::Array[T::Hash[String, Object]]]) }
+        def plugin_repository_groups
+          return @plugin_repository_groups if @plugin_repository_groups
 
-            {
-              version: info[:version],
-              released_at: release_date,
-              source_url: Distributions::DISTRIBUTION_REPOSITORY_URL
-            }
-          end
-        rescue StandardError
-          nil
+          @plugin_repository_groups = plugin_repository_details_by_build(
+            dependency: dependency,
+            dependency_files: dependency_files,
+            credentials: credentials,
+            auth_headers_finder: auth_headers_finder
+          )
+        end
+
+        sig { params(repository_details: T::Array[T::Hash[String, Object]]).returns(T::Array[T::Hash[Symbol, Object]]) }
+        def version_details_for_repositories(repository_details)
+          repository_details.map do |repo|
+            url = repo.fetch("url")
+            next distribution_version_details if url == Gradle::Distributions::DISTRIBUTION_REPOSITORY_URL
+            next google_version_details if url == Gradle::FileParser::RepositoriesFinder::GOOGLE_MAVEN_REPO
+
+            dependency_metadata(repo).css("versions > version")
+                                     .select { |node| version_class.correct?(node.content) }
+                                     .map { |node| version_class.new(node.content) }
+                                     .map { |version| { version: version, source_url: url } }
+          end.flatten.compact
         end
 
         sig { returns(T.nilable(T::Array[T::Hash[Symbol, Object]])) }
@@ -375,7 +585,7 @@ module Dependabot
 
         sig { returns(T::Array[T::Hash[String, Object]]) }
         def repository_urls
-          plugin? ? plugin_repository_details : dependency_repository_details
+          plugin? ? repositories : dependency_repository_details
         end
 
         sig { params(response: Excon::Response, repository_url: String).void }
@@ -385,18 +595,6 @@ module Dependabot
           return if central_repo_urls.include?(repository_url)
 
           T.must(@forbidden_urls) << repository_url
-        end
-
-        sig { returns(T::Array[T::Hash[String, String]]) }
-        def credentials_repository_details
-          credentials
-            .select { |cred| cred["type"] == "maven_repository" }
-            .map do |cred|
-            {
-              "url" => cred.fetch("url").gsub(%r{/+$}, ""),
-              "auth_headers" => auth_headers(cred.fetch("url").gsub(%r{/+$}, ""))
-            }
-          end
         end
 
         sig { returns(T::Array[T::Hash[String, Object]]) }
@@ -417,17 +615,6 @@ module Dependabot
                 { "url" => url, "auth_headers" => auth_headers(url) }
               end
             end.uniq
-        end
-
-        sig { returns(T::Array[T::Hash[String, Object]]) }
-        def plugin_repository_details
-          [{ "url" => Gradle::FileParser::RepositoriesFinder::GRADLE_PLUGINS_REPO, "auth_headers" => {} }] +
-            dependency_repository_details
-        end
-
-        sig { returns(T::Array[T::Hash[String, Object]]) }
-        def distribution_repository_details
-          [{ "url" => Gradle::Distributions::DISTRIBUTION_REPOSITORY_URL, "auth_headers" => {} }]
         end
 
         sig { params(comparison_version: Object).returns(T::Boolean) }

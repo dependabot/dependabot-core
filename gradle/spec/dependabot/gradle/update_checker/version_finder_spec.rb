@@ -509,6 +509,26 @@ RSpec.describe Dependabot::Gradle::UpdateChecker::VersionFinder do
         end
       end
 
+      context "when a hash credential replaces the base repository" do
+        let(:credentials) do
+          [{
+            "type" => "maven_repository",
+            "url" => "https://private.registry.org/repo/",
+            "replaces-base" => true
+          }]
+        end
+
+        before do
+          stub_request(:get, private_plugin_registry_metadata_url)
+            .to_return(status: 200, body: gradle_plugin_releases)
+        end
+
+        it "uses the replacement registry without accessing the Plugin Portal" do
+          expect(latest_version_details[:source_url]).to eq("https://private.registry.org/repo")
+          expect(a_request(:get, maven_metadata_url)).not_to have_been_made
+        end
+      end
+
       context "when there is no auth details" do
         let(:credentials) do
           [{

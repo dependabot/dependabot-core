@@ -180,7 +180,7 @@ RSpec.describe Dependabot::Sbt::FileParser::RepositoriesFinder do
           Dependabot::Credential.new(
             {
               "type" => "maven_repository",
-              "url" => "https://private.example.com/maven/",
+              "url" => "https://private.example.com/maven////",
               "replaces-base" => true
             }
           )

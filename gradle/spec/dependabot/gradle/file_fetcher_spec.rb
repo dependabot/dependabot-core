@@ -292,6 +292,19 @@ RSpec.describe Dependabot::Gradle::FileFetcher do
               )
             )
         end
+
+        context "with a version catalog in the included build" do
+          before do
+            stub_content_request("included?ref=sha", "contents_java_with_settings_and_gradle_dir.json")
+            stub_content_request("included/gradle?ref=sha", "contents_gradle_dir_with_catalogs.json")
+            stub_content_request("included/gradle/libs.versions.toml?ref=sha", "libs_versions_toml.json")
+          end
+
+          it "fetches the included build default catalog" do
+            expect(file_fetcher_instance.files.map(&:name))
+              .to include("included/gradle/libs.versions.toml")
+          end
+        end
       end
 
       context "when multiple" do
