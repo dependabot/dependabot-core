@@ -454,6 +454,16 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         expect(described_class.command_observer(fixture("npm_errors", "npm12", "#{scenario}.txt"))).to eq({})
       end
     end
+
+    it "stops on the npm 12 eresolve error" do
+      expect(described_class.command_observer(fixture("npm_errors", "npm12", "eresolve.txt")))
+        .to eq({ gracefully_stop: true, reason: "NPM Resolution Error" })
+    end
+
+    it "stops on the eresolve error from npm 10.5 and earlier" do
+      expect(described_class.command_observer("npm ERR! code ERESOLVE\nnpm ERR! ERESOLVE could not resolve\n"))
+        .to eq({ gracefully_stop: true, reason: "NPM Resolution Error" })
+    end
   end
 
   describe "::npm_version_numeric" do

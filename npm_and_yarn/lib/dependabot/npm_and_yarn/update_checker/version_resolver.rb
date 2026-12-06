@@ -117,10 +117,13 @@ module Dependabot
         # or with two semver constraints:
         # npm ERR! Could not resolve dependency:
         # npm ERR! peer @opentelemetry/api@">=1.0.0 <1.1.0" from @opentelemetry/context-async-hooks@1.0.1
+        #
+        # npm 10.6 and later log these in lower case (npm warn, npm error)
+        # remove the upper-case errors once npm 10.6 or later is the minimum supported version
         NPM8_PEER_DEP_ERROR_REGEX =
           /
-            npm\s(?:WARN|ERR!)\sCould\snot\sresolve\sdependency:\n
-            npm\s(?:WARN|ERR!)\speer\s(?<required_dep>\S+@\S+(\s\S+)?)\sfrom\s(?<requiring_dep>\S+@\S+)
+            npm\s(?:WARN|warn|ERR!|error)\sCould\snot\sresolve\sdependency:\n
+            npm\s(?:WARN|warn|ERR!|error)\speer\s(?<required_dep>\S+@\S+(\s\S+)?)\sfrom\s(?<requiring_dep>\S+@\S+)
           /x
 
         sig do
