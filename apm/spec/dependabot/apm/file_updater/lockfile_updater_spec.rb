@@ -536,6 +536,244 @@ RSpec.describe Dependabot::Apm::FileUpdater::LockfileUpdater do
     end
   end
 
+  context "when a branch pin moves to a new head commit" do
+    let(:old_commit) { "1a" * 20 }
+    let(:new_commit) { "2b" * 20 }
+    let(:manifest_content) do
+      "targets: [claude]\ndependencies:\n  apm:\n    - acme/skills/review#main\n    - microsoft/edge-ai#v1.2.0\n"
+    end
+    let(:lockfile) do
+      Dependabot::DependencyFile.new(
+        name: "apm.lock.yaml",
+        content: <<~YAML
+          lockfile_version: '2'
+          dependencies:
+          - repo_url: acme/skills
+            host: github.com
+            virtual_path: review
+            resolved_commit: #{old_commit}
+            resolved_ref: main
+            content_hash: sha256:abc
+        YAML
+      )
+    end
+    let(:branch_name) { "acme/skills/review" }
+    let(:branch_url) { "https://github.com/acme/skills" }
+    let(:branch_declaration) { "acme/skills/review#main" }
+    let(:branch_lockfile_key) { "acme/skills//review" }
+    let(:branch_dependency) do
+      requirement = {
+        file: "apm.yml",
+        requirement: nil,
+        groups: [],
+        source: { type: "git", url: branch_url, ref: "main", branch: "main" },
+        metadata: { declaration_string: branch_declaration, lockfile_key: branch_lockfile_key }
+      }
+
+      Dependabot::Dependency.new(
+        name: branch_name,
+        version: new_commit,
+        previous_version: old_commit,
+        requirements: [requirement],
+        previous_requirements: [requirement],
+        package_manager: "apm"
+      )
+    end
+    let(:dependencies) { [branch_dependency] }
+    let(:lockfile_updater) do
+      described_class.new(
+        dependencies: dependencies,
+        lockfile: lockfile,
+        manifest_content: manifest_content,
+        credentials: [],
+        repo_contents_path: nil
+      )
+    end
+    let(:locked_commits) { [] }
+    # The commit the branch resolves to when `apm update` runs.
+    let(:branch_head) { new_commit }
+
+    before do
+      ["install --no-frozen", "update --yes acme/skills/review"].each do |command|
+        allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command).with(command) do
+          content = File.read("apm.lock.yaml")
+          locked_commits << [command, content[/resolved_commit: (\h+)/, 1]]
+          content = content.sub(old_commit, branch_head) if command.start_with?("update")
+          File.write("apm.lock.yaml", "#{content}# #{command}\n")
+          ""
+        end
+      end
+    end
+
+    it "moves it with apm update while the lockfile still names the deployed commit" do
+      expect(updated_lockfile_content).to end_with("# update --yes acme/skills/review\n")
+      expect(updated_lockfile_content).to include("resolved_commit: #{new_commit}")
+      expect(locked_commits).to eq([["update --yes acme/skills/review", old_commit]])
+    end
+
+    context "when the branch moves again before apm update resolves it" do
+      let(:branch_head) { "3c" * 20 }
+
+      it "fails rather than lock the branch at a commit Dependabot didn't check" do
+        expect { updated_lockfile_content }.to raise_error(
+          Dependabot::InconsistentRegistryResponse,
+          "Branch pins moved while Dependabot was updating them: " \
+          "acme/skills//review (expected #{new_commit}, got #{branch_head})"
+        )
+      end
+    end
+
+    context "when the lockfile records its targets" do
+      let(:manifest_content) { "dependencies:\n  apm:\n    - acme/skills/review#main\n" }
+      let(:lockfile) do
+        Dependabot::DependencyFile.new(
+          name: "apm.lock.yaml",
+          content: <<~YAML
+            lockfile_version: '2'
+            dependencies:
+            - repo_url: acme/skills
+              host: github.com
+              virtual_path: review
+              resolved_commit: #{old_commit}
+              resolved_ref: main
+            deployments:
+            - kind: project-relative
+              target: claude
+              value: .claude/skills/review/SKILL.md
+              scope: project
+          YAML
+        )
+      end
+
+      before do
+        allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command)
+          .with("targets --json --all", stderr_to_stdout: false)
+          .and_return(JSON.generate([{ target: "claude", status: "inactive" }]))
+        allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command)
+          .with("update --yes --target claude acme/skills/review") do
+          locked_commits << File.read("apm.lock.yaml")[/resolved_commit: (\h+)/, 1]
+          File.write("apm.lock.yaml", File.read("apm.lock.yaml").sub(old_commit, branch_head))
+          ""
+        end
+      end
+
+      it "passes apm update the same targets" do
+        updated_lockfile_content
+        expect(locked_commits).to eq([old_commit])
+      end
+    end
+
+    context "when it is on a host with a non-default port" do
+      let(:branch_name) { "ghe.example.com:8443/Acme/Prompts" }
+      let(:branch_url) { "https://ghe.example.com:8443/Acme/Prompts" }
+      let(:branch_declaration) { "https://ghe.example.com:8443/Acme/Prompts.git#main" }
+      let(:branch_lockfile_key) { "ghe.example.com/Acme/Prompts" }
+      let(:manifest_content) { "targets: [claude]\ndependencies:\n  apm:\n    - #{branch_declaration}\n" }
+      let(:lockfile) do
+        Dependabot::DependencyFile.new(
+          name: "apm.lock.yaml",
+          content: <<~YAML
+            lockfile_version: '2'
+            dependencies:
+            - repo_url: Acme/Prompts
+              host: ghe.example.com
+              port: 8443
+              resolved_commit: #{old_commit}
+              resolved_ref: main
+          YAML
+        )
+      end
+
+      before do
+        allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command)
+          .with("update --yes ghe.example.com:8443/Acme/Prompts") do
+          locked_commits << File.read("apm.lock.yaml")[/resolved_commit: (\h+)/, 1]
+          File.write("apm.lock.yaml", File.read("apm.lock.yaml").sub(old_commit, branch_head))
+          ""
+        end
+      end
+
+      it "names the package with its port, as APM does" do
+        updated_lockfile_content
+        expect(locked_commits).to eq([old_commit])
+      end
+    end
+
+    context "when it is cloned over SSH on a non-default port" do
+      let(:branch_name) { "git.example.com/acme/prompts" }
+      let(:branch_url) { "https://git.example.com/acme/prompts" }
+      let(:branch_declaration) { "ssh://git@git.example.com:2222/acme/prompts.git#main" }
+      let(:branch_lockfile_key) { "git.example.com/acme/prompts" }
+      let(:manifest_content) { "targets: [claude]\ndependencies:\n  apm:\n    - #{branch_declaration}\n" }
+      let(:lockfile) do
+        Dependabot::DependencyFile.new(
+          name: "apm.lock.yaml",
+          content: <<~YAML
+            lockfile_version: '2'
+            dependencies:
+            - repo_url: acme/prompts
+              host: git.example.com
+              port: 2222
+              resolved_commit: #{old_commit}
+              resolved_ref: main
+          YAML
+        )
+      end
+
+      before do
+        allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command)
+          .with("update --yes git.example.com:2222/acme/prompts") do
+          locked_commits << File.read("apm.lock.yaml")[/resolved_commit: (\h+)/, 1]
+          File.write("apm.lock.yaml", File.read("apm.lock.yaml").sub(old_commit, branch_head))
+          ""
+        end
+      end
+
+      it "names the package with the SSH port APM records" do
+        updated_lockfile_content
+        expect(locked_commits).to eq([old_commit])
+      end
+    end
+
+    context "when it is declared in object form" do
+      let(:branch_declaration) { "git: https://github.com/acme/skills.git, path: review, ref: main" }
+      let(:manifest_content) do
+        "targets: [claude]\ndependencies:\n  apm:\n    - git: https://github.com/acme/skills.git\n" \
+          "      path: review\n      ref: main\n"
+      end
+
+      it "names the package by its repository and path" do
+        expect(updated_lockfile_content).to end_with("# update --yes acme/skills/review\n")
+        expect(locked_commits).to eq([["update --yes acme/skills/review", old_commit]])
+      end
+    end
+
+    context "when it is updated alongside a tag pin" do
+      let(:dependencies) { [branch_dependency, dependency] }
+
+      it "installs the tag first, then moves the branch, both from the deployed commit" do
+        expect(updated_lockfile_content).to end_with("# install --no-frozen\n# update --yes acme/skills/review\n")
+        expect(locked_commits.map(&:last)).to eq([old_commit, old_commit])
+      end
+    end
+
+    context "when APM only locks the manifest" do
+      let(:manifest_content) { "dependencies:\n  apm:\n    - acme/skills/review#main\n" }
+
+      before do
+        allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command).with("lock") do
+          locked_commits << File.read("apm.lock.yaml")[/resolved_commit: (\h+)/, 1]
+          ""
+        end
+      end
+
+      it "moves the lock entry to the new commit for apm lock" do
+        updated_lockfile_content
+        expect(locked_commits).to eq([new_commit])
+      end
+    end
+  end
+
   context "when a previous update left packages in apm_modules" do
     let(:repo_contents_path) { Dir.mktmpdir }
     let(:stale_package) { File.join(repo_contents_path, "apm_modules", "microsoft", "edge-ai", "apm.yml") }
