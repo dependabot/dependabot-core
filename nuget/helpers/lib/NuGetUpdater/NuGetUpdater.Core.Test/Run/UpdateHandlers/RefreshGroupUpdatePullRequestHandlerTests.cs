@@ -1501,11 +1501,14 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
         );
     }
 
-    [Fact]
-    public async Task NewMemberFailingInALaterProjectIsDroppedFromEveryProject()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewMemberFailingInALaterProjectIsDroppedFromEveryProject(bool failDuringAnalysis)
     {
         // Some.Other.Dependency would be joining the pull request; it updates project1 but fails in project2, so its
         // edit to project1 is undone as well and the pull request is refreshed with Some.Dependency alone
+        var otherDependencyAnalyses = 0;
         await TestAsync(
             job: new Job()
             {
@@ -1558,6 +1561,12 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
             analyzeWorker: new TestAnalyzeWorker(input =>
             {
                 var dependencyInfo = input.Item3;
+                if (dependencyInfo.Name == "Some.Other.Dependency" && ++otherDependencyAnalyses == 2 && failDuringAnalysis)
+                {
+                    // the analysis for project2
+                    return Task.FromResult(new AnalysisResult() { UpdatedVersion = "3.0.0", UpdatedDependencies = [], Error = new UpdateNotPossible(["Some.Other.Dependency"]) });
+                }
+
                 var updatedVersion = dependencyInfo.Name switch
                 {
                     "Some.Dependency" => "2.0.0",

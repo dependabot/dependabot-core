@@ -138,15 +138,10 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 // An error on a dependency already in the pull request stops the refresh, so the pull request isn't
                 // replaced by one without it. A dependency that would only be joining is skipped instead, so it doesn't
                 // hold up the dependencies already in the pull request. Its updates in this directory are kept aside
-                // until every project has been updated, and its edits are undone if any project fails.
+                // until every project has been updated, and its edits are undone if any project fails. The snapshot
+                // that undoes them is only taken once the updater is about to run for it.
                 var isNewMember = !jobDependencies.Contains(dependencyName);
                 ModifiedFilesTracker? newMemberTracker = null;
-                if (isNewMember)
-                {
-                    newMemberTracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
-                    await newMemberTracker.StartTrackingAsync(discoveryResult);
-                }
-
                 var memberUpdateOperations = new List<UpdateOperationBase>();
                 var memberUpdatedDependencies = new List<ReportedDependency>();
                 var memberFailed = false;
@@ -182,6 +177,11 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                     if (!isNewMember)
                     {
                         attemptedExistingMembers.Add(dependencyName);
+                    }
+                    else if (newMemberTracker is null)
+                    {
+                        newMemberTracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
+                        await newMemberTracker.StartTrackingAsync(discoveryResult);
                     }
 
                     logger.Info($"Attempting update of {dependency.Name} from {dependency.Version} to {analysisResult.UpdatedVersion} for {projectPath}.");
@@ -219,7 +219,11 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 if (memberFailed)
                 {
                     logger.Info($"Dependency {dependencyName} skipped for group {group.Name} in {directory} because it could not be updated.");
-                    await newMemberTracker!.StopTrackingAsync(restoreOriginalContents: true);
+                    if (newMemberTracker is not null)
+                    {
+                        await newMemberTracker.StopTrackingAsync(restoreOriginalContents: true);
+                    }
+
                     continue;
                 }
 
