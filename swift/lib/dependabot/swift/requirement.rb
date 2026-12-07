@@ -26,7 +26,7 @@ module Dependabot
       PATTERN = /\A\s*(#{quoted})?\s*(#{version_pattern})\s*\z/
       RANGE_REQUIREMENT_PATTERN = /\A\s*(?<operator>>=|>|<=|<)\s*(?<version>\S+)\s*\z/
       NUMERIC_VERSION_PATTERN = /\A\d+(?:\.\d+)*\z/
-      LEGACY_DOTTED_PRERELEASE_PATTERN = /\A\d+(?:\.\d+)*\.[A-Za-z-][0-9A-Za-z-]*(?:\.[0-9A-Za-z-]+)*\z/
+      LEGACY_PRERELEASE_SENTINEL_PATTERN = /\A\d+(?:\.\d+)?\.a\z/
 
       # Parse each boundary into a Swift::Version so prerelease boundaries use SemVer section 11 ordering.
       sig { override.params(obj: T.any(Gem::Version, String)).returns([String, Gem::Version]) }
@@ -71,7 +71,8 @@ module Dependabot
       def self.legacy_dotted_prerelease_range?(requirements)
         requirements.any? do |requirement|
           match = RANGE_REQUIREMENT_PATTERN.match(requirement)
-          match && LEGACY_DOTTED_PRERELEASE_PATTERN.match?(T.must(match[:version]))
+          match && match[:operator] == ">=" &&
+            LEGACY_PRERELEASE_SENTINEL_PATTERN.match?(T.must(match[:version]))
         end
       end
       private_class_method :legacy_dotted_prerelease_range?
@@ -81,13 +82,15 @@ module Dependabot
         match = RANGE_REQUIREMENT_PATTERN.match(requirement)
         return requirement unless match
 
+        operator = T.must(match[:operator])
         version = T.must(match[:version])
-        return requirement unless NUMERIC_VERSION_PATTERN.match?(version) ||
-                                  LEGACY_DOTTED_PRERELEASE_PATTERN.match?(version)
+        sentinel = operator == ">=" && LEGACY_PRERELEASE_SENTINEL_PATTERN.match?(version)
+        exclusive_upper = operator == "<" && NUMERIC_VERSION_PATTERN.match?(version)
+        return requirement unless sentinel || exclusive_upper
 
-        release = version.split(".").take_while { |segment| segment.match?(/\A\d+\z/) }
+        release = version.delete_suffix(".a").split(".")
         release << "0" while release.length < 3
-        "#{T.must(match[:operator])} #{release.join('.')}-0"
+        "#{operator} #{release.join('.')}-0"
       end
       private_class_method :normalize_range_requirement
 
