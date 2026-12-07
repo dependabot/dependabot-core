@@ -1,11 +1,15 @@
 # typed: strong
 # frozen_string_literal: true
 
+require "digest"
 require "fileutils"
+require "pathname"
 require "sorbet-runtime"
 
 require "dependabot/errors"
+require "dependabot/file_updaters/vendor_updater"
 require "dependabot/shared_helpers"
+require "dependabot/workspace"
 require "dependabot/apm/file_updater"
 require "dependabot/apm/lockfile"
 require "dependabot/apm/native_helpers"
@@ -27,10 +31,18 @@ module Dependabot
       class LockfileUpdater
         extend T::Sig
 
+        # The regenerated lockfile and the committed deployed files
+        # `apm install` changed alongside it.
+        class Result < T::Struct
+          const :lockfile_content, String
+          const :deployed_files, T::Array[Dependabot::DependencyFile]
+        end
+
         APM_MODULES_DIRECTORY = "apm_modules"
         # With the CI variable set, APM verifies a committed lockfile as if
         # `--frozen` were passed, which fails on the manifest just edited.
         INSTALL_COMMAND = "install --no-frozen"
+        SHA256_PREFIX = "sha256:"
 
         AUTHENTICATION_FAILED_REGEX = /Authentication failed for '(?<url>[^']+)'/
         REPOSITORY_NOT_FOUND_REGEX = /repository '(?<url>[^']+)' not found/i
@@ -76,32 +88,63 @@ module Dependabot
           @manifest_content = manifest_content
           @credentials = credentials
           @repo_contents_path = repo_contents_path
+          @result = T.let(nil, T.nilable(Result))
         end
 
         sig { returns(String) }
         def updated_lockfile_content
+          result.lockfile_content
+        end
+
+        # The deployed files `apm install` added, changed or removed that the
+        # repository commits. Git reports only tracked and untracked files,
+        # never ignored ones, so a repository that ignores its deployed files
+        # gets none.
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        def updated_deployed_files
+          result.deployed_files
+        end
+
+        private
+
+        sig { returns(Result) }
+        def result
+          @result ||= regenerate
+        end
+
+        sig { returns(Result) }
+        def regenerate
           SharedHelpers.in_a_temporary_repo_directory(lockfile.directory, repo_contents_path) do
+            regenerated = T.let(nil, T.nilable(Result))
             # APM downloads packages into apm_modules/ and resolves
             # transitive dependencies from what is already there. The git reset
             # between updates doesn't remove that ignored directory, so clear it
             # to keep one update's packages from leaking into the next.
             FileUtils.rm_rf(APM_MODULES_DIRECTORY)
             File.write(FileUpdater::MANIFEST_FILENAME, manifest_content)
+
+            command = apm_command
+            install = command.start_with?("install")
             File.write(FileUpdater::LOCKFILE_FILENAME, prepared_lockfile_content)
+            check_deployed_files_unedited if install
 
             SharedHelpers.with_git_configured(credentials: credentials) do
-              NativeHelpers.run_apm_command(apm_command)
+              NativeHelpers.run_apm_command(command)
             end
 
-            File.read(FileUpdater::LOCKFILE_FILENAME)
+            content = File.read(FileUpdater::LOCKFILE_FILENAME)
+            # `apm lock` deploys nothing, so only an install changes deployed
+            # files, and they must be read before its output is cleaned up.
+            regenerated = Result.new(
+              lockfile_content: content,
+              deployed_files: install ? changed_deployed_files(content) : []
+            )
           ensure
-            remove_apm_output
+            remove_apm_output(regenerated)
           end
         rescue SharedHelpers::HelperSubprocessFailed => e
           handle_apm_error(e)
         end
-
-        private
 
         sig { returns(T::Array[Dependabot::Dependency]) }
         attr_reader :dependencies
@@ -148,16 +191,177 @@ module Dependabot
           []
         end
 
+        # A fresh checkout has none of the local deployment receipts APM keeps
+        # outside the repository, so `apm install` can't tell a committed
+        # deployed file that was edited from one it may overwrite. It refuses
+        # every file of a package with an edited file, even a package whose
+        # version doesn't change, and fails with one error per file. The
+        # update fails first instead, naming only the edited files.
+        sig { void }
+        def check_deployed_files_unedited
+          root = File.realpath(Dir.pwd)
+          edited = T.let([], T::Array[String])
+          Lockfile.new(lockfile).deployed_file_hashes.each do |path, digest|
+            next unless digest.start_with?(SHA256_PREFIX) && file_in_checkout?(path, root)
+
+            edited << path unless apm_file_digest(path) == digest.delete_prefix(SHA256_PREFIX)
+          end
+          raise Dependabot::DependencyFileNotResolvable, edited_files_message(edited) if edited.any?
+        end
+
+        # Hashes a deployed file the way APM's compute_file_hash
+        # (apm_cli/utils/content_hash.py) does: text, meaning valid UTF-8
+        # with no NUL byte, has CRLF collapsed to LF, so a CRLF checkout or
+        # a CRLF upstream file matches the digest APM recorded. A bare CR
+        # still counts, and anything else is hashed raw.
+        sig { params(path: String).returns(String) }
+        def apm_file_digest(path)
+          content = File.binread(path)
+          text = !content.include?("\0") && content.dup.force_encoding(Encoding::UTF_8).valid_encoding?
+          Digest::SHA256.hexdigest(text ? content.gsub("\r\n", "\n") : content)
+        end
+
+        sig { params(paths: T::Array[String]).returns(String) }
+        def edited_files_message(paths)
+          "These committed deployed files have been edited since APM deployed them: #{paths.sort.join(', ')}. " \
+            "On a fresh checkout APM has no local deployment receipt for them, so `apm install` refuses to " \
+            "overwrite them or any other file of their package. Revert the edits, or move the whole deployed " \
+            "directory that holds each edited file (for a skill, its skill directory) out of the checkout, " \
+            "so Dependabot can update the package. Moving only the edited files leaves a partial deployment " \
+            "that APM still refuses."
+        end
+
+        sig { params(path: String, root: String).returns(T::Boolean) }
+        def file_in_checkout?(path, root)
+          return false if Pathname.new(path).absolute? || !File.file?(path) || File.symlink?(path)
+
+          File.realpath(path).start_with?("#{root}#{File::SEPARATOR}")
+        end
+
+        # Collects, as git status reports them, the changes under every path
+        # the old or new lockfile records as deployed: a file a new version
+        # adds is recorded only in the new lockfile, and one it drops only in
+        # the old. They're flagged as vendored, so a grouped update carries
+        # them to the pull request without handing them to the next update as
+        # dependency files. Git status doesn't give each file's mode, and the
+        # pull request writes a file without one as 100644, so each written
+        # file's mode is read from disk to keep scripts executable.
+        # Only regular files inside the checkout are read, as the check
+        # before installing does: a symlink, or a path reached through a
+        # directory leading out of the checkout, is never collected.
+        sig { params(new_lockfile_content: String).returns(T::Array[Dependabot::DependencyFile]) }
+        def changed_deployed_files(new_lockfile_content)
+          project_root = repo_contents_path
+          return [] unless project_root
+
+          new_lockfile = Dependabot::DependencyFile.new(
+            name: FileUpdater::LOCKFILE_FILENAME,
+            content: new_lockfile_content
+          )
+          roots = deployment_roots(Lockfile.new(lockfile).deployed_paths + Lockfile.new(new_lockfile).deployed_paths)
+          return [] if roots.empty?
+
+          Dependabot::FileUpdaters::VendorUpdater
+            .new(repo_contents_path: project_root, vendor_dir: ".")
+            .updated_vendor_cache_files(base_directory: lockfile.directory, only_paths: collectable_paths(roots))
+            .each do |file|
+              next if file.deleted?
+
+              file.mode = file_mode(File.join(project_root, lockfile.directory, file.name))
+            end
+        end
+
+        # The tracked and untracked paths under the deployment roots that are
+        # safe to read: a regular file inside the checkout, or a path that's
+        # gone, which is reported as deleted without being read.
+        sig { params(roots: T::Array[String]).returns(T::Array[String]) }
+        def collectable_paths(roots)
+          root = File.realpath(Dir.pwd)
+          root_set = roots.to_set
+          SharedHelpers.run_shell_command(
+            %w(git --literal-pathspecs ls-files -z --cached --others --exclude-standard --) + roots,
+            fingerprint: "git --literal-pathspecs ls-files -z --cached --others --exclude-standard -- <roots>",
+            stderr_to_stdout: false
+          ).split("\0").uniq.select do |path|
+            next false unless deployed_file?(path, root_set)
+            next false unless path_in_checkout?(File.dirname(path), root)
+
+            File.exist?(path) || File.symlink?(path) ? file_in_checkout?(path, root) : true
+          end
+        end
+
+        sig { params(path: String, root: String).returns(T::Boolean) }
+        def path_in_checkout?(path, root)
+          return true unless File.exist?(path)
+
+          real = File.realpath(path)
+          real == root || real.start_with?("#{root}#{File::SEPARATOR}")
+        end
+
+        sig { params(path: String).returns(String) }
+        def file_mode(path)
+          File.executable?(path) ? Dependabot::DependencyFile::Mode::EXECUTABLE : Dependabot::DependencyFile::Mode::FILE
+        end
+
+        # The recorded paths as clean relative paths inside the project. An
+        # absolute path, one leading out of it, or the project itself is
+        # dropped, so nothing outside what APM deploys is reported.
+        sig { params(paths: T::Array[String]).returns(T::Array[String]) }
+        def deployment_roots(paths)
+          paths.filter_map do |path|
+            clean = Pathname.new(path).cleanpath
+            next if clean.absolute?
+
+            root = clean.to_s
+            root unless root == "." || root == ".." || root.start_with?("../")
+          end.uniq
+        end
+
+        # Whether the path or one of its parent directories is a deployment
+        # root. It looks up the path's own ancestors in the set, so the cost
+        # follows the path's depth rather than the number of recorded files.
+        sig { params(name: String, roots: T::Set[String]).returns(T::Boolean) }
+        def deployed_file?(name, roots)
+          return false if [FileUpdater::MANIFEST_FILENAME, FileUpdater::LOCKFILE_FILENAME].include?(name)
+          return false if name.start_with?("#{APM_MODULES_DIRECTORY}/")
+
+          prefix = T.let(name, T.nilable(String))
+          while prefix
+            return true if roots.include?(prefix)
+
+            slash = prefix.rindex("/")
+            prefix = slash ? prefix[0, slash] : nil
+          end
+          false
+        end
+
         # `apm install` deploys files, and the git reset between updates keeps
         # ignored directories, so a later update in the same checkout would
         # find files it doesn't own. The checkout starts as a clean clone, so
         # every untracked file here was written by APM.
-        sig { void }
-        def remove_apm_output
+        # A grouped update commits each update's changes to its workspace
+        # before the next one runs, so the files this update returns as
+        # created are written back: the workspace then matches what it
+        # returned, and the next update doesn't report them as created again.
+        sig { params(regenerated: T.nilable(Result)).void }
+        def remove_apm_output(regenerated)
           FileUtils.rm_rf(APM_MODULES_DIRECTORY)
           return unless repo_contents_path
 
           SharedHelpers.run_shell_command("git clean -fdx -- .", fingerprint: "git clean -fdx -- .")
+          return unless regenerated && Dependabot::Workspace.active_workspace
+
+          regenerated.deployed_files.each { |file| restore_created_file(file) }
+        end
+
+        sig { params(file: Dependabot::DependencyFile).void }
+        def restore_created_file(file)
+          return unless file.operation == Dependabot::DependencyFile::Operation::CREATE
+
+          path = File.join(T.must(repo_contents_path), lockfile.directory, file.name)
+          FileUtils.mkdir_p(File.dirname(path))
+          File.binwrite(path, file.decoded_content)
+          File.chmod(file.mode == Dependabot::DependencyFile::Mode::EXECUTABLE ? 0o755 : 0o644, path)
         end
 
         sig { returns(String) }

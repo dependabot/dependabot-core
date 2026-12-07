@@ -96,7 +96,27 @@ Each `apm install` passes `--no-frozen`. When the `CI` environment variable is
 set, APM otherwise verifies a committed lockfile as `apm install --frozen` does,
 which fails on the manifest Dependabot has just edited.
 
-The files APM writes are removed after each update. APM only re-resolves the
+A fresh checkout has none of the local deployment receipts APM keeps outside
+the repository, so `apm install` refuses every committed file of a package with
+a file edited since APM deployed it, and fails with one error per file. So when
+any committed deployed file no longer matches the digest the lockfile recorded,
+the update fails before `apm install` with a message naming only the edited
+files. The digests are compared the way APM computes them, with CRLF line
+endings in text files read as LF, so a checkout with CRLF line endings isn't
+mistaken for edited.
+
+When the repository commits its deployed files, the pull request carries the
+changes `apm install` made to them alongside `apm.yml` and `apm.lock.yaml`: the
+files the new version adds, changes and removes. Dependabot reads them from
+`git status`, limited to the paths the old or new lockfile records as deployed
+(`deployed_files`, `deployed_file_hashes` and the project's `deployments`), so
+other files APM writes, such as MCP configuration, are left out. Git doesn't
+report ignored files, so a repository that ignores its deployed files gets only
+`apm.yml` and `apm.lock.yaml`, as does any update that runs `apm lock`.
+
+The files APM writes are removed after each update. A grouped update keeps the
+files it returns as added, as it commits each update's changes before the next
+one runs, so the next update doesn't report them again. APM only re-resolves the
 entries whose manifest ref changed, so every other entry keeps its locked
 commit. A branch pin's lock entry is first moved to the branch's new head commit
 (dropping its now stale `content_hash`) for APM to verify and re-hash. APM

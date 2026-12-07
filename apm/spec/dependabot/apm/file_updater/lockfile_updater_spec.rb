@@ -322,6 +322,194 @@ RSpec.describe Dependabot::Apm::FileUpdater::LockfileUpdater do
     end
   end
 
+  context "when the checkout commits the files APM deployed" do
+    let(:repo_contents_path) { Dir.mktmpdir }
+    let(:outside_directory) { Dir.mktmpdir }
+    let(:skill) { "# Edge AI\n" }
+    let(:reference) { "# Reference\n" }
+    let(:recorded_reference) { "# Reference\n" }
+    let(:outside_file) { File.join(outside_directory, "SKILL.md") }
+    let(:lockfile) do
+      digest = ->(content) { "sha256:#{Digest::SHA256.hexdigest(content)}" }
+      Dependabot::DependencyFile.new(
+        name: "apm.lock.yaml",
+        content: <<~YAML
+          lockfile_version: '1'
+          dependencies:
+          - repo_url: microsoft/edge-ai
+            deployed_files:
+            - .claude/skills/edge-ai/
+            deployed_file_hashes:
+              .claude/skills/edge-ai/SKILL.md: #{digest.call(skill)}
+              .claude/skills/edge-ai/reference.md: #{digest.call(recorded_reference)}
+              .claude/skills/edge-ai/linked.md: #{digest.call(skill)}
+              #{outside_file}: #{digest.call(skill)}
+              ../#{File.basename(outside_directory)}/SKILL.md: #{digest.call(skill)}
+        YAML
+      )
+    end
+    let(:lockfile_updater) do
+      described_class.new(
+        dependencies: [dependency],
+        lockfile: lockfile,
+        manifest_content: manifest_content,
+        credentials: [],
+        repo_contents_path: repo_contents_path
+      )
+    end
+    let(:manifest_content) { "targets: [claude]\ndependencies:\n  apm:\n    - microsoft/edge-ai#v1.2.0\n" }
+    let(:present_during_apm) { [] }
+
+    before do
+      File.write(outside_file, skill)
+      Dir.chdir(repo_contents_path) do
+        FileUtils.mkdir_p(".claude/skills/edge-ai")
+        File.write(".claude/skills/edge-ai/SKILL.md", skill)
+        File.write(".claude/skills/edge-ai/reference.md", reference)
+        File.symlink(outside_file, ".claude/skills/edge-ai/linked.md")
+        system(
+          "git init -q && git add . && git -c user.name=test -c user.email=test@example.com commit -qm init",
+          exception: true
+        )
+      end
+      allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command).with(apm_command) do
+        present_during_apm.concat(Dir.glob(".claude/skills/edge-ai/*"))
+        File.write("apm.lock.yaml", "lockfile_version: '2'\n")
+        ""
+      end
+    end
+
+    after do
+      FileUtils.rm_rf(repo_contents_path)
+      FileUtils.rm_rf(outside_directory)
+    end
+
+    context "when apm install runs" do
+      let(:apm_command) { "install --no-frozen" }
+
+      it "leaves the unmodified deployed files in place for apm install" do
+        expect(updated_lockfile_content).to eq("lockfile_version: '2'\n")
+        expect(present_during_apm).to eq(
+          %w(.claude/skills/edge-ai/SKILL.md .claude/skills/edge-ai/linked.md .claude/skills/edge-ai/reference.md)
+        )
+        expect(File.read(outside_file)).to eq(skill)
+      end
+
+      context "when apm install leaves symlinks under a deployment root" do
+        let(:deployed_names) { lockfile_updater.updated_deployed_files.map(&:name) }
+
+        before do
+          allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command).with(apm_command) do
+            File.write(".claude/skills/edge-ai/SKILL.md", "# Edge AI 1.2\n")
+            create_link.call
+            File.write("apm.lock.yaml", "lockfile_version: '2'\n")
+            ""
+          end
+        end
+
+        context "when a symlink points to a file outside the checkout" do
+          let(:create_link) { -> { File.symlink(outside_file, ".claude/skills/edge-ai/escape.md") } }
+
+          it "doesn't read or return it" do
+            expect(deployed_names).to eq([".claude/skills/edge-ai/SKILL.md"])
+          end
+        end
+
+        context "when a symlink is dangling" do
+          let(:create_link) do
+            -> { File.symlink(File.join(outside_directory, "missing.md"), ".claude/skills/edge-ai/dangling.md") }
+          end
+
+          it "skips it without raising" do
+            expect(deployed_names).to eq([".claude/skills/edge-ai/SKILL.md"])
+          end
+        end
+
+        context "when a deployed directory is replaced by a symlink leading out of the checkout" do
+          let(:create_link) do
+            lambda do
+              File.write(File.join(outside_directory, "reference.md"), "# Outside\n")
+              FileUtils.rm_rf(".claude/skills/edge-ai")
+              File.symlink(outside_directory, ".claude/skills/edge-ai")
+            end
+          end
+
+          it "doesn't follow it" do
+            expect(deployed_names).to eq([])
+          end
+        end
+      end
+
+      context "when apm install writes a sibling directory that shares a root's prefix" do
+        before do
+          allow(Dependabot::Apm::NativeHelpers).to receive(:run_apm_command).with(apm_command) do
+            File.write(".claude/skills/edge-ai/SKILL.md", "# Edge AI 1.2\n")
+            FileUtils.mkdir_p(".claude/skills/edge-ai-extra")
+            File.write(".claude/skills/edge-ai-extra/SKILL.md", "# Extra\n")
+            File.write("apm.lock.yaml", "lockfile_version: '2'\n")
+            ""
+          end
+        end
+
+        it "returns only the files under a deployment root" do
+          expect(lockfile_updater.updated_deployed_files.map(&:name)).to eq([".claude/skills/edge-ai/SKILL.md"])
+        end
+      end
+
+      context "when a deployed file is checked out with CRLF line endings" do
+        let(:reference) { "# Reference\r\n" }
+
+        it "matches it against the LF digest APM records and runs apm install" do
+          expect(updated_lockfile_content).to eq("lockfile_version: '2'\n")
+          expect(Dependabot::Apm::NativeHelpers).to have_received(:run_apm_command).with("install --no-frozen")
+        end
+      end
+
+      context "when a deployed file differs from its digest only by a bare carriage return" do
+        let(:reference) { "# Reference\r" }
+
+        it "treats it as edited" do
+          expect { updated_lockfile_content }.to raise_error(Dependabot::DependencyFileNotResolvable, /reference\.md/)
+        end
+      end
+
+      context "when a deployed binary file differs from its digest only by line endings" do
+        let(:reference) { "\0\r\n" }
+        let(:recorded_reference) { "\0\n" }
+
+        it "hashes it raw and treats it as edited" do
+          expect { updated_lockfile_content }.to raise_error(Dependabot::DependencyFileNotResolvable, /reference\.md/)
+        end
+      end
+
+      context "when a deployed file has been edited" do
+        let(:reference) { "# Reference\nlocal note\n" }
+
+        it "fails before installing, naming only the edited file" do
+          expect { updated_lockfile_content }.to raise_error(Dependabot::DependencyFileNotResolvable) do |error|
+            expect(error.message).to include(".claude/skills/edge-ai/reference.md")
+            expect(error.message).to include("no local deployment receipt")
+            expect(error.message).not_to include("SKILL.md")
+          end
+          expect(Dependabot::Apm::NativeHelpers).not_to have_received(:run_apm_command).with("install --no-frozen")
+          expect(File.exist?(File.join(repo_contents_path, ".claude/skills/edge-ai/SKILL.md"))).to be(true)
+        end
+      end
+    end
+
+    context "when apm lock runs" do
+      let(:manifest_content) { "dependencies:\n  apm:\n    - microsoft/edge-ai#v1.2.0\n" }
+      let(:apm_command) { "lock" }
+
+      it "leaves the deployed files in place" do
+        expect(updated_lockfile_content).to eq("lockfile_version: '2'\n")
+        expect(present_during_apm).to eq(
+          %w(.claude/skills/edge-ai/SKILL.md .claude/skills/edge-ai/linked.md .claude/skills/edge-ai/reference.md)
+        )
+      end
+    end
+  end
+
   context "when a legacy lockfile records deployed files without deployments" do
     let(:lockfile) do
       Dependabot::DependencyFile.new(
