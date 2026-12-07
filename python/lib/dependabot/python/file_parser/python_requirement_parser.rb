@@ -6,6 +6,7 @@ require "open3"
 require "dependabot/errors"
 require "dependabot/shared_helpers"
 require "dependabot/python/file_parser"
+require "dependabot/python/file_parser/pipfile_document"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/requirement"
 
@@ -56,12 +57,10 @@ module Dependabot
         #   or nil if the requirement is not present or does not start with a digit.
         sig { returns(T.nilable(String)) }
         def pipfile_python_requirement
-          return unless pipfile
+          file = pipfile
+          return unless file
 
-          parsed_pipfile = TomlRB.parse(T.must(pipfile).content)
-          requirement =
-            parsed_pipfile.dig("requires", "python_full_version") ||
-            parsed_pipfile.dig("requires", "python_version")
+          requirement = PipfileDocument.from_file(file).python_requirement
           return unless requirement&.match?(/^\d/)
 
           requirement
