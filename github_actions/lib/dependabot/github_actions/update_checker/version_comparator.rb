@@ -1,0 +1,112 @@
+# typed: strong
+# frozen_string_literal: true
+
+require "dependabot/github_actions/update_checker"
+
+module Dependabot
+  module GithubActions
+    class UpdateChecker
+      class VersionComparator
+        extend T::Sig
+
+        sig { params(git_metadata_fetcher: Dependabot::GitMetadataFetcher).void }
+        def initialize(git_metadata_fetcher:)
+          @git_metadata_fetcher = git_metadata_fetcher
+        end
+
+        sig do
+          params(
+            release: Dependabot::GitTagDetails,
+            current_ref: T.nilable(String),
+            source_checker: Dependabot::GitCommitChecker
+          ).returns(T::Boolean)
+        end
+        def downgrade?(release, current_ref, source_checker)
+          current_ref ||= source_checker.dependency_source_details&.ref
+          return false unless current_ref
+
+          current_version = version_for_current_ref(current_ref, release.tag, source_checker)
+          return false unless current_version
+
+          target_version = version_for_tag(release.tag, release.commit_sha) || release.version
+          !!(target_version && target_version < current_version)
+        end
+
+        sig do
+          params(ref: String, release_tag: String, source_checker: Dependabot::GitCommitChecker)
+            .returns(T.nilable(Gem::Version))
+        end
+        def version_for_current_ref(ref, release_tag, source_checker)
+          if source_checker.pinned_ref_looks_like_commit_sha?
+            return version_for_commit(full_commit_for(ref), release_tag)
+          end
+          return unless source_checker.pinned_ref_looks_like_version?
+
+          version_for_tag(ref, source_checker.head_commit_for_local_branch(ref))
+        end
+
+        private
+
+        sig { returns(Dependabot::GitMetadataFetcher) }
+        attr_reader :git_metadata_fetcher
+
+        sig do
+          params(
+            commit: T.nilable(String),
+            reference_tag: String,
+            version_prefix: T.nilable(Gem::Version)
+          ).returns(T.nilable(Gem::Version))
+        end
+        def version_for_commit(commit, reference_tag, version_prefix: nil)
+          return unless commit
+
+          prefix = tag_prefix(reference_tag)
+          git_metadata_fetcher.tags_for_upload_pack.filter_map do |tag|
+            next unless tag.commit_sha == commit && tag_prefix(tag.name) == prefix
+
+            version = parsed_tag_version(tag.name)
+            next unless version
+            next if version_prefix && version.segments.first(version_prefix.segments.length) != version_prefix.segments
+
+            version
+          end.max
+        end
+
+        sig { params(tag: String, commit: T.nilable(String)).returns(T.nilable(Gem::Version)) }
+        def version_for_tag(tag, commit)
+          version = parsed_tag_version(tag)
+          return unless version
+          return version if version.segments.length >= 3 || version.prerelease?
+
+          version_for_commit(commit, tag, version_prefix: version) || version
+        end
+
+        sig { params(tag: String).returns(T.nilable(Gem::Version)) }
+        def parsed_tag_version(tag)
+          match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
+          version = match && match[:version]
+          return unless version && Dependabot::GithubActions::Version.correct?(version)
+
+          Dependabot::GithubActions::Version.new(version)
+        end
+
+        sig { params(tag: String).returns(T.nilable(String)) }
+        def tag_prefix(tag)
+          match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
+          return unless match
+
+          T.must(tag[0...match.begin(:version)]).delete_suffix("v")
+        end
+
+        sig { params(ref: String).returns(T.nilable(String)) }
+        def full_commit_for(ref)
+          return ref if ref.length == 40
+
+          matches = git_metadata_fetcher.refs_for_upload_pack.filter_map(&:commit_sha)
+                                        .select { |sha| sha.start_with?(ref) }.uniq
+          matches.first if matches.one?
+        end
+      end
+    end
+  end
+end

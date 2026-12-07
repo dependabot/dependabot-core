@@ -1846,6 +1846,14 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
               expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
             end
           end
+
+          context "when the newer SHA is abbreviated" do
+            before { dependency.requirements[2][:source][:ref] = "8e5e7e5a" }
+
+            it "does not downgrade the abbreviated SHA during a version update" do
+              expect(updated_requirements[2].dig(:source, :ref)).to eq("8e5e7e5a")
+            end
+          end
         end
 
         context "when the older version is vulnerable" do
@@ -1870,6 +1878,67 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(
               %w(v2.5.0 8e5e7e5ab8b370d6c329ec480221332ada57f0ab v3)
             )
+          end
+
+          context "when the newer SHA is abbreviated" do
+            before { dependency.requirements[1][:source][:ref] = "8e5e7e5a" }
+
+            it "does not downgrade the abbreviated SHA" do
+              expect(updated_requirements[1].dig(:source, :ref)).to eq("8e5e7e5a")
+            end
+          end
+        end
+
+        context "when different major tags share a commit" do
+          before do
+            pack = fixture("git", "upload_packs", upload_pack_fixture).sub(
+              "8e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/v3\n",
+              "ee0669bd1cc54295c223e0bb666b733df41de1c5 refs/tags/v3\n"
+            )
+            stub_request(:get, service_pack_url).to_return(
+              status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+            )
+          end
+
+          it "does not downgrade the newer major tag" do
+            expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
+          end
+        end
+
+        context "when an exact version shares a commit with a newer major" do
+          before do
+            dependency.requirements[0][:source][:ref] = "v2.3.1"
+            pack = fixture("git", "upload_packs", upload_pack_fixture).sub(
+              "8e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/v3.5.2",
+              "28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b refs/tags/v3.5.2"
+            )
+            stub_request(:get, service_pack_url).to_return(
+              status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+            )
+          end
+
+          it "updates the exact version rather than treating it as the newer major" do
+            expect(updated_requirements.first.dig(:source, :ref)).to eq("v2.7.0")
+          end
+        end
+
+        context "when tags use a non-version prefix" do
+          before do
+            dependency.requirements[0][:source][:ref] = "release-3.5.2"
+            dependency.requirements[1][:source][:ref] = "release-2.3.1"
+            pack = fixture("git", "upload_packs", upload_pack_fixture).gsub(
+              %r{([0-9a-f]{4})([0-9a-f]{40} refs/tags/)v([0-9][^\n]*)}
+            ) do
+              match = T.must(Regexp.last_match)
+              format("%04x", T.must(match[1]).to_i(16) + 7) + "#{match[2]}release-#{match[3]}"
+            end
+            stub_request(:get, service_pack_url).to_return(
+              status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+            )
+          end
+
+          it "does not downgrade the prefixed version tag" do
+            expect(updated_requirements.first.dig(:source, :ref)).to eq("release-3.5.2")
           end
         end
       end

@@ -23,6 +23,7 @@ module Dependabot
       GitSource = T.type_alias { T::Hash[Symbol, String] }
 
       require_relative "update_checker/latest_version_finder"
+      require_relative "update_checker/version_comparator"
 
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_version
@@ -305,7 +306,7 @@ module Dependabot
         ).returns(T.nilable(String))
       end
       def ref_for_release(release, current_ref:, source_checker:)
-        return if downgrade?(release, current_ref, source_checker)
+        return if version_comparator.downgrade?(release, current_ref, source_checker)
         return release.tag unless pin_to_sha?
         return release.tag if current_ref && Dependabot::GithubActions::Version.path_based?(current_ref)
 
@@ -357,65 +358,37 @@ module Dependabot
         latest_tag = finder.latest_version_tag
         return unless latest_tag
 
-        if source_checker.local_tag_for_pinned_sha
-          new_tag = finder.latest_version_tag_respecting_cooldown
-          return if new_tag && downgrade?(new_tag, nil, source_checker)
-
-          new_tag&.commit_sha
-        else
-          # Keep SHA rewrites aligned with the checker decision (including cooldown filtering).
-          latest = finder.latest_release_version
-          latest.is_a?(String) ? latest : latest_commit_for_pinned_ref
+        if !source_checker.local_tag_for_pinned_sha && (latest = finder.latest_release_version).is_a?(String)
+          return latest
         end
+
+        new_tag = finder.latest_version_tag_respecting_cooldown
+        return if new_tag && version_comparator.downgrade?(new_tag, nil, source_checker)
+
+        return new_tag&.commit_sha if tag_resolvable_sha?(source_checker, new_tag)
+
+        latest_commit_for_pinned_ref
       end
 
       sig do
         params(
-          release: Dependabot::GitTagDetails,
-          current_ref: T.nilable(String),
-          source_checker: Dependabot::GitCommitChecker
+          source_checker: Dependabot::GitCommitChecker,
+          tag: T.nilable(Dependabot::GitTagDetails)
         ).returns(T::Boolean)
       end
-      def downgrade?(release, current_ref, source_checker)
-        current_ref ||= source_checker.dependency_source_details&.ref
-        return false unless current_ref
+      def tag_resolvable_sha?(source_checker, tag)
+        return true if source_checker.local_tag_for_pinned_sha
 
-        current_version = version_for_current_ref(current_ref, release.tag, source_checker)
-        return false unless current_version
-
-        target_version = version_for_commit(release.commit_sha, release.tag, source_checker) || release.version
-        !!(target_version && target_version < current_version)
+        ref = source_checker.dependency_source_details&.ref
+        !!(ref && tag && version_comparator.version_for_current_ref(ref, tag.tag, source_checker))
       end
 
-      sig do
-        params(
-          ref: String,
-          release_tag: String,
-          source_checker: Dependabot::GitCommitChecker
-        ).returns(T.nilable(Gem::Version))
-      end
-      def version_for_current_ref(ref, release_tag, source_checker)
-        return version_for_commit(ref, release_tag, source_checker) if source_checker.pinned_ref_looks_like_commit_sha?
-
-        return unless version_class.correct?(ref)
-
-        commit = source_checker.head_commit_for_local_branch(ref)
-        version_for_commit(commit, ref, source_checker) || version_class.new(ref)
-      end
-
-      sig do
-        params(
-          commit: T.nilable(String),
-          reference_tag: String,
-          source_checker: Dependabot::GitCommitChecker
-        ).returns(T.nilable(Gem::Version))
-      end
-      def version_for_commit(commit, reference_tag, source_checker)
-        return unless commit
-
-        tag = source_checker.most_specific_version_tags_for_sha(commit)
-                            .reverse.find { |candidate| File.dirname(candidate) == File.dirname(reference_tag) }
-        version_class.new(tag) if tag
+      sig { returns(VersionComparator) }
+      def version_comparator
+        @version_comparator ||= T.let(
+          VersionComparator.new(git_metadata_fetcher: git_metadata_fetcher),
+          T.nilable(VersionComparator)
+        )
       end
 
       sig { returns(Dependabot::GitCommitChecker) }
