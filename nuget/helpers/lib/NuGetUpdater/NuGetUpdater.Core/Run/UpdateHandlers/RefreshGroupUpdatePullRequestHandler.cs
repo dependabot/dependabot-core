@@ -97,6 +97,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
         var updatedDependenciesWithDirectories = new List<ReportedDependencyWithDirectory>();
         var allUpdatedDependencyFiles = ImmutableArray.Create<DependencyFile>();
         var updatedGroupDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var attemptedExistingMembers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var initialFiles = ModifiedFilesTracker.GetInitiallyExistingFiles(repoContentsPath);
         foreach (var directory in job.GetAllDirectories(repoContentsPath.FullName))
         {
@@ -129,24 +130,40 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                     .Where(o => jobDependencies.Contains(o.Dependency.Name) || IsEligibleNewMember(o.Dependency, directory))
                     .Select(o => (o.ProjectPath, o.Dependency, RunWorker.GetDependencyInfo(job, o.Dependency, groupMatchers: [groupMatcher], allowCooldown: true)))
                     .ToArray();
+                if (relevantDependenciesToUpdate.Length == 0)
+                {
+                    continue;
+                }
 
+                // An error on a dependency already in the pull request stops the refresh, so the pull request isn't
+                // replaced by one without it. A dependency that would only be joining is skipped instead, so it doesn't
+                // hold up the dependencies already in the pull request. Its updates in this directory are kept aside
+                // until every project has been updated, and its edits are undone if any project fails.
+                var isNewMember = !jobDependencies.Contains(dependencyName);
+                ModifiedFilesTracker? newMemberTracker = null;
+                if (isNewMember)
+                {
+                    newMemberTracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
+                    await newMemberTracker.StartTrackingAsync(discoveryResult);
+                }
+
+                var memberUpdateOperations = new List<UpdateOperationBase>();
+                var memberUpdatedDependencies = new List<ReportedDependency>();
+                var memberFailed = false;
                 foreach (var (projectPath, dependency, dependencyInfo) in relevantDependenciesToUpdate)
                 {
-                    // An error on a dependency already in the pull request stops the refresh, so the pull request
-                    // isn't replaced by one without it. A dependency that would only be joining is skipped instead,
-                    // so it doesn't hold up the dependencies already in the pull request.
-                    var isNewMember = !jobDependencies.Contains(dependency.Name);
                     var analysisResult = await analyzeWorker.RunAsync(repoContentsPath.FullName, discoveryResult, dependencyInfo);
                     if (analysisResult.Error is not null)
                     {
                         logger.Error($"Error analyzing {dependency.Name} in {projectPath}: {analysisResult.Error.GetReport()}");
                         await apiHandler.RecordUpdateJobError(analysisResult.Error, logger);
-                        if (isNewMember)
+                        if (!isNewMember)
                         {
-                            continue;
+                            return;
                         }
 
-                        return;
+                        memberFailed = true;
+                        break;
                     }
 
                     if (!analysisResult.CanUpdate)
@@ -162,29 +179,25 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                         continue;
                     }
 
-                    logger.Info($"Attempting update of {dependency.Name} from {dependency.Version} to {analysisResult.UpdatedVersion} for {projectPath}.");
-                    var projectDiscovery = discoveryResult.GetProjectDiscoveryFromPath(projectPath);
-
-                    // a failed update of a joining dependency may leave partial edits; this lets them be undone
-                    ModifiedFilesTracker? newMemberTracker = null;
-                    if (isNewMember)
+                    if (!isNewMember)
                     {
-                        newMemberTracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
-                        await newMemberTracker.StartTrackingAsync(discoveryResult);
+                        attemptedExistingMembers.Add(dependencyName);
                     }
 
+                    logger.Info($"Attempting update of {dependency.Name} from {dependency.Version} to {analysisResult.UpdatedVersion} for {projectPath}.");
+                    var projectDiscovery = discoveryResult.GetProjectDiscoveryFromPath(projectPath);
                     var updaterResult = await updaterWorker.RunAsync(repoContentsPath.FullName, projectPath, dependency.Name, dependency.Version!, analysisResult.UpdatedVersion, dependency.IsTopLevel);
                     if (updaterResult.Error is not null)
                     {
                         logger.Error($"Error updating {dependency.Name} in {projectPath}: {updaterResult.Error.GetReport()}");
                         await apiHandler.RecordUpdateJobError(updaterResult.Error, logger);
-                        if (newMemberTracker is not null)
+                        if (!isNewMember)
                         {
-                            await newMemberTracker.StopTrackingAsync(restoreOriginalContents: true);
-                            continue;
+                            return;
                         }
 
-                        return;
+                        memberFailed = true;
+                        break;
                     }
 
                     if (updaterResult.UpdateOperations.Length == 0)
@@ -194,23 +207,51 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                     }
 
                     var patchedUpdateOperations = RunWorker.PatchInOldVersions(updaterResult.UpdateOperations, projectDiscovery);
-                    var updatedDependenciesForThis = patchedUpdateOperations
-                        .Select(o => o.ToReportedDependency(projectPath, updatedDependencyList.Dependencies, analysisResult.UpdatedDependencies))
-                        .ToArray();
-
-                    updatedDependencies.AddRange(updatedDependenciesForThis);
-                    updatedDependenciesWithDirectories.AddRange(updatedDependenciesForThis.Select(d => ReportedDependencyWithDirectory.From(d, directory)));
-                    updateOperationsPerformed.AddRange(patchedUpdateOperations);
-                    updatedGroupDirectories.Add(directory);
+                    memberUpdatedDependencies.AddRange(patchedUpdateOperations
+                        .Select(o => o.ToReportedDependency(projectPath, updatedDependencyList.Dependencies, analysisResult.UpdatedDependencies)));
+                    memberUpdateOperations.AddRange(patchedUpdateOperations);
                     foreach (var o in patchedUpdateOperations)
                     {
                         logger.Info($"Update operation performed: {o.GetReport(includeFileNames: true)}");
                     }
                 }
+
+                if (memberFailed)
+                {
+                    logger.Info($"Dependency {dependencyName} skipped for group {group.Name} in {directory} because it could not be updated.");
+                    await newMemberTracker!.StopTrackingAsync(restoreOriginalContents: true);
+                    continue;
+                }
+
+                updatedDependencies.AddRange(memberUpdatedDependencies);
+                updatedDependenciesWithDirectories.AddRange(memberUpdatedDependencies.Select(d => ReportedDependencyWithDirectory.From(d, directory)));
+                updateOperationsPerformed.AddRange(memberUpdateOperations);
+                if (memberUpdateOperations.Count > 0)
+                {
+                    updatedGroupDirectories.Add(directory);
+                }
             }
 
             var updatedDependencyFiles = await tracker.StopTrackingAsync();
             allUpdatedDependencyFiles = ModifiedFilesTracker.MergeUpdatedFileSet(allUpdatedDependencyFiles, updatedDependencyFiles);
+        }
+
+        // The updater can return no operations without an error, for example when it can't resolve a dependency
+        // conflict. A dependency already in the pull request that the updater was asked to update, and that no update
+        // reports, wasn't updated, rather than being current; another dependency's update that also moved it would
+        // report it. Leave the pull request in place, as after an updater error, rather than replace it with one that
+        // drops that dependency.
+        var updatedDependencyNames = updatedDependenciesWithDirectories
+            .Select(d => d.Name)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var existingMembersNotUpdated = attemptedExistingMembers
+            .Where(n => !updatedDependencyNames.Contains(n))
+            .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+        if (job.UpdatingAPullRequest && existingMembersNotUpdated.Length > 0)
+        {
+            logger.Warn($"Leaving the pull request for group {group.Name} unchanged because these dependencies could not be updated: {string.Join(", ", existingMembersNotUpdated)}.");
+            return;
         }
 
         if (updatedDependenciesWithDirectories.Count == 0)
@@ -239,9 +280,6 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
         // those dependencies (one is already current on the base branch, another joined the group, or the update now
         // pins another), the new pull request replaces it, so it has to be closed rather than updated or left open
         // beside the new one. This mirrors `should_replace_existing_pr?` in the core updater.
-        var updatedDependencyNames = updatedDependenciesWithDirectories
-            .Select(d => d.Name)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var dependenciesChanged = job.UpdatingAPullRequest && !updatedDependencyNames.SetEquals(jobDependencies);
         var existingPullRequest = isDynamicSubgroup
             ? job.GetExistingGroupPullRequestForDependencies(updatedDependenciesWithDirectories, considerVersions: true, group.Name)
