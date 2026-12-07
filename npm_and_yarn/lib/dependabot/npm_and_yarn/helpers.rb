@@ -1368,13 +1368,13 @@ module Dependabot
 
       sig { params(pnpm_lock: DependencyFile).returns(T.nilable(String)) }
       def self.pnpm_lockfile_version(pnpm_lock)
-        documents = T.cast(YAML.safe_load_stream(T.must(pnpm_lock.content)), T::Array[Object])
-        lockfile = documents.reverse.find do |document|
-          document.is_a?(Hash) && document.key?("lockfileVersion")
-        end
-        return unless lockfile
-
-        T.cast(lockfile, T::Hash[String, Object])["lockfileVersion"]&.to_s
+        version_matches = T.cast(
+          T.must(pnpm_lock.content).scan(
+            /(?:\A|[,{]|\s)["']?lockfileVersion["']?\s*:\s*["']?([0-9.]+)["']?/
+          ),
+          T::Array[T::Array[String]]
+        ).last
+        version_matches&.first
       end
 
       sig { params(dependency_set: Dependabot::FileParsers::Base::DependencySet).returns(T::Array[Dependency]) }

@@ -193,6 +193,23 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
         end
       end
 
+      context "when lockfile version detection does not need to parse the full document" do
+        let(:pnpm_lockfile) do
+          instance_double(
+            Dependabot::DependencyFile,
+            name: "pnpm-lock.yaml",
+            content: <<~LOCKFILE
+              lockfileVersion: "13.0"
+              packages: [
+            LOCKFILE
+          )
+        end
+
+        it "detects the version without parsing unrelated lockfile contents" do
+          expect(helper.package_manager.detected_version).to eq("12")
+        end
+      end
+
       context "when an environment document precedes the v13 project document" do
         let(:pnpm_lockfile) do
           instance_double(

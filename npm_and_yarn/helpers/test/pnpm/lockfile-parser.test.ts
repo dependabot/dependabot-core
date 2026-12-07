@@ -1,5 +1,6 @@
 import { parseLockfile } from "../../lib/pnpm/index.js";
 import * as dependencyPath from "@pnpm/dependency-path";
+import semver from "semver";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -173,7 +174,46 @@ describe("generates an updated pnpm lock for the original file", () => {
     );
   });
 
-  it("traverses a shared dependency graph once for each dependency type", async () => {
+  it("traverses v13 file references from dev projects", async () => {
+    fs.writeFileSync(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      `{
+  "lockfileVersion": "13.0",
+  "projects": {
+    ".": {
+      "devDependencies": {
+        "local-file": {"specifier": "file:packages/local-file"}
+      }
+    }
+  },
+  "packages": {
+    "local-file@file:packages/local-file": {
+      "dependencies": {"file-child": "1.0.0"}
+    },
+    "file-child@1.0.0": {}
+  }
+}`,
+      "utf8"
+    );
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "local-file",
+          version: "file:packages/local-file",
+          dev: true,
+        }),
+        expect.objectContaining({
+          name: "file-child",
+          version: "1.0.0",
+          dev: true,
+        }),
+      ])
+    );
+  });
+
+  it("normalizes each project dependency once in a large workspace", async () => {
     const packageCount = 30;
     const projectCount = 40;
     const packages = Object.fromEntries(
@@ -197,11 +237,14 @@ describe("generates an updated pnpm lock for the original file", () => {
     );
 
     const parseDependencyPath = jest.spyOn(dependencyPath, "parse");
+    const validateVersion = jest.spyOn(semver, "valid");
     try {
       await parseLockfile(tempDir);
       expect(parseDependencyPath.mock.calls.length).toBeLessThan(200);
+      expect(validateVersion.mock.calls.length).toBeLessThan(300);
     } finally {
       parseDependencyPath.mockRestore();
+      validateVersion.mockRestore();
     }
   });
 
@@ -213,7 +256,10 @@ describe("generates an updated pnpm lock for the original file", () => {
   "projects": {
     ".": {
       "devDependencies": {
-        "tool": {"specifier": "npm:eslint@9.0.0"}
+        "tool": {
+          "specifier": "npm:eslint@9.0.0",
+          "version": "eslint@9.0.0"
+        }
       }
     }
   },
@@ -239,6 +285,46 @@ describe("generates an updated pnpm lock for the original file", () => {
           name: "debug",
           version: "4.0.0",
           dev: true,
+        }),
+      ])
+    );
+  });
+
+  it("only marks a v13 package aliased when its matching references are aliases", async () => {
+    fs.writeFileSync(
+      path.join(tempDir, "pnpm-lock.yaml"),
+      `{
+  "lockfileVersion": "13.0",
+  "projects": {
+    ".": {
+      "dependencies": {
+        "eslint": {"specifier": "^9.0.0", "version": "9.0.0"},
+        "tool": {"specifier": "npm:eslint@^9.0.0", "version": "eslint@9.0.0"}
+      }
+    }
+  },
+  "packages": {
+    "eslint@8.0.0": {},
+    "eslint@9.0.0": {}
+  }
+}`,
+      "utf8"
+    );
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "eslint",
+          version: "9.0.0",
+          aliased: false,
+          specifiers: ["^9.0.0", "npm:eslint@^9.0.0"],
+        }),
+        expect.objectContaining({
+          name: "eslint",
+          version: "8.0.0",
+          aliased: false,
+          specifiers: [],
         }),
       ])
     );
