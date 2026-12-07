@@ -1368,6 +1368,23 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           expect(ref_for(updated_requirements, ".github/workflows/major.yml")).to eq("v3")
           expect(ref_for(updated_requirements, ".github/workflows/patch.yml")).to eq("v3")
         end
+
+        context "when the selected major tag points to a newer patch" do
+          before { dependency.requirements[1][:source][:ref] = "v3.4.0" }
+
+          it "updates the patch ref to the newer major tag" do
+            expect(ref_for(updated_requirements, ".github/workflows/patch.yml")).to eq("v3")
+          end
+
+          context "when SHA pinning is enabled" do
+            let(:options) { { github_actions_pin_to_sha: true } }
+
+            it "updates the patch ref to the newer commit" do
+              expect(ref_for(updated_requirements, ".github/workflows/patch.yml"))
+                .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+            end
+          end
+        end
       end
 
       context "when both workflows are onboarded to the lockfile" do
@@ -1815,6 +1832,22 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           end
         end
 
+        context "when an older patch in the same major is selected" do
+          let(:ignored_versions) { [">= 3.4.0"] }
+
+          it "preserves the floating tag pointing to a newer patch" do
+            expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
+          end
+
+          context "when SHA pinning is enabled" do
+            let(:options) { { github_actions_pin_to_sha: true } }
+
+            it "does not replace the floating tag with an older commit" do
+              expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
+            end
+          end
+        end
+
         context "when the older version is vulnerable" do
           let(:ignored_versions) { [] }
           let(:security_advisories) do
@@ -1954,6 +1987,36 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         it "keeps the path-prefixed tag so its update stream remains identifiable" do
           expect(updated_requirements.first.dig(:source, :ref)).to eq("run/v3.0.0")
+        end
+      end
+
+      context "when a selected commit also has a tag from another action" do
+        let(:ignored_versions) { [">= 3"] }
+
+        before do
+          dependency.requirements << Dependabot::DependencyRequirement.create(
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/other.yml",
+            source: {
+              type: "git", url: "https://github.com/gopidesupavan/monorepo-actions",
+              ref: "b36f6ae5b63d0907ee89b1c8b6590837698f642d", branch: nil
+            },
+            metadata: {
+              declaration_string: "gopidesupavan/monorepo-actions/first/run@b36f6ae5b63d0907ee89b1c8b6590837698f642d"
+            }
+          )
+          pack = fixture("git", "upload_packs", upload_pack_fixture).sub(
+            "51f8534bada93eb5cf6b5636a535510818343ca5 refs/tags/exec/2.0.0",
+            "bcf419ca1263a0dae0ceeef954e1b4ea5f781513 refs/tags/exec/8.0.0"
+          )
+          stub_request(:get, service_pack_url).to_return(
+            status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+          )
+        end
+
+        it "does not compare the SHA against a different action's tag" do
+          expect(updated_requirements.last.dig(:source, :ref)).to eq("b36f6ae5b63d0907ee89b1c8b6590837698f642d")
         end
       end
     end

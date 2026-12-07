@@ -377,32 +377,45 @@ module Dependabot
         ).returns(T::Boolean)
       end
       def downgrade?(release, current_ref, source_checker)
-        sha_pinned = source_checker.pinned_ref_looks_like_commit_sha?
-        current_version = if sha_pinned
-                            source_checker.version_for_pinned_sha
-                          elsif current_ref && version_class.correct?(current_ref)
-                            version_class.new(current_ref)
-                          end
+        current_ref ||= source_checker.dependency_source_details&.ref
+        return false unless current_ref
+
+        current_version = version_for_current_ref(current_ref, release.tag, source_checker)
         return false unless current_version
 
-        target_version = version_for_release(release, source_checker, sha_pinned: sha_pinned)
+        target_version = version_for_commit(release.commit_sha, release.tag, source_checker) || release.version
         !!(target_version && target_version < current_version)
       end
 
       sig do
         params(
-          release: Dependabot::GitTagDetails,
-          source_checker: Dependabot::GitCommitChecker,
-          sha_pinned: T::Boolean
+          ref: String,
+          release_tag: String,
+          source_checker: Dependabot::GitCommitChecker
         ).returns(T.nilable(Gem::Version))
       end
-      def version_for_release(release, source_checker, sha_pinned:)
-        target_version = release.version
-        if sha_pinned && release.commit_sha
-          target_tag = source_checker.most_specific_version_tag_for_sha(release.commit_sha)
-          target_version = version_class.new(target_tag) if target_tag && version_class.correct?(target_tag)
-        end
-        target_version
+      def version_for_current_ref(ref, release_tag, source_checker)
+        return version_for_commit(ref, release_tag, source_checker) if source_checker.pinned_ref_looks_like_commit_sha?
+
+        return unless version_class.correct?(ref)
+
+        commit = source_checker.head_commit_for_local_branch(ref)
+        version_for_commit(commit, ref, source_checker) || version_class.new(ref)
+      end
+
+      sig do
+        params(
+          commit: T.nilable(String),
+          reference_tag: String,
+          source_checker: Dependabot::GitCommitChecker
+        ).returns(T.nilable(Gem::Version))
+      end
+      def version_for_commit(commit, reference_tag, source_checker)
+        return unless commit
+
+        tag = source_checker.most_specific_version_tags_for_sha(commit)
+                            .reverse.find { |candidate| File.dirname(candidate) == File.dirname(reference_tag) }
+        version_class.new(tag) if tag
       end
 
       sig { returns(Dependabot::GitCommitChecker) }
