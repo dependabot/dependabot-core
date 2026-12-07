@@ -81,7 +81,9 @@ module Dependabot
 
       sig { params(requirements_to_unlock: T.nilable(Symbol)).returns(T::Boolean) }
       def numeric_version_can_update?(requirements_to_unlock:)
-        return true if super
+        can_update = super
+        return false if can_update && updated_requirements == dependency.requirements
+        return true if can_update
         return false unless requirements_to_unlock == :own
 
         relevant_requirements_changed?

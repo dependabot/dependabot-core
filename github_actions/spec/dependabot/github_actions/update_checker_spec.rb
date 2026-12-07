@@ -133,6 +133,29 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       it { is_expected.to be_falsey }
     end
 
+    context "when a prerelease ref is newer than its floating major tag" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:reference) { "v3.0.0-rc.2" }
+
+      before do
+        pack = fixture("git", "upload_packs", upload_pack_fixture)
+               .gsub(%r{refs/tags/v3\.\d+\.\d+}) { |tag| tag.sub("v3.", "vX.") }
+               .sub(
+                 "003e8e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/vX.5.2",
+                 "00438e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/v3.0.0-rc.1"
+               )
+        stub_request(:get, service_pack_url).to_return(
+          status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+        )
+      end
+
+      it "does not report an update when the selected tag would downgrade the ref" do
+        expect(checker.updated_requirements.first.source_string("ref")).to eq(reference)
+        expect(can_update).to be(false)
+      end
+    end
+
     context "when given a dependency with a tag reference" do
       let(:reference) { "v1.0.1" }
 
@@ -1894,6 +1917,29 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(
             %w(v3 ee0669bd1cc54295c223e0bb666b733df41de1c5 8e5e7e5ab8b370d6c329ec480221332ada57f0ab)
           )
+        end
+
+        context "when a SHA also has a lower concrete tag from another major" do
+          before do
+            pack = fixture("git", "upload_packs", upload_pack_fixture)
+                   .sub(
+                     "003e8e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/v3.5.2",
+                     "003eee0669bd1cc54295c223e0bb666b733df41de1c5 refs/tags/v3.5.2"
+                   )
+                   .sub(
+                     "003eee0669bd1cc54295c223e0bb666b733df41de1c5 refs/tags/v2.7.0",
+                     "003eee0669bd1cc54295c223e0bb666b733df41de1c5 refs/tags/v2.8.0\n" \
+                     "003e8e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/v2.7.0"
+                   )
+            stub_request(:get, service_pack_url).to_return(
+              status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+            )
+          end
+
+          it "does not replace the SHA with a release from the older major" do
+            expect(updated_requirements[2].dig(:source, :ref))
+              .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+          end
         end
 
         context "when SHA pinning is enabled" do

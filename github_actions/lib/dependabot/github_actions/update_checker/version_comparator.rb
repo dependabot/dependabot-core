@@ -112,10 +112,14 @@ module Dependabot
 
         sig { params(versions: T::Array[Gem::Version]).returns(T.nilable(Gem::Version)) }
         def highest_matching_version(versions)
-          return if versions.empty?
+          highest_version = versions.max
+          return unless highest_version
+          return highest_version if highest_version.segments.length >= 3
 
-          concrete_versions = versions.select { |version| version.segments.length >= 3 || version.prerelease? }
-          (concrete_versions.empty? ? versions : concrete_versions).max
+          concrete_versions_for_major = versions.select do |version|
+            version.segments.length >= 3 && version.segments.first == highest_version.segments.first
+          end
+          concrete_versions_for_major.max || highest_version
         end
 
         sig { params(tag: String, commit: T.nilable(String)).returns(T.nilable(Gem::Version)) }
