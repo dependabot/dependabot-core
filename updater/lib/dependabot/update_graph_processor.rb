@@ -64,7 +64,7 @@ module Dependabot
 
       branch = job.source.branch || default_branch
 
-      T.must(job.source.directories).each do |directory|
+      directories.each do |directory|
         # Each directory is processed with its own error handling so one failure will not
         # block the overall job.
         process_directory(branch:, directory:)
@@ -79,6 +79,14 @@ module Dependabot
     end
 
     private
+
+    # Like update jobs, globs become the directories the fetcher expanded them to.
+    # Explicit directories are kept so a removed manifest still gets an empty snapshot.
+    sig { returns(T::Array[String]) }
+    def directories
+      fetched = dependency_files.map(&:directory) | directory_fetch_errors.keys
+      T.must(job.source.directories).flat_map { |dir| dir.match?(/[*?\[]/) ? fetched : dir }.uniq
+    end
 
     sig { returns(Dependabot::Service) }
     attr_reader :service

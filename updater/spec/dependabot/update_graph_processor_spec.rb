@@ -256,6 +256,24 @@ RSpec.describe Dependabot::UpdateGraphProcessor do
       update_graph_processor.run
     end
 
+    context "when the job requests a glob" do
+      let(:directories) { ["/**/*"] }
+      let(:dir1) { "/." }
+      let(:dir2) { "/subproject" }
+      let(:directory_fetch_errors) { { "/broken" => Dependabot::PathDependenciesNotReachable.new(["./local"]) } }
+
+      it "emits a snapshot for each directory the fetcher expanded it to" do
+        paths = []
+        allow(service).to receive(:create_dependency_submission) do |args|
+          paths << args[:dependency_submission].payload[:metadata][:scanned_manifest_path]
+        end
+
+        update_graph_processor.run
+
+        expect(paths).to contain_exactly("rubygems::/.", "rubygems::/subproject", "rubygems::/broken")
+      end
+    end
+
     it "correctly snapshots the first directory" do
       payload = nil
 
