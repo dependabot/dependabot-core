@@ -1509,9 +1509,9 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
       end
 
-      it "rewrites SHA to the cooled-down tag commit, not the uncooldowned latest tag commit" do
+      it "keeps the SHA when the cooled-down tag would be a downgrade" do
         expect(checker.latest_version).to eq(Dependabot::GithubActions::Version.new("2.7.0"))
-        expect(updated_requirements.first.dig(:source, :ref)).to eq("ee0669bd1cc54295c223e0bb666b733df41de1c5")
+        expect(updated_requirements.first.dig(:source, :ref)).to eq(reference)
       end
     end
 
@@ -1766,6 +1766,79 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
       it "updates tag ref to latest version and SHA refs to latest version SHA" do
         expect(updated_requirements).to eq(expected_requirements)
+      end
+
+      context "when the newer major is ignored" do
+        let(:ignored_versions) { [">= 3"] }
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "2.3.1",
+            package_manager: "github_actions",
+            requirements: [
+              {
+                requirement: nil, groups: [], file: ".github/workflows/workflow1.yml",
+                metadata: { declaration_string: "actions/checkout@v3" },
+                source: { type: "git", url: "https://github.com/actions/checkout", ref: "v3", branch: nil }
+              },
+              {
+                requirement: nil, groups: [], file: ".github/workflows/workflow2.yml",
+                metadata: { declaration_string: "actions/checkout@28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b" },
+                source: {
+                  type: "git", url: "https://github.com/actions/checkout",
+                  ref: "28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b", branch: nil
+                }
+              },
+              {
+                requirement: nil, groups: [], file: ".github/workflows/workflow3.yml",
+                metadata: { declaration_string: "actions/checkout@8e5e7e5ab8b370d6c329ec480221332ada57f0ab" },
+                source: {
+                  type: "git", url: "https://github.com/actions/checkout",
+                  ref: "8e5e7e5ab8b370d6c329ec480221332ada57f0ab", branch: nil
+                }
+              }
+            ]
+          )
+        end
+
+        it "updates the older SHA without downgrading the newer refs" do
+          expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(
+            %w(v3 ee0669bd1cc54295c223e0bb666b733df41de1c5 8e5e7e5ab8b370d6c329ec480221332ada57f0ab)
+          )
+        end
+
+        context "when SHA pinning is enabled" do
+          let(:options) { { github_actions_pin_to_sha: true } }
+
+          it "does not replace the newer major tag with an older commit" do
+            expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
+          end
+        end
+
+        context "when the older version is vulnerable" do
+          let(:ignored_versions) { [] }
+          let(:security_advisories) do
+            [
+              Dependabot::SecurityAdvisory.new(
+                dependency_name: dependency_name,
+                package_manager: "github_actions",
+                vulnerable_versions: [Dependabot::GithubActions::Requirement.new("< 2.5.0")]
+              )
+            ]
+          end
+
+          before do
+            dependency.requirements[1][:source][:ref] = "v2.3.1"
+            dependency.requirements[1][:metadata][:declaration_string] = "actions/checkout@v2.3.1"
+            dependency.requirements.rotate!
+          end
+
+          it "updates the vulnerable ref without downgrading the newer refs" do
+            expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(
+              %w(v2.5.0 8e5e7e5ab8b370d6c329ec480221332ada57f0ab v3)
+            )
+          end
+        end
       end
     end
 

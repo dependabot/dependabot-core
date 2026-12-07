@@ -270,17 +270,16 @@ module Dependabot
         git_source = git_source_for(source)
         current_ref = git_source&.fetch(:ref, nil)
         finder = onboarded ? latest_version_finder_for(git_source) : T.must(latest_version_finder)
+        source_git_commit_checker = git_helper.git_commit_checker_for(git_source)
 
         if vulnerable? && (new_tag = finder.lowest_security_fix_release)
-          return ref_for_release(new_tag.details, current_ref: current_ref)
+          return ref_for_release(new_tag.details, current_ref: current_ref, source_checker: source_git_commit_checker)
         end
-
-        source_git_commit_checker = git_helper.git_commit_checker_for(git_source)
 
         # Return the git tag if updating a pinned version
         if source_git_commit_checker.pinned_ref_looks_like_version? &&
            (new_tag = finder.latest_version_tag_respecting_cooldown)
-          return ref_for_release(new_tag, current_ref: current_ref)
+          return ref_for_release(new_tag, current_ref: current_ref, source_checker: source_git_commit_checker)
         end
 
         # Return the pinned git commit if one is available
@@ -301,10 +300,12 @@ module Dependabot
       sig do
         params(
           release: Dependabot::GitTagDetails,
-          current_ref: T.nilable(String)
-        ).returns(String)
+          current_ref: T.nilable(String),
+          source_checker: Dependabot::GitCommitChecker
+        ).returns(T.nilable(String))
       end
-      def ref_for_release(release, current_ref:)
+      def ref_for_release(release, current_ref:, source_checker:)
+        return if downgrade?(release, current_ref, source_checker)
         return release.tag unless pin_to_sha?
         return release.tag if current_ref && Dependabot::GithubActions::Version.path_based?(current_ref)
 
@@ -358,12 +359,50 @@ module Dependabot
 
         if source_checker.local_tag_for_pinned_sha
           new_tag = finder.latest_version_tag_respecting_cooldown
+          return if new_tag && downgrade?(new_tag, nil, source_checker)
+
           new_tag&.commit_sha
         else
           # Keep SHA rewrites aligned with the checker decision (including cooldown filtering).
           latest = finder.latest_release_version
           latest.is_a?(String) ? latest : latest_commit_for_pinned_ref
         end
+      end
+
+      sig do
+        params(
+          release: Dependabot::GitTagDetails,
+          current_ref: T.nilable(String),
+          source_checker: Dependabot::GitCommitChecker
+        ).returns(T::Boolean)
+      end
+      def downgrade?(release, current_ref, source_checker)
+        sha_pinned = source_checker.pinned_ref_looks_like_commit_sha?
+        current_version = if sha_pinned
+                            source_checker.version_for_pinned_sha
+                          elsif current_ref && version_class.correct?(current_ref)
+                            version_class.new(current_ref)
+                          end
+        return false unless current_version
+
+        target_version = version_for_release(release, source_checker, sha_pinned: sha_pinned)
+        !!(target_version && target_version < current_version)
+      end
+
+      sig do
+        params(
+          release: Dependabot::GitTagDetails,
+          source_checker: Dependabot::GitCommitChecker,
+          sha_pinned: T::Boolean
+        ).returns(T.nilable(Gem::Version))
+      end
+      def version_for_release(release, source_checker, sha_pinned:)
+        target_version = release.version
+        if sha_pinned && release.commit_sha
+          target_tag = source_checker.most_specific_version_tag_for_sha(release.commit_sha)
+          target_version = version_class.new(target_tag) if target_tag && version_class.correct?(target_tag)
+        end
+        target_version
       end
 
       sig { returns(Dependabot::GitCommitChecker) }
