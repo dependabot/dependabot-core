@@ -1501,6 +1501,210 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
         );
     }
 
+    [Fact]
+    public async Task NewMemberFailingInALaterProjectIsDroppedFromEveryProject()
+    {
+        // Some.Other.Dependency would be joining the pull request; it updates project1 but fails in project2, so its
+        // edit to project1 is undone as well and the pull request is refreshed with Some.Dependency alone
+        await TestAsync(
+            job: new Job()
+            {
+                Dependencies = ["Some.Dependency"],
+                DependencyGroups = [new() { Name = "test_group" }],
+                DependencyGroupToRefresh = "test_group",
+                ExistingGroupPullRequests = [
+                    new()
+                    {
+                        DependencyGroupName = "test_group",
+                        Dependencies = [
+                            new() { DependencyName = "Some.Dependency", DependencyVersion = NuGetVersion.Parse("2.0.0"), Directory = "/src" },
+                        ]
+                    },
+                ],
+                Source = CreateJobSource("/src"),
+                UpdatingAPullRequest = true,
+            },
+            files: [
+                ("src/project1.csproj", "initial contents"),
+                ("src/project2.csproj", "initial contents"),
+            ],
+            discoveryWorker: TestDiscoveryWorker.FromResults(
+                ("/src", new WorkspaceDiscoveryResult()
+                {
+                    Path = "/src",
+                    Projects = [
+                        new()
+                        {
+                            FilePath = "project1.csproj",
+                            Dependencies = [
+                                new("Some.Dependency", "1.0.0", DependencyType.PackageReference, TargetFrameworks: ["net9.0"]),
+                                new("Some.Other.Dependency", "3.0.0", DependencyType.PackageReference, TargetFrameworks: ["net9.0"]),
+                            ],
+                            ImportedFiles = [],
+                            AdditionalFiles = [],
+                        },
+                        new()
+                        {
+                            FilePath = "project2.csproj",
+                            Dependencies = [
+                                new("Some.Other.Dependency", "3.0.0", DependencyType.PackageReference, TargetFrameworks: ["net9.0"]),
+                            ],
+                            ImportedFiles = [],
+                            AdditionalFiles = [],
+                        },
+                    ],
+                })
+            ),
+            analyzeWorker: new TestAnalyzeWorker(input =>
+            {
+                var dependencyInfo = input.Item3;
+                var updatedVersion = dependencyInfo.Name switch
+                {
+                    "Some.Dependency" => "2.0.0",
+                    "Some.Other.Dependency" => "4.0.0",
+                    _ => throw new NotImplementedException($"Test didn't expect to update dependency {dependencyInfo.Name}"),
+                };
+                return Task.FromResult(new AnalysisResult() { CanUpdate = true, UpdatedVersion = updatedVersion, UpdatedDependencies = [] });
+            }),
+            updaterWorker: new TestUpdaterWorker(async input =>
+            {
+                var repoRoot = input.Item1;
+                var workspacePath = input.Item2;
+                var dependencyName = input.Item3;
+                var newVersion = input.Item5;
+                if (dependencyName == "Some.Other.Dependency" && workspacePath.EndsWith("project2.csproj"))
+                {
+                    await File.WriteAllTextAsync(Path.Join(repoRoot, workspacePath), "partially updated contents");
+                    return new UpdateOperationResult() { UpdateOperations = [], Error = new UpdateNotPossible([dependencyName]) };
+                }
+
+                var contents = dependencyName == "Some.Dependency" ? "updated contents" : "updated other contents";
+                await File.WriteAllTextAsync(Path.Join(repoRoot, workspacePath), contents);
+                return new UpdateOperationResult()
+                {
+                    UpdateOperations = [new DirectUpdate() { DependencyName = dependencyName, NewVersion = NuGetVersion.Parse(newVersion), UpdatedFiles = [workspacePath] }],
+                };
+            }),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: [
+                UpdaterStarted,
+                new UpdatedDependencyList()
+                {
+                    Dependencies = [
+                        new()
+                        {
+                            Name = "Some.Dependency",
+                            Version = "1.0.0",
+                            Requirements = [
+                                new() { Requirement = "1.0.0", File = "/src/project1.csproj", Groups = ["dependencies"] },
+                            ],
+                        },
+                        new()
+                        {
+                            Name = "Some.Other.Dependency",
+                            Version = "3.0.0",
+                            Requirements = [
+                                new() { Requirement = "3.0.0", File = "/src/project1.csproj", Groups = ["dependencies"] },
+                            ],
+                        },
+                        new()
+                        {
+                            Name = "Some.Other.Dependency",
+                            Version = "3.0.0",
+                            Requirements = [
+                                new() { Requirement = "3.0.0", File = "/src/project2.csproj", Groups = ["dependencies"] },
+                            ],
+                        },
+                    ],
+                    DependencyFiles = ["/src/project1.csproj", "/src/project2.csproj"],
+                },
+                new UpdateNotPossible(["Some.Other.Dependency"]),
+                UpdatedSomeDependencyPullRequest with
+                {
+                    UpdatedDependencyFiles = [new() { Directory = "/src", Name = "project1.csproj", Content = "updated contents" }],
+                },
+                new MarkAsProcessed("TEST-COMMIT-SHA"),
+            ]
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExistingMemberTheUpdaterSilentlySkipsLeavesPullRequestInPlace(bool updatedByAnotherDependency)
+    {
+        // The updater returns no operations and no error for Some.Other.Dependency, which is already in the pull
+        // request. Unless Some.Dependency's update also moved it, it wasn't updated, so the pull request is left alone
+        // rather than replaced with one that drops it.
+        await TestAsync(
+            job: new Job()
+            {
+                Dependencies = ["Some.Dependency", "Some.Other.Dependency"],
+                DependencyGroups = [new() { Name = "test_group" }],
+                DependencyGroupToRefresh = "test_group",
+                ExistingGroupPullRequests = [
+                    new()
+                    {
+                        DependencyGroupName = "test_group",
+                        Dependencies = [
+                            new() { DependencyName = "Some.Dependency", DependencyVersion = NuGetVersion.Parse("2.0.0"), Directory = "/src" },
+                            new() { DependencyName = "Some.Other.Dependency", DependencyVersion = NuGetVersion.Parse("4.0.0"), Directory = "/src" },
+                        ]
+                    },
+                ],
+                Source = CreateJobSource("/src"),
+                UpdatingAPullRequest = true,
+            },
+            files: [
+                ("src/project.csproj", "initial contents"),
+            ],
+            discoveryWorker: TwoDependencyDiscovery("3.0.0"),
+            analyzeWorker: new TestAnalyzeWorker(input =>
+            {
+                var dependencyInfo = input.Item3;
+                var updatedVersion = dependencyInfo.Name switch
+                {
+                    "Some.Dependency" => "2.0.0",
+                    "Some.Other.Dependency" => "4.0.0",
+                    _ => throw new NotImplementedException($"Test didn't expect to update dependency {dependencyInfo.Name}"),
+                };
+                return Task.FromResult(new AnalysisResult() { CanUpdate = true, UpdatedVersion = updatedVersion, UpdatedDependencies = [] });
+            }),
+            updaterWorker: new TestUpdaterWorker(async input =>
+            {
+                var repoRoot = input.Item1;
+                var workspacePath = input.Item2;
+                var dependencyName = input.Item3;
+                if (dependencyName == "Some.Other.Dependency")
+                {
+                    return new UpdateOperationResult() { UpdateOperations = [] };
+                }
+
+                await File.WriteAllTextAsync(Path.Join(repoRoot, workspacePath), "updated contents");
+                ImmutableArray<UpdateOperationBase> updateOperations = [new DirectUpdate() { DependencyName = "Some.Dependency", NewVersion = NuGetVersion.Parse("2.0.0"), UpdatedFiles = ["/src/project.csproj"] }];
+                if (updatedByAnotherDependency)
+                {
+                    updateOperations = updateOperations.Add(new PinnedUpdate() { DependencyName = "Some.Other.Dependency", NewVersion = NuGetVersion.Parse("4.0.0"), UpdatedFiles = ["/src/project.csproj"] });
+                }
+
+                return new UpdateOperationResult() { UpdateOperations = updateOperations };
+            }),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: updatedByAnotherDependency
+                ? [
+                    UpdaterStarted,
+                    TwoDependencyList("3.0.0"),
+                    UpdatedSomeDependencyPullRequest with { DependencyNames = ["Some.Dependency", "Some.Other.Dependency"] },
+                    new MarkAsProcessed("TEST-COMMIT-SHA"),
+                ]
+                : [
+                    UpdaterStarted,
+                    TwoDependencyList("3.0.0"),
+                    new MarkAsProcessed("TEST-COMMIT-SHA"),
+                ]
+        );
+    }
+
     // the group pull request refreshed in place with Some.Dependency 2.0.0
     private static UpdatePullRequest UpdatedSomeDependencyPullRequest => new()
     {
