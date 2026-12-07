@@ -95,7 +95,7 @@ module Dependabot
           match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
           return unless match
 
-          T.must(tag[0...match.begin(:version)]).delete_suffix("v")
+          T.must(tag[0...match.begin(:version)]).sub(/[vV]\z/, "")
         end
 
         sig { params(ref: String).returns(T.nilable(String)) }

@@ -1845,6 +1845,19 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             it "does not replace the floating tag with an older commit" do
               expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
             end
+
+            context "when the concrete version tag uses an uppercase V" do
+              before do
+                pack = fixture("git", "upload_packs", upload_pack_fixture).sub("refs/tags/v3.5.2", "refs/tags/V3.5.2")
+                stub_request(:get, service_pack_url).to_return(
+                  status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+                )
+              end
+
+              it "preserves the floating tag pointing to the newer version" do
+                expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
+              end
+            end
           end
 
           context "when the newer SHA is abbreviated" do
