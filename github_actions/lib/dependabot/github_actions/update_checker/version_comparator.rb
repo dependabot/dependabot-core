@@ -66,6 +66,7 @@ module Dependabot
 
             version = parsed_tag_version(tag.name)
             next unless version
+            next if version_prefix && version.segments.length <= version_prefix.segments.length
             next if version_prefix && version.segments.first(version_prefix.segments.length) != version_prefix.segments
 
             version
@@ -84,7 +85,7 @@ module Dependabot
         sig { params(tag: String).returns(T.nilable(Gem::Version)) }
         def parsed_tag_version(tag)
           match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
-          version = match && match[:version]
+          version = match ? match[:version] : (tag if tag.match?(/\A[0-9]+\z/))
           return unless version && Dependabot::GithubActions::Version.correct?(version)
 
           Dependabot::GithubActions::Version.new(version)
@@ -93,6 +94,7 @@ module Dependabot
         sig { params(tag: String).returns(T.nilable(String)) }
         def tag_prefix(tag)
           match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
+          return "" if !match && tag.match?(/\A[0-9]+\z/)
           return unless match
 
           T.must(tag[0...match.begin(:version)]).sub(/[vV]\z/, "")

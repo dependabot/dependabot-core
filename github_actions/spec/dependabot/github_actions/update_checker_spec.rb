@@ -1384,6 +1384,23 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
                 .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
             end
           end
+
+          context "when the selected major tag points to an older prerelease" do
+            before do
+              dependency.requirements[1][:source][:ref] = "v3.0.0-rc.2"
+              pack = fixture("git", "upload_packs", upload_pack_fixture).sub(
+                "003e8e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/v3.5.2",
+                "00438e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/v3.0.0-rc.1"
+              )
+              stub_request(:get, service_pack_url).to_return(
+                status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+              )
+            end
+
+            it "does not replace the newer prerelease" do
+              expect(ref_for(updated_requirements, ".github/workflows/patch.yml")).to eq("v3.0.0-rc.2")
+            end
+          end
         end
       end
 
@@ -1866,6 +1883,27 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             it "does not downgrade the abbreviated SHA during a version update" do
               expect(updated_requirements[2].dig(:source, :ref)).to eq("8e5e7e5a")
             end
+          end
+        end
+
+        context "when the newer SHA has only a bare major tag" do
+          before do
+            dependency.requirements[0][:source][:ref] = "v2.3.1"
+            pack = fixture("git", "upload_packs", upload_pack_fixture)
+                   .sub(
+                     "8e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/v3\n",
+                     "ee0669bd1cc54295c223e0bb666b733df41de1c5 refs/tags/v3\n"
+                   ).sub(
+                     "003e8e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/v3.5.2",
+                     "00398e5e7e5ab8b370d6c329ec480221332ada57f0ab refs/tags/3"
+                   )
+            stub_request(:get, service_pack_url).to_return(
+              status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+            )
+          end
+
+          it "does not downgrade the SHA" do
+            expect(updated_requirements[2].dig(:source, :ref)).to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
           end
         end
 
