@@ -114,6 +114,18 @@ RSpec.describe Dependabot::Swift::Requirement do
     end
   end
 
+  describe "#satisfied_by? with a dotted pre-release boundary" do
+    subject(:satisfied_by?) { requirement.satisfied_by?(Dependabot::Swift::Version.new(version)) }
+
+    let(:requirement) { described_class.new(">= 1.14.a, < 1.15") }
+
+    context "with the final release of the lower boundary" do
+      let(:version) { "1.14.0" }
+
+      it { is_expected.to be true }
+    end
+  end
+
   describe "#satisfied_by? with a pessimistic '~>' constraint" do
     subject(:satisfied_by?) { requirement.satisfied_by?(Dependabot::Swift::Version.new(version)) }
 

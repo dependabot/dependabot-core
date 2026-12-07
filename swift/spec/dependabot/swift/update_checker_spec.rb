@@ -235,6 +235,14 @@ RSpec.describe Dependabot::Swift::UpdateChecker do
         expect(lowest_security_fix_version).to eq(Dependabot::Swift::Version.new("11.0.0"))
       end
     end
+
+    context "with ignored versions containing a dotted pre-release" do
+      let(:ignored_versions) { [">= 1.14.a, < 1.15"] }
+
+      it "still returns the lowest security fix version" do
+        expect(lowest_security_fix_version).to eq(Dependabot::Swift::Version.new("10.0.0"))
+      end
+    end
   end
 
   describe "#lowest_resolvable_security_fix_version" do
