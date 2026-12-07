@@ -117,10 +117,58 @@ RSpec.describe Dependabot::Swift::Requirement do
   describe "#satisfied_by? with a dotted pre-release boundary" do
     subject(:satisfied_by?) { requirement.satisfied_by?(Dependabot::Swift::Version.new(version)) }
 
-    let(:requirement) { described_class.new(">= 1.14.a, < 1.15") }
+    let(:requirement) { described_class.requirements_array(">= 1.14.a, < 1.15").first }
+
+    context "with the earliest pre-release of the lower boundary" do
+      let(:version) { "1.14.0-0" }
+
+      it { is_expected.to be true }
+    end
 
     context "with the final release of the lower boundary" do
       let(:version) { "1.14.0" }
+
+      it { is_expected.to be true }
+    end
+
+    context "with a pre-release of the upper boundary" do
+      let(:version) { "1.15.0-rc.1" }
+
+      it { is_expected.to be false }
+    end
+  end
+
+  describe "#satisfied_by? with a legacy dotted pre-release range" do
+    subject(:satisfied_by?) { requirement.satisfied_by?(Dependabot::Swift::Version.new(version)) }
+
+    let(:requirement) { described_class.requirements_array(">= 2.a, < 3").first }
+
+    context "with the earliest pre-release of the lower boundary" do
+      let(:version) { "2.0.0-0" }
+
+      it { is_expected.to be true }
+    end
+
+    context "with a pre-release of the upper boundary" do
+      let(:version) { "3.0.0-rc.1" }
+
+      it { is_expected.to be false }
+    end
+  end
+
+  describe "#satisfied_by? with literal pre-release requirements" do
+    subject(:satisfied_by?) { requirement.satisfied_by?(Dependabot::Swift::Version.new(version)) }
+
+    let(:requirement) { described_class.requirements_array(">= 1.0.0-alpha, < 2.0.0").first }
+
+    context "with a pre-release below the literal lower boundary" do
+      let(:version) { "1.0.0-0" }
+
+      it { is_expected.to be false }
+    end
+
+    context "with a pre-release below the stable upper boundary" do
+      let(:version) { "2.0.0-rc.1" }
 
       it { is_expected.to be true }
     end
