@@ -44,6 +44,15 @@ RSpec.describe Dependabot::FileParsers::Hcl2JsonDocument do
       .to raise_error(Dependabot::DependencyFileNotParseable, /local\.version/)
   end
 
+  it "ignores partial override blocks for modules declared in another file" do
+    override = described_class.from_helper_output(
+      { "module" => { "elsewhere" => [{ "version" => "~> 2" }] } }.to_json,
+      file: Dependabot::DependencyFile.new(name: "override.tf", content: "")
+    )
+
+    expect(document.module_declarations(overrides: [override]).map(&:name)).to eq(%w(main local))
+  end
+
   context "with providers and local values" do
     sig { returns(T::Hash[String, Object]) }
     let(:data) do
