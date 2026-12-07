@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "bundler/definition"
+require_relative "resolver_ruby_version_patch"
 
 module BundlerDefinitionRubyVersionPatch
   def ruby_version
