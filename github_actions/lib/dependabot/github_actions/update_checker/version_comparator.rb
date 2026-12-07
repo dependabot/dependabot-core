@@ -55,6 +55,10 @@ module Dependabot
           if source_checker.pinned_ref_looks_like_commit_sha?
             return version_for_commit(full_commit_for(ref), release_tag)
           end
+
+          tag = git_metadata_fetcher.tags_for_upload_pack.find { |candidate| candidate.name == ref }
+          return version_for_tag(ref, tag.commit_sha) if tag
+
           return unless source_checker.pinned_ref_looks_like_version?
 
           version_for_tag(ref, source_checker.head_commit_for_local_branch(ref))
@@ -75,17 +79,43 @@ module Dependabot
         def version_for_commit(commit, reference_tag, version_prefix: nil)
           return unless commit
 
-          prefix = tag_prefix(reference_tag)
+          versions = versions_for_commit(
+            commit,
+            tag_prefix(reference_tag),
+            version_prefix
+          )
+          highest_matching_version(versions)
+        end
+
+        sig do
+          params(
+            commit: String,
+            prefix: T.nilable(String),
+            version_prefix: T.nilable(Gem::Version)
+          ).returns(T::Array[Gem::Version])
+        end
+        def versions_for_commit(commit, prefix, version_prefix)
           git_metadata_fetcher.tags_for_upload_pack.filter_map do |tag|
             next unless tag.commit_sha == commit && tag_prefix(tag.name) == prefix
 
             version = parsed_tag_version(tag.name)
             next unless version
-            next if version_prefix && version.segments.length <= version_prefix.segments.length
-            next if version_prefix && version.segments.first(version_prefix.segments.length) != version_prefix.segments
+            if version_prefix &&
+               (version.segments.length <= version_prefix.segments.length ||
+                version.segments.first(version_prefix.segments.length) != version_prefix.segments)
+              next
+            end
 
             version
-          end.max
+          end
+        end
+
+        sig { params(versions: T::Array[Gem::Version]).returns(T.nilable(Gem::Version)) }
+        def highest_matching_version(versions)
+          return if versions.empty?
+
+          concrete_versions = versions.select { |version| version.segments.length >= 3 || version.prerelease? }
+          (concrete_versions.empty? ? versions : concrete_versions).max
         end
 
         sig { params(tag: String, commit: T.nilable(String)).returns(T.nilable(Gem::Version)) }
@@ -100,7 +130,7 @@ module Dependabot
         sig { params(tag: String).returns(T.nilable(Gem::Version)) }
         def parsed_tag_version(tag)
           match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
-          version = match ? match[:version] : (tag if tag.match?(/\A[0-9]+\z/))
+          version = match ? match[:version] : tag.match(%r{\A(?:.*/)?[vV]?(?<version>[0-9]+)\z})&.[](:version)
           return unless version && Dependabot::GithubActions::Version.correct?(version)
 
           Dependabot::GithubActions::Version.new(version)
@@ -109,10 +139,10 @@ module Dependabot
         sig { params(tag: String).returns(T.nilable(String)) }
         def tag_prefix(tag)
           match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
-          return "" if !match && tag.match?(/\A[0-9]+\z/)
-          return unless match
+          version_match = match || tag.match(%r{(?:\A|/)[vV]?(?<version>[0-9]+)\z})
+          return unless version_match
 
-          T.must(tag[0...match.begin(:version)]).sub(/[vV]\z/, "")
+          T.must(tag[0...version_match.begin(:version)]).sub(/[vV]\z/, "")
         end
 
         sig { params(ref: String).returns(T.nilable(String)) }

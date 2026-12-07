@@ -1986,6 +1986,25 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             )
           end
 
+          context "when another ref is a bare numeric major tag" do
+            before do
+              dependency.requirements[2][:source][:ref] = "3"
+              pack = fixture("git", "upload_packs", upload_pack_fixture).gsub(
+                %r{([0-9a-f]{4})([0-9a-f]{40} refs/tags/)v3\n}
+              ) do
+                match = T.must(Regexp.last_match)
+                format("%04x", T.must(match[1]).to_i(16) - 1) + "#{match[2]}3\n"
+              end
+              stub_request(:get, service_pack_url).to_return(
+                status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+              )
+            end
+
+            it "does not replace the non-vulnerable ref with the older security fix" do
+              expect(updated_requirements[2].dig(:source, :ref)).to eq("3")
+            end
+          end
+
           context "when the newer SHA is abbreviated" do
             before { dependency.requirements[1][:source][:ref] = "8e5e7e5a" }
 
@@ -2275,6 +2294,40 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
 
       it { is_expected.to eq(expected_requirements) }
+    end
+  end
+
+  context "with a version comparator" do
+    describe "#version_for_current_ref" do
+      let(:commit) { "a" * 40 }
+      let(:tags) do
+        [
+          Dependabot::GitRef.new(name: "v3", commit_sha: commit),
+          Dependabot::GitRef.new(name: "v3.0", commit_sha: commit),
+          Dependabot::GitRef.new(name: "v3.0.0-rc.1", commit_sha: commit)
+        ]
+      end
+      let(:git_metadata_fetcher) { instance_double(Dependabot::GitMetadataFetcher, tags_for_upload_pack: tags) }
+      let(:source_checker) do
+        instance_double(Dependabot::GitCommitChecker, pinned_ref_looks_like_commit_sha?: true)
+      end
+      let(:comparator) do
+        Dependabot::GithubActions::UpdateChecker::VersionComparator.new(git_metadata_fetcher: git_metadata_fetcher)
+      end
+
+      it "prefers the concrete prerelease over floating aliases on the same commit" do
+        expect(comparator.version_for_current_ref(commit, "v2.7.0", source_checker))
+          .to eq(Gem::Version.new("3.0.0-rc.1"))
+      end
+
+      context "when the matching major tag is namespaced" do
+        let(:tags) { [Dependabot::GitRef.new(name: "run/v3", commit_sha: commit)] }
+
+        it "resolves the major version within the matching tag path" do
+          expect(comparator.version_for_current_ref(commit, "run/v2.0.0", source_checker))
+            .to eq(Gem::Version.new("3"))
+        end
+      end
     end
   end
 end
