@@ -114,6 +114,42 @@ module Dependabot
         git_commit_checker.ref_looks_like_commit_sha?(updated_ref)
       end
 
+      sig do
+        params(
+          finder: LatestVersionFinder,
+          source: T.nilable(GitSource),
+          current_ref: T.nilable(String),
+          source_checker: Dependabot::GitCommitChecker
+        ).returns([T::Boolean, T.nilable(String)])
+      end
+      def security_update_ref(finder:, source:, current_ref:, source_checker:)
+        lowest_fix = finder.lowest_security_fix_release
+        return [false, nil] unless lowest_fix
+
+        current_version = if current_ref
+                            version_comparator.version_for_current_ref(
+                              current_ref,
+                              lowest_fix.details.tag,
+                              source_checker
+                            )
+                          end
+        if current_version && source
+          version = version_class.new(current_version.to_s)
+          return [true, nil] unless security_advisories.any? { |advisory| advisory.vulnerable?(version) }
+
+          source_finder = build_latest_version_finder(per_source_dependency(source, version.to_s))
+          new_tag = source_finder.lowest_security_fix_release
+          return [true, nil] unless new_tag
+
+          return [
+            true,
+            ref_for_release(new_tag.details, current_ref: current_ref, source_checker: source_checker)
+          ]
+        end
+
+        [true, ref_for_release(lowest_fix.details, current_ref: current_ref, source_checker: source_checker)]
+      end
+
       # A requirement is "onboarded" when the repo carries an `actions.lock` that is
       # authoritative for the requirement's workflow. Only onboarded requirements get
       # per-source precision selection; everything else flows through the combined
@@ -273,8 +309,14 @@ module Dependabot
         finder = onboarded ? latest_version_finder_for(git_source) : T.must(latest_version_finder)
         source_git_commit_checker = git_helper.git_commit_checker_for(git_source)
 
-        if vulnerable? && (new_tag = finder.lowest_security_fix_release)
-          return ref_for_release(new_tag.details, current_ref: current_ref, source_checker: source_git_commit_checker)
+        if vulnerable?
+          handled, security_ref = security_update_ref(
+            finder: finder,
+            source: git_source,
+            current_ref: current_ref,
+            source_checker: source_git_commit_checker
+          )
+          return security_ref if handled
         end
 
         # Return the git tag if updating a pinned version
@@ -359,6 +401,8 @@ module Dependabot
         return unless latest_tag
 
         if !source_checker.local_tag_for_pinned_sha && (latest = finder.latest_release_version).is_a?(String)
+          return if version_comparator.downgrade_commit?(latest, latest_tag.tag, source_checker)
+
           return latest
         end
 

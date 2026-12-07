@@ -33,6 +33,21 @@ module Dependabot
         end
 
         sig do
+          params(commit: String, reference_tag: String, source_checker: Dependabot::GitCommitChecker)
+            .returns(T::Boolean)
+        end
+        def downgrade_commit?(commit, reference_tag, source_checker)
+          current_ref = source_checker.dependency_source_details&.ref
+          return false unless current_ref
+
+          current_version = version_for_current_ref(current_ref, reference_tag, source_checker)
+          return false unless current_version
+
+          target_version = version_for_commit(full_commit_for(commit), reference_tag)
+          target_version.nil? || target_version < current_version
+        end
+
+        sig do
           params(ref: String, release_tag: String, source_checker: Dependabot::GitCommitChecker)
             .returns(T.nilable(Gem::Version))
         end

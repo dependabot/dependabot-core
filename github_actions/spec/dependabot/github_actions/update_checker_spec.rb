@@ -808,7 +808,11 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
   describe "#latest_commit_sha" do
     let(:source_checker) do
-      instance_double(Dependabot::GitCommitChecker, local_tag_for_pinned_sha: local_tag_for_pinned_sha)
+      instance_double(
+        Dependabot::GitCommitChecker,
+        local_tag_for_pinned_sha: local_tag_for_pinned_sha,
+        dependency_source_details: nil
+      )
     end
     let(:local_tag_for_pinned_sha) { false }
     let(:latest_version_tag) { nil }
@@ -1647,6 +1651,57 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       it "updates all source refs to the target ref" do
         expect(updated_requirements).to eq(expected_requirements)
       end
+
+      context "when abbreviated SHAs refer to release-prefixed version tags" do
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: "actions/checkout",
+            version: nil,
+            package_manager: "github_actions",
+            requirements: [{
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              metadata: { declaration_string: "actions/checkout@28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b" },
+              source: {
+                type: "git",
+                url: "https://github.com/actions/checkout",
+                ref: "28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b",
+                branch: nil
+              }
+            }, {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              metadata: { declaration_string: "actions/checkout@8e5e7e5a" },
+              source: {
+                type: "git",
+                url: "https://github.com/actions/checkout",
+                ref: "8e5e7e5a",
+                branch: nil
+              }
+            }]
+          )
+        end
+
+        before do
+          pack = fixture("git", "upload_packs", "checkout").gsub(
+            %r{([0-9a-f]{4})([0-9a-f]{40} refs/tags/)v([0-9][^\n]*)}
+          ) do
+            match = T.must(Regexp.last_match)
+            format("%04x", T.must(match[1]).to_i(16) + 7) + "#{match[2]}release-#{match[3]}"
+          end
+          stub_request(:get, service_pack_url).to_return(
+            status: 200, body: pack, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+          )
+        end
+
+        it "does not replace a newer abbreviated SHA with an older commit" do
+          expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(
+            %w(28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b 8e5e7e5a)
+          )
+        end
+      end
     end
 
     context "with multiple requirement sources pinned to different SHAs" do
@@ -1936,6 +1991,33 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
             it "does not downgrade the abbreviated SHA" do
               expect(updated_requirements[1].dig(:source, :ref)).to eq("8e5e7e5a")
+            end
+
+            context "when separate major ranges are vulnerable" do
+              before { dependency.requirements[1][:source][:ref] = "8f4b7f84864484a7bf31766abe9204da3cbe65b3" }
+
+              let(:security_advisories) do
+                [
+                  Dependabot::SecurityAdvisory.new(
+                    dependency_name: dependency_name,
+                    package_manager: "github_actions",
+                    vulnerable_versions: [Dependabot::GithubActions::Requirement.new("< 2.5.0")]
+                  ),
+                  Dependabot::SecurityAdvisory.new(
+                    dependency_name: dependency_name,
+                    package_manager: "github_actions",
+                    vulnerable_versions: [
+                      Dependabot::GithubActions::Requirement.new(">= 3.0.0, < 3.5.2")
+                    ]
+                  )
+                ]
+              end
+
+              it "selects a secure upgrade for each vulnerable ref" do
+                expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(
+                  %w(v2.5.0 v3.5.2 v3)
+                )
+              end
             end
           end
         end
