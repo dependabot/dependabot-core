@@ -139,7 +139,7 @@ module Dependabot
           version = version_class.new(current_version.to_s)
           return [true, nil] unless security_advisories.any? { |advisory| advisory.vulnerable?(version) }
 
-          source_finder = build_latest_version_finder(per_source_dependency(source, version.to_s))
+          source_finder = latest_version_finder_for(source, ref: version.to_s)
           new_tag = source_finder.lowest_security_fix_release
           return [true, nil] unless new_tag
 
@@ -193,10 +193,10 @@ module Dependabot
       # requirement to the coarsest precision). Finders remain scoped per ref, but share
       # one repository metadata fetcher. Falls back to the combined finder for sources
       # whose ref is not a version (SHA / branch), where precision has no meaning.
-      sig { params(source: T.nilable(GitSource)).returns(LatestVersionFinder) }
-      def latest_version_finder_for(source)
-        ref = source&.fetch(:ref, nil)
-        return T.must(latest_version_finder) unless ref && version_class.correct?(ref)
+      sig { params(source: T.nilable(GitSource), ref: T.nilable(String)).returns(LatestVersionFinder) }
+      def latest_version_finder_for(source, ref: nil)
+        ref ||= source&.fetch(:ref, nil)
+        return T.must(latest_version_finder) unless source && ref && version_class.correct?(ref)
 
         @latest_version_finder_for ||= T.let({}, T.nilable(T::Hash[String, LatestVersionFinder]))
         @latest_version_finder_for[ref] ||= build_latest_version_finder(per_source_dependency(source, ref))

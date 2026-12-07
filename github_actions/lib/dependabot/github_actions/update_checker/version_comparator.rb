@@ -44,7 +44,7 @@ module Dependabot
           return false unless current_version
 
           target_version = version_for_commit(full_commit_for(commit), reference_tag)
-          target_version.nil? || target_version < current_version
+          !!(target_version && target_version < current_version)
         end
 
         sig do

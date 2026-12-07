@@ -870,6 +870,54 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
     end
   end
 
+  describe "#latest_version_finder_for" do
+    it "reuses a finder for repeated refs" do
+      expect(checker).to receive(:build_latest_version_finder).once.and_call_original
+
+      first_finder = checker.send(:latest_version_finder_for, dependency_source, ref: "v1.1.0")
+      second_finder = checker.send(:latest_version_finder_for, dependency_source, ref: "v1.1.0")
+
+      expect(second_finder).to be(first_finder)
+    end
+  end
+
+  describe Dependabot::GithubActions::UpdateChecker::VersionComparator do
+    let(:git_metadata_fetcher) do
+      Dependabot::GitMetadataFetcher.new(
+        url: "https://github.com/actions/setup-node",
+        credentials: credentials
+      )
+    end
+    let(:comparator) { described_class.new(git_metadata_fetcher: git_metadata_fetcher) }
+    let(:source_checker) do
+      instance_double(
+        Dependabot::GitCommitChecker,
+        dependency_source_details: double(ref: "5273d0df"),
+        pinned_ref_looks_like_commit_sha?: true
+      )
+    end
+
+    it "does not reject an untagged candidate as a downgrade from an abbreviated SHA" do
+      expect(
+        comparator.downgrade_commit?(
+          "d963e800e3592dd31d6c76252092562d0bc7a3ba",
+          "v1.1.0",
+          source_checker
+        )
+      ).to be(false)
+    end
+
+    it "still rejects a candidate with a known lower version" do
+      expect(
+        comparator.downgrade_commit?(
+          "0d7d2ca66539aca4af6c5102e29a33757e2c2d2c",
+          "v1.1.0",
+          source_checker
+        )
+      ).to be(true)
+    end
+  end
+
   describe "#updated_requirements" do
     subject(:updated_requirements) { checker.updated_requirements }
 
