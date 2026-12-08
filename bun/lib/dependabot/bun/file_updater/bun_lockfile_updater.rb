@@ -119,15 +119,34 @@ module Dependabot
               fingerprint: "install <dependency_updates> --save-text-lockfile --ignore-scripts"
             )
           end
+
+          run_bun_subdependency_updater
+        end
+
+        # A subdependency is declared in no package.json, so `bun install
+        # name@version` would add it as a direct dependency and leave the
+        # nested copy its parents resolve to untouched. `bun update name`
+        # re-resolves it within its parents' ranges instead, as
+        # SubdependencyVersionResolver does to find the target version.
+        sig { void }
+        def run_bun_subdependency_updater
+          names = dependencies.reject(&:top_level?).map(&:name)
+          return if names.empty?
+
+          Helpers.run_bun_command(
+            ["update", *names, "--save-text-lockfile", "--ignore-scripts"],
+            fingerprint: "update <dependency_names> --save-text-lockfile --ignore-scripts"
+          )
         end
 
         # Maps each install target (nil for the repo root, or a workspace
-        # path) to the dependencies that need installing there. A dependency
-        # declared in multiple manifests must be installed in each one, since
-        # Bun merges same-name declarations into a single Dependency.
+        # path) to the top level dependencies that need installing there. A
+        # dependency declared in multiple manifests must be installed in each
+        # one, since Bun merges same-name declarations into a single Dependency.
         sig { returns(T::Hash[T.nilable(String), T::Array[Dependabot::Dependency]]) }
         def dependency_updates_by_target
           dependencies
+            .select(&:top_level?)
             .flat_map { |dependency| install_targets_for(dependency).map { |target| [target, dependency] } }
             .group_by { |target, _dependency| target }
             .transform_values { |pairs| pairs.map { |_target, dependency| dependency } }
@@ -135,7 +154,7 @@ module Dependabot
 
         # Returns every install target (nil for the repo root, or a workspace
         # path) that declares +dependency+. Falls back to an unfiltered root
-        # install if it isn't declared anywhere (e.g. a sub-dependency).
+        # install if it isn't declared anywhere.
         sig { params(dependency: Dependabot::Dependency).returns(T::Array[T.nilable(String)]) }
         def install_targets_for(dependency)
           root = root_package_json

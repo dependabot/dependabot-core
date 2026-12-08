@@ -508,6 +508,24 @@ RSpec.describe Dependabot::Bun::FileUpdater do
       end
     end
 
+    context "with a vulnerable subdependency" do
+      let(:files) { project_dependency_files("bun/subdependency") }
+      let(:repo_contents_path) { build_tmp_repo("bun/subdependency", path: "projects") }
+      let(:dependency_name) { "minimist" }
+      let(:previous_version) { "1.2.5" }
+      let(:version) { "1.2.8" }
+      let(:previous_requirements) { [] }
+      let(:requirements) { [] }
+      let(:updated_lock) { YAML.safe_load(updated_bun_lock.content) }
+
+      it "updates it in place in bun.lock without declaring it in package.json" do
+        expect(updated_files.map(&:name)).to eq(%w(bun.lock))
+        expect(updated_lock["packages"]["minimist"].first).to eq("minimist@1.2.8")
+        expect(updated_lock["packages"]).not_to have_key("mkdirp/minimist")
+        expect(updated_lock["workspaces"][""]["dependencies"]).to eq("mkdirp" => "0.5.5")
+      end
+    end
+
     %w(simple_v0 simple_v1).each do |project|
       context "with a #{project} lockfile" do
         let(:files) { project_dependency_files("bun/#{project}") }
