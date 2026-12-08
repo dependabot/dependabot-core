@@ -24,9 +24,10 @@ module Dependabot
           registries
         ).freeze
 
-        sig { params(module_file: DependencyFile).void }
-        def initialize(module_file:)
+        sig { params(module_file: DependencyFile, local_repo_names: T::Array[String]).void }
+        def initialize(module_file:, local_repo_names: [])
           @module_file = module_file
+          @local_repo_names = local_repo_names
         end
 
         sig { returns([T::Array[String], T::Array[String], T::Array[String]]) }
@@ -39,6 +40,9 @@ module Dependabot
         end
 
         private
+
+        sig { returns(T::Array[String]) }
+        attr_reader :local_repo_names
 
         # Extracts file paths from known MODULE.bazel file attributes.
         sig { params(content: String).returns(T::Array[String]) }
@@ -89,7 +93,7 @@ module Dependabot
             EXTENSION_FILE_ATTRIBUTES.each do |attribute|
               string_values(function_call.arguments[attribute]).each do |raw_label|
                 # Extension labels use the module root, even inside included MODULE files.
-                reference = PathConverter.local_label_to_paths(raw_label)
+                reference = PathConverter.local_label_to_paths(raw_label, local_repo_names: local_repo_names)
                 next unless reference
 
                 path, package_path = reference

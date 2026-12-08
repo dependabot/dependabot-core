@@ -7,6 +7,65 @@ require "dependabot/bazel/file_parser"
 module Dependabot
   module Bazel
     class FileParser
+      class ExpressionScanner
+        extend T::Sig
+
+        sig { params(stop_at_newline: T::Boolean).void }
+        def initialize(stop_at_newline:)
+          @stop_at_newline = stop_at_newline
+          @depth = T.let(0, Integer)
+          @quote_char = T.let(nil, T.nilable(String))
+          @escaped = T.let(false, T::Boolean)
+          @comment = T.let(false, T::Boolean)
+        end
+
+        sig { params(char: String).returns(T::Boolean) }
+        def boundary?(char)
+          return true if @stop_at_newline && @depth.zero? && char == "\n"
+          return false unless @depth.zero?
+
+          [",", ")", "]", "}"].include?(char)
+        end
+
+        sig { params(char: String).void }
+        def consume(char)
+          if @comment
+            @comment = false if char == "\n"
+          elsif @quote_char
+            consume_quoted_character(char)
+          else
+            consume_unquoted_character(char)
+          end
+        end
+
+        private
+
+        sig { params(char: String).void }
+        def consume_quoted_character(char)
+          if @escaped
+            @escaped = false
+          elsif char == "\\"
+            @escaped = true
+          elsif char == @quote_char
+            @quote_char = nil
+          end
+        end
+
+        sig { params(char: String).void }
+        def consume_unquoted_character(char)
+          case char
+          when '"', "'"
+            @quote_char = char
+          when "(", "[", "{"
+            @depth += 1
+          when ")", "]", "}"
+            @depth -= 1 if @depth.positive?
+          when "#"
+            @comment = true
+          end
+        end
+      end
+
       class StarlarkParser
         extend T::Sig
 
@@ -25,6 +84,7 @@ module Dependabot
           @length = T.let(content.length, Integer)
           @resolve_variables = resolve_variables
           @variables = T.let({}, T::Hash[String, Object])
+          @pending_function_calls = T.let([], T::Array[FunctionCall])
         end
 
         sig { returns(T::Array[FunctionCall]) }
@@ -35,7 +95,12 @@ module Dependabot
             skip_whitespace_and_comments
 
             next unless @position < @length
-            next if @resolve_variables && parse_assignment?
+
+            if @resolve_variables && parse_assignment?
+              function_calls.concat(@pending_function_calls)
+              @pending_function_calls.clear
+              next
+            end
 
             start_position = @position
             function_call = try_parse_function_call
@@ -56,16 +121,39 @@ module Dependabot
           name = parse_identifier
           skip_whitespace_and_comments
 
-          unless name && current_char == "="
+          augmented = current_char == "+" && peek_char == "="
+          assignment = current_char == "=" && peek_char != "="
+          unless name && (assignment || augmented)
             @position = start_position
             @line = start_line
             return false
           end
 
+          move_to_next_char if augmented
           move_to_next_char
-          value = parse_value
-          @variables[name] = value unless value.nil?
+
+          value = parse_value(stop_at_newline: true)
+          store_assignment(name, value, augmented: augmented)
+          @pending_function_calls << value if value.is_a?(FunctionCall)
           true
+        end
+
+        sig { params(name: String, value: T.nilable(Object), augmented: T::Boolean).void }
+        def store_assignment(name, value, augmented:)
+          if augmented
+            combined_value = concatenate_values(@variables[name], value, allow_strings: true)
+            if combined_value
+              @variables[name] = combined_value
+              return
+            end
+
+            @variables.delete(name)
+            Dependabot.logger.warn("Unable to resolve augmented Starlark assignment for #{name} on line #{@line}")
+          elsif value.nil?
+            @variables.delete(name)
+          else
+            @variables[name] = value
+          end
         end
 
         sig { returns(T.nilable(String)) }
@@ -89,14 +177,18 @@ module Dependabot
           @position += 1
         end
 
-        sig { void }
-        def skip_whitespace_and_comments
+        sig { params(stop_at_newline: T::Boolean).void }
+        def skip_whitespace_and_comments(stop_at_newline: false)
           while @position < @length
             case current_char
             when /\s/
+              break if stop_at_newline && current_char == "\n"
+
               move_to_next_char
             when "#"
               move_to_next_char while current_char && current_char != "\n"
+              break if stop_at_newline
+
               move_to_next_char if current_char == "\n"
             else
               break
@@ -203,37 +295,52 @@ module Dependabot
           skip_whitespace_and_comments
 
           value = parse_value
-          return nil if value.nil?
+          return {} if value.nil?
 
           { param_name => value }
         end
 
-        sig { returns(T.nilable(Object)) }
-        def parse_value
-          value = parse_primary_value
-          skip_whitespace_and_comments
+        sig { params(stop_at_newline: T::Boolean).returns(T.nilable(Object)) }
+        def parse_value(stop_at_newline: false)
+          value = parse_primary_value(stop_at_newline: stop_at_newline)
+          skip_whitespace_and_comments(stop_at_newline: stop_at_newline)
 
           while current_char == "+"
             move_to_next_char
-            additional_value = parse_primary_value
-            value = concatenate_values(value, additional_value)
-            skip_whitespace_and_comments
+            additional_value = parse_primary_value(stop_at_newline: stop_at_newline)
+            value = concatenate_values(value, additional_value, allow_strings: @resolve_variables)
+            skip_whitespace_and_comments(stop_at_newline: stop_at_newline)
+          end
+
+          unsupported_suffix = current_char &&
+                               (!stop_at_newline || current_char != "\n") &&
+                               ![",", ")", "]", "}"].include?(current_char)
+          if unsupported_suffix
+            parse_unknown_value(stop_at_newline: stop_at_newline)
+            Dependabot.logger.warn("Unable to statically resolve Starlark expression on line #{@line}")
+            return nil
           end
 
           value
         end
 
-        sig { params(left: T.nilable(Object), right: T.nilable(Object)).returns(T.nilable(Object)) }
-        def concatenate_values(left, right)
+        sig do
+          params(
+            left: T.nilable(Object),
+            right: T.nilable(Object),
+            allow_strings: T::Boolean
+          ).returns(T.nilable(Object))
+        end
+        def concatenate_values(left, right, allow_strings: false)
           return left + right if left.is_a?(Array) && right.is_a?(Array)
-          return left + right if left.is_a?(String) && right.is_a?(String)
+          return left + right if allow_strings && left.is_a?(String) && right.is_a?(String)
 
           Dependabot.logger.warn("Unable to statically resolve Starlark concatenation on line #{@line}")
           nil
         end
 
-        sig { returns(T.nilable(Object)) }
-        def parse_primary_value
+        sig { params(stop_at_newline: T::Boolean).returns(T.nilable(Object)) }
+        def parse_primary_value(stop_at_newline: false)
           skip_whitespace_and_comments
 
           case current_char
@@ -246,7 +353,7 @@ module Dependabot
           when /[a-zA-Z_]/
             parse_identifier_value
           else
-            value = parse_unknown_value
+            value = parse_unknown_value(stop_at_newline: stop_at_newline)
             return value unless @resolve_variables && value
 
             Dependabot.logger.warn("Unable to statically resolve Starlark expression on line #{@line}")
@@ -267,12 +374,16 @@ module Dependabot
           else
             return identifier unless @resolve_variables && identifier
 
+            identifier_end = @position
+            identifier_end_line = @line
             skip_whitespace_and_comments
             if current_char == "("
               @position = start_position
               @line = start_line
               return try_parse_function_call
             end
+            @position = identifier_end
+            @line = identifier_end_line
             return @variables[identifier] if @variables.key?(identifier)
 
             Dependabot.logger.warn("Unable to resolve Starlark variable #{identifier} on line #{@line}")
@@ -288,7 +399,7 @@ module Dependabot
           move_to_next_char
           string_value = T.let("", String)
 
-          while current_char && current_char != quote_char
+          while current_char && current_char != quote_char && current_char != "\n"
             if current_char == "\\"
               string_value += parse_escape_sequence
             elsif current_char
@@ -368,31 +479,21 @@ module Dependabot
           array_items
         end
 
-        sig { returns(T.nilable(String)) }
-        def parse_unknown_value
+        sig { params(stop_at_newline: T::Boolean).returns(T.nilable(String)) }
+        def parse_unknown_value(stop_at_newline: false)
+          scanner = ExpressionScanner.new(stop_at_newline: stop_at_newline)
           value = T.let("", String)
-          depth = 0
 
-          while current_char && @position < @length
-            char = current_char
+          while (char = current_char)
+            break if scanner.boundary?(char)
 
-            case char
-            when "(", "[", "{"
-              depth += 1
-            when ")", "]", "}"
-              break unless depth.positive?
-
-              depth -= 1
-            when ","
-              break if depth.zero?
-
-            end
-            value += T.must(char)
-
+            value += char
+            scanner.consume(char)
             move_to_next_char
           end
 
-          value.strip.empty? ? nil : value.strip
+          value = value.strip
+          value.empty? ? nil : value
         end
 
         sig { void }

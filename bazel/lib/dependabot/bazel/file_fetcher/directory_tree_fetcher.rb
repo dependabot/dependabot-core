@@ -52,8 +52,8 @@ module Dependabot
           files = T.let([], T::Array[DependencyFile])
           directories.each do |dir|
             path = dir.empty? ? "BUILD" : "#{dir}/BUILD"
-            build_file = @fetcher.send(:fetch_file_if_present, path) ||
-                         @fetcher.send(:fetch_file_if_present, "#{path}.bazel")
+            build_file = @fetcher.send(:fetch_file_if_present, "#{path}.bazel") ||
+                         @fetcher.send(:fetch_file_if_present, path)
             files << build_file if build_file
           end
           files

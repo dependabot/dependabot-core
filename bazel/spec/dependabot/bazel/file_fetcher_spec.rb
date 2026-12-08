@@ -1495,6 +1495,8 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
           "Package.resolved",
           "locks/locks",
           "locks/BUILD.bazel",
+          "root_alias/Cargo.toml",
+          "root_alias/BUILD.bazel",
           "third_party/rust/Cargo.toml",
           "pkg/BUILD.bazel",
           "config/BUILD.bazel",
@@ -1523,6 +1525,7 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
           "root_tools/defs.bzl",
           "root_tools/BUILD.bazel"
         )
+        expect(names).not_to include("config/BUILD")
         expect(names).to eq(names.uniq)
       end
     end

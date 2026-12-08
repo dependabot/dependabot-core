@@ -26,6 +26,17 @@ RSpec.describe Dependabot::Bazel::FileFetcher::PathConverter do
       )
     end
 
+    it "resolves labels using the root module's apparent repository name" do
+      expect(described_class.local_label_to_paths("@example//rust:Cargo.toml", local_repo_names: ["example"]))
+        .to eq(["rust/Cargo.toml", "rust"])
+    end
+
+    it "rejects absolute and parent-traversing paths" do
+      ["/tmp/payload", "//pkg:../payload", "//../pkg:file", "C:\\tmp\\payload"].each do |label|
+        expect(described_class.local_label_to_paths(label)).to be_nil
+      end
+    end
+
     it "rejects empty targets and external repositories" do
       ["", ":", "//", "//pkg:", "@rules_rust//:Cargo.lock", "@@rules_rust+//:Cargo.lock"].each do |label|
         expect(described_class.local_label_to_paths(label)).to be_nil

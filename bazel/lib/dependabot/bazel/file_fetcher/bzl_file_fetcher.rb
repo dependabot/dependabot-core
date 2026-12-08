@@ -13,22 +13,44 @@ module Dependabot
       class BzlFileFetcher
         extend T::Sig
 
+        LOAD_FILE_EXTENSIONS = %w(.bzl .scl).freeze
+        EXTENSION_FILE_EXTENSIONS = %w(.bzl).freeze
+
+        class TraversalState
+          extend T::Sig
+
+          sig { void }
+          def initialize
+            @visited_paths = T.let(Set.new, T::Set[String])
+            @fetched_files = T.let({}, T::Hash[String, T.nilable(DependencyFile)])
+            @package_directories = T.let(Set.new, T::Set[String])
+            @file_packages = T.let({}, T::Hash[String, String])
+          end
+
+          sig { returns(T::Set[String]) }
+          attr_reader :visited_paths, :package_directories
+
+          sig { returns(T::Hash[String, T.nilable(DependencyFile)]) }
+          attr_reader :fetched_files
+
+          sig { returns(T::Hash[String, String]) }
+          attr_reader :file_packages
+        end
+
         sig do
           params(
             source_file: DependencyFile,
-            fetcher: FileFetcher
+            fetcher: FileFetcher,
+            local_repo_names: T::Array[String],
+            traversal_state: TraversalState
           ).void
         end
-        def initialize(source_file:, fetcher:)
+        def initialize(source_file:, fetcher:, local_repo_names: [], traversal_state: TraversalState.new)
           @source_file = source_file
           @fetcher = fetcher
-          @visited_bzl_files = T.let(Set.new, T::Set[String])
-          @package_directories = T.let(Set.new, T::Set[String])
-          @file_packages = T.let({}, T::Hash[String, String])
+          @local_repo_names = local_repo_names
+          @traversal_state = traversal_state
         end
-
-        sig { returns(T::Set[String]) }
-        attr_reader :package_directories
 
         sig { returns(T::Array[DependencyFile]) }
         def fetch_bzl_files
@@ -36,6 +58,11 @@ module Dependabot
           bzl_file_paths = extract_bzl_file_paths(content)
           bzl_file_paths += extract_bzl_load_dependencies(content, source_file.name)
           fetch_bzl_files_recursively(bzl_file_paths)
+        end
+
+        sig { returns(T::Set[String]) }
+        def package_directories
+          traversal_state.package_directories
         end
 
         private
@@ -46,8 +73,11 @@ module Dependabot
         sig { returns(FileFetcher) }
         attr_reader :fetcher
 
-        sig { returns(T::Set[String]) }
-        attr_reader :visited_bzl_files
+        sig { returns(TraversalState) }
+        attr_reader :traversal_state
+
+        sig { returns(T::Array[String]) }
+        attr_reader :local_repo_names
 
         # Fetches .bzl files recursively, following their load() dependencies.
         sig { params(paths: T::Array[String]).returns(T::Array[DependencyFile]) }
@@ -55,15 +85,19 @@ module Dependabot
           files = T.let([], T::Array[DependencyFile])
 
           paths.each do |path|
-            next if visited_bzl_files.include?(path)
+            next if traversal_state.visited_paths.include?(path)
 
-            fetched_file = fetcher.send(:fetch_file_if_present, path)
+            traversal_state.visited_paths.add(path)
+            fetched_file = if traversal_state.fetched_files.key?(path)
+                             traversal_state.fetched_files[path]
+                           else
+                             traversal_state.fetched_files[path] = fetcher.send(:fetch_file_if_present, path)
+                           end
             next unless fetched_file
 
             files << fetched_file
-            visited_bzl_files.add(path)
 
-            if path.end_with?(".bzl")
+            if LOAD_FILE_EXTENSIONS.include?(File.extname(path))
               bzl_deps = extract_bzl_load_dependencies(fetched_file.content, path)
               files += fetch_bzl_files_recursively(bzl_deps)
             end
@@ -85,7 +119,7 @@ module Dependabot
         # exist in different repositories, not the current one being analyzed.
         sig { params(content: String, file_path: String).returns(T::Array[String]) }
         def extract_bzl_load_dependencies(content, file_path)
-          package_dir = @file_packages.fetch(file_path, File.dirname(file_path))
+          package_dir = traversal_state.file_packages.fetch(file_path, File.dirname(file_path))
           extract_label_paths(content, ["load"], context_dir: package_dir)
         end
 
@@ -103,13 +137,18 @@ module Dependabot
             label = function_call.positional_arguments.first
             next unless label.is_a?(String)
 
-            reference = PathConverter.local_label_to_paths(label, context_dir: context_dir)
+            reference = PathConverter.local_label_to_paths(
+              label,
+              context_dir: context_dir,
+              local_repo_names: local_repo_names
+            )
             next unless reference
 
             path, package_dir = reference
-            next unless path.end_with?(".bzl")
+            allowed_extensions = function_names == ["load"] ? LOAD_FILE_EXTENSIONS : EXTENSION_FILE_EXTENSIONS
+            next unless allowed_extensions.include?(File.extname(path))
 
-            @file_packages[path] = package_dir
+            traversal_state.file_packages[path] = package_dir
             package_directories.add(package_dir)
             path
           end

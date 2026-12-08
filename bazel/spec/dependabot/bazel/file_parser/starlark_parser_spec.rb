@@ -37,7 +37,7 @@ RSpec.describe Dependabot::Bazel::FileParser::StarlarkParser do
           cargo_files = ["//one:Cargo.toml"]
           alias_files = cargo_files
           other_files = ["//two:Cargo.toml"]
-          lock = "//:Cargo.lock"
+          lock = "//:Cargo." + "lock"
           crate = use_extension("@rules_rust//rust:extensions.bzl", "crate")
           crate.from_cargo(manifests = [] + alias_files + [] + other_files, cargo_lockfile = lock)
           crate.from_cargo(manifests = ["cargo_files"])
@@ -64,6 +64,71 @@ RSpec.describe Dependabot::Bazel::FileParser::StarlarkParser do
           expect(calls.first.arguments["manifests"]).to be_nil
           expect(calls.first.arguments["cargo_lockfile"]).to eq("//:Cargo.lock")
         end
+      end
+
+      context "with an unsupported assignment before a module extension call" do
+        let(:content) do
+          <<~BAZEL
+            settings = {"mode": "release"}
+            crate.from_cargo(manifests = ["//rust:Cargo.toml"])
+          BAZEL
+        end
+
+        it "continues parsing later extension calls" do
+          calls = parser.parse_function_calls.select { |call| call.name == "from_cargo" }
+          expect(calls.length).to eq(1)
+          expect(calls.first.arguments["manifests"]).to eq(["//rust:Cargo.toml"])
+        end
+      end
+
+      context "with unsupported expressions in arguments" do
+        let(:content) do
+          <<~BAZEL
+            crate = use_extension("//tools:extensions.bzl", "crate", dev_dependency = not SKIP)
+            crate.from_cargo(
+                manifests = ["//rust:Cargo.toml"],
+                cargo_config = "config/{}.toml".format("debug"),
+                cargo_lockfile = "//:Cargo.lock",
+            )
+          BAZEL
+        end
+
+        it "preserves parseable labels and later literal arguments" do
+          calls = parser.parse_function_calls
+          extension_call = calls.find { |call| call.name == "use_extension" }
+          cargo_call = calls.find { |call| call.name == "from_cargo" }
+
+          expect(extension_call.positional_arguments.first).to eq("//tools:extensions.bzl")
+          expect(cargo_call.arguments).to include(
+            "manifests" => ["//rust:Cargo.toml"],
+            "cargo_lockfile" => "//:Cargo.lock"
+          )
+          expect(cargo_call.arguments).not_to have_key("cargo_config")
+        end
+      end
+
+      context "with an augmented list assignment" do
+        let(:content) do
+          <<~BAZEL
+            files = ["//one:Cargo.toml"]
+            files += ["//two:Cargo.toml"]
+            crate.from_cargo(manifests = files)
+          BAZEL
+        end
+
+        it "updates the statically resolved variable" do
+          call = parser.parse_function_calls.find { |function_call| function_call.name == "from_cargo" }
+          expect(call.arguments["manifests"]).to eq(["//one:Cargo.toml", "//two:Cargo.toml"])
+        end
+      end
+    end
+
+    context "with string concatenation in default mode" do
+      let(:content) { 'bazel_dep(name = "rules", version = "0." + VERSION)' }
+
+      it "does not invent a literal version from identifiers" do
+        call = parser.parse_function_calls.first
+        expect(call.arguments).not_to have_key("version")
       end
     end
 

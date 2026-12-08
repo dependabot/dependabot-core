@@ -81,6 +81,24 @@ RSpec.describe Dependabot::Bazel::FileFetcher::BzlFileFetcher do
       end
     end
 
+    context "with the root module's apparent repository name" do
+      # rubocop:disable RSpec/ScatteredLet -- These overrides replace parent fixture lets.
+      sig { returns(Dependabot::Bazel::FileFetcher::BzlFileFetcher) } # rubocop:disable RSpec/DescribedClass -- Concrete type for Sorbet.
+      let(:bzl_file_fetcher) do
+        described_class.new(source_file: module_file, fetcher: fetcher, local_repo_names: ["example"])
+      end
+      sig { returns(String) }
+      let(:module_content) { 'use_extension("@example//tools:extensions.bzl", "ext")' }
+      # rubocop:enable RSpec/ScatteredLet
+
+      it "fetches the label from the main repository" do
+        bzl_file = Dependabot::DependencyFile.new(name: "tools/extensions.bzl", content: "")
+        allow(fetcher).to receive(:fetch_file_if_present).with("tools/extensions.bzl").and_return(bzl_file)
+
+        expect(bzl_file_fetcher.fetch_bzl_files.map(&:name)).to eq(["tools/extensions.bzl"])
+      end
+    end
+
     context "with recursive .bzl dependencies via load()" do
       sig { returns(String) }
       let(:module_content) do
@@ -223,6 +241,54 @@ RSpec.describe Dependabot::Bazel::FileFetcher::BzlFileFetcher do
         files = bzl_file_fetcher.fetch_bzl_files
         # Only the .bzl file itself, no external repo targets
         expect(files.map(&:name)).to eq(["tools/defs.bzl"])
+      end
+    end
+
+    context "with .scl load() statements" do
+      sig { returns(String) }
+      let(:module_content) { 'use_extension("//tools:defs.bzl", "ext")' }
+
+      it "fetches local .scl dependencies" do
+        defs_bzl = Dependabot::DependencyFile.new(
+          name: "tools/defs.bzl",
+          content: 'load("//config:settings.scl", "settings")'
+        )
+        scl_file = Dependabot::DependencyFile.new(name: "config/settings.scl", content: "")
+        allow(fetcher).to receive(:fetch_file_if_present).with("tools/defs.bzl").and_return(defs_bzl)
+        allow(fetcher).to receive(:fetch_file_if_present).with("config/settings.scl").and_return(scl_file)
+
+        expect(bzl_file_fetcher.fetch_bzl_files.map(&:name)).to contain_exactly("tools/defs.bzl", "config/settings.scl")
+      end
+    end
+
+    context "when sharing traversal state between sources" do
+      # rubocop:disable RSpec/ScatteredLet -- Both fetchers intentionally share this state fixture.
+      sig { returns(Dependabot::Bazel::FileFetcher::BzlFileFetcher::TraversalState) }
+      let(:traversal_state) do
+        Dependabot::Bazel::FileFetcher::BzlFileFetcher::TraversalState.new
+      end
+      sig { returns(Dependabot::DependencyFile) }
+      let(:second_source_file) do
+        Dependabot::DependencyFile.new(name: "BUILD.bazel", content: 'load("//tools:defs.bzl", "helper")')
+      end
+      sig { returns(Dependabot::Bazel::FileFetcher::BzlFileFetcher) } # rubocop:disable RSpec/DescribedClass -- Concrete type for Sorbet.
+      let(:second_bzl_fetcher) do
+        described_class.new(source_file: second_source_file, fetcher: fetcher, traversal_state: traversal_state)
+      end
+      sig { returns(Dependabot::Bazel::FileFetcher::BzlFileFetcher) } # rubocop:disable RSpec/DescribedClass -- Concrete type for Sorbet.
+      let(:bzl_file_fetcher) do
+        described_class.new(source_file: module_file, fetcher: fetcher, traversal_state: traversal_state)
+      end
+      sig { returns(String) }
+      let(:module_content) { 'load("//tools:defs.bzl", "helper")' }
+      # rubocop:enable RSpec/ScatteredLet
+
+      it "fetches a shared dependency only once" do
+        defs_bzl = Dependabot::DependencyFile.new(name: "tools/defs.bzl", content: "")
+        expect(fetcher).to receive(:fetch_file_if_present).with("tools/defs.bzl").once.and_return(defs_bzl)
+
+        expect(bzl_file_fetcher.fetch_bzl_files.map(&:name)).to eq(["tools/defs.bzl"])
+        expect(second_bzl_fetcher.fetch_bzl_files).to be_empty
       end
     end
   end

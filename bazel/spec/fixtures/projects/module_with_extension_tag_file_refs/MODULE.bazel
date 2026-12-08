@@ -18,6 +18,7 @@ crate.from_cargo(
 )
 crate.from_cargo(manifests = cargo_files_alias)
 crate.from_cargo(lockfile = "//locks")
+crate.from_cargo(manifests = ["@example//root_alias:Cargo.toml"])
 
 # cargo_config = "//config:external.toml"
 crate.from_cargo(cargo_config = "")
