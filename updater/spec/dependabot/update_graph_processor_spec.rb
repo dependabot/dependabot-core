@@ -274,6 +274,21 @@ RSpec.describe Dependabot::UpdateGraphProcessor do
       end
     end
 
+    context "when a directory has an unmatched bracket" do
+      let(:directories) { ["/legacy["] }
+
+      it "treats it as a literal directory, like the fetcher does" do
+        paths = []
+        allow(service).to receive(:create_dependency_submission) do |args|
+          paths << args[:dependency_submission].payload[:metadata][:scanned_manifest_path]
+        end
+
+        update_graph_processor.run
+
+        expect(paths).to contain_exactly("rubygems::/legacy[")
+      end
+    end
+
     it "correctly snapshots the first directory" do
       payload = nil
 

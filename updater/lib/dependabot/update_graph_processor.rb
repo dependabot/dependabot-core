@@ -6,6 +6,7 @@ require "sorbet-runtime"
 # Dependabot components
 require "dependabot/environment"
 require "dependabot/errors"
+require "dependabot/file_fetcher_command"
 require "dependabot/experiments"
 require "dependabot/dependency_graphers"
 require "dependabot/logger"
@@ -85,7 +86,7 @@ module Dependabot
     sig { returns(T::Array[String]) }
     def directories
       fetched = dependency_files.map(&:directory) | directory_fetch_errors.keys
-      T.must(job.source.directories).flat_map { |dir| dir.match?(/[*?\[]/) ? fetched : dir }.uniq
+      T.must(job.source.directories).flat_map { |dir| FileFetcherCommand.glob?(dir) ? fetched : dir }.uniq
     end
 
     sig { returns(Dependabot::Service) }
