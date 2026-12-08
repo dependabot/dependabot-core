@@ -140,6 +140,11 @@ module Dependabot
           )
         end
 
+        sig { params(tag: T.nilable(Dependabot::GitTagDetails)).returns(T::Boolean) }
+        def version_without_release_tag?(tag)
+          tag.nil? && latest_release_version.is_a?(Dependabot::Version)
+        end
+
         sig { override.returns(T.nilable(String)) }
         def cooldown_source_url
           @git_helper.git_commit_checker.dependency_source_details&.url

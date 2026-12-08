@@ -840,11 +840,15 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
     let(:local_tag_for_pinned_sha) { false }
     let(:latest_version_tag) { nil }
     let(:latest_release_version) { nil }
+    let(:latest_version_tag_respecting_cooldown) { nil }
+    let(:version_without_release_tag) { false }
     let(:finder) do
       instance_double(
         Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
         latest_version_tag: latest_version_tag,
-        latest_release_version: latest_release_version
+        latest_release_version: latest_release_version,
+        latest_version_tag_respecting_cooldown: latest_version_tag_respecting_cooldown,
+        version_without_release_tag?: version_without_release_tag
       )
     end
 
@@ -868,6 +872,20 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(checker.send(:latest_commit_sha, source_checker, finder)).to eq("cooldown-filtered-sha")
       end
     end
+
+    context "when cooldown leaves the current numeric version and no matching tag" do
+      let(:latest_version_tag) do
+        Dependabot::GitTagDetails.new(tag: "v3.0.0", commit_sha: "ee0669bd1cc54295c223e0bb666b733df41de1c5")
+      end
+      let(:latest_release_version) { Dependabot::GithubActions::Version.new("2.7.0") }
+      let(:version_without_release_tag) { true }
+
+      it "does not fall back to the unfiltered branch head" do
+        expect(checker).not_to receive(:latest_commit_for_pinned_ref)
+
+        expect(checker.send(:latest_commit_sha, source_checker, finder)).to be_nil
+      end
+    end
   end
 
   describe "#latest_version_finder_for" do
@@ -878,6 +896,16 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       second_finder = checker.send(:latest_version_finder_for, dependency_source, ref: "v1.1.0")
 
       expect(second_finder).to be(first_finder)
+    end
+
+    it "does not reuse a finder for a different source with the same version" do
+      first_source = dependency_source.merge(ref: "v2.3.1")
+      second_source = dependency_source.merge(ref: "release-2.3.1")
+
+      first_finder = checker.send(:latest_version_finder_for, first_source, ref: "2.3.1")
+      second_finder = checker.send(:latest_version_finder_for, second_source, ref: "2.3.1")
+
+      expect(second_finder).not_to be(first_finder)
     end
   end
 
@@ -943,6 +971,100 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         release = Dependabot::GitTagDetails.new(tag: "tags/v3.4.5", commit_sha: "b" * 40)
 
         expect(comparator.downgrade?(release, nil, source_checker)).to be(true)
+      end
+    end
+
+    context "when a floating alias has no concrete version tag on its commit" do
+      let(:current_commit) { "a" * 40 }
+      let(:target_commit) { "b" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "v3.0.5", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v3", commit_sha: target_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: "v3.0.5"),
+          pinned_ref_looks_like_commit_sha?: false,
+          pinned_ref_looks_like_version?: true,
+          head_commit_for_local_branch: current_commit
+        )
+      end
+
+      it "does not treat the unresolved alias as a downgrade" do
+        release = Dependabot::GitTagDetails.new(tag: "v3", commit_sha: target_commit)
+
+        expect(comparator.downgrade?(release, "v3.0.5", source_checker)).to be(false)
+      end
+
+      it "does not treat an untagged commit alias as a downgrade" do
+        expect(comparator.downgrade_commit?(target_commit, "v3", source_checker)).to be(false)
+      end
+    end
+
+    context "when the unresolved floating alias is older than the current version" do
+      let(:current_commit) { "a" * 40 }
+      let(:target_commit) { "b" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "v3.5.2", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v2", commit_sha: target_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: "v3.5.2"),
+          pinned_ref_looks_like_commit_sha?: false,
+          pinned_ref_looks_like_version?: true,
+          head_commit_for_local_branch: current_commit
+        )
+      end
+
+      it "rejects a release that is conclusively older" do
+        release = Dependabot::GitTagDetails.new(tag: "v2", commit_sha: target_commit)
+
+        expect(comparator.downgrade?(release, "v3.5.2", source_checker)).to be(true)
+      end
+
+      it "rejects an untagged commit alias that is conclusively older" do
+        expect(comparator.downgrade_commit?(target_commit, "v2", source_checker)).to be(true)
+      end
+    end
+
+    context "when a SHA has a floating minor alias and a lower patch tag" do
+      let(:current_commit) { "a" * 40 }
+      let(:target_commit) { "b" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "v3.4", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v3.3.9", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v3.3.10", commit_sha: target_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: current_commit),
+          pinned_ref_looks_like_commit_sha?: true
+        )
+      end
+
+      it "uses the full minor prefix when comparing a selected release" do
+        release = Dependabot::GitTagDetails.new(tag: "v3.3.10", commit_sha: target_commit)
+
+        expect(comparator.downgrade?(release, current_commit, source_checker)).to be(true)
       end
     end
   end

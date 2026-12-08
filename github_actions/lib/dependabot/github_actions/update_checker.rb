@@ -198,8 +198,8 @@ module Dependabot
         ref ||= source&.fetch(:ref, nil)
         return T.must(latest_version_finder) unless source && ref && version_class.correct?(ref)
 
-        @latest_version_finder_for ||= T.let({}, T.nilable(T::Hash[String, LatestVersionFinder]))
-        @latest_version_finder_for[ref] ||= build_latest_version_finder(per_source_dependency(source, ref))
+        @latest_version_finder_for ||= T.let({}, T.nilable(T::Hash[[GitSource, String], LatestVersionFinder]))
+        @latest_version_finder_for[[source, ref]] ||= build_latest_version_finder(per_source_dependency(source, ref))
       end
 
       sig { params(dep: Dependabot::Dependency).returns(LatestVersionFinder) }
@@ -409,6 +409,7 @@ module Dependabot
         end
 
         new_tag = finder.latest_version_tag_respecting_cooldown
+        return if finder.version_without_release_tag?(new_tag)
         return if new_tag && version_comparator.downgrade?(new_tag, nil, source_checker)
 
         return new_tag&.commit_sha if tag_resolvable_sha?(source_checker, new_tag)

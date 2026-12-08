@@ -28,7 +28,14 @@ module Dependabot
           current_version = version_for_current_ref(current_ref, release.tag, source_checker)
           return false unless current_version
 
-          target_version = version_for_tag(release.tag, release.commit_sha) || release.version
+          target_version = version_for_tag(
+            release.tag,
+            release.commit_sha,
+            allow_unresolved_alias: false
+          )
+          return true if unresolved_alias_downgrade?(release.tag, target_version, current_version)
+
+          target_version ||= release.version unless parsed_tag_version(release.tag)
           !!(target_version && target_version < current_version)
         end
 
@@ -43,7 +50,13 @@ module Dependabot
           current_version = version_for_current_ref(current_ref, reference_tag, source_checker)
           return false unless current_version
 
-          target_version = version_for_commit(full_commit_for(commit), reference_tag)
+          target_version = version_for_commit(
+            full_commit_for(commit),
+            reference_tag,
+            version_prefix: version_prefix_for_alias(reference_tag)
+          )
+          return true if unresolved_alias_downgrade?(reference_tag, target_version, current_version)
+
           !!(target_version && target_version < current_version)
         end
 
@@ -122,19 +135,60 @@ module Dependabot
           return unless highest_version
           return highest_version if highest_version.segments.length >= 3
 
-          concrete_versions_for_major = versions.select do |version|
-            version.segments.length >= 3 && version.segments.first == highest_version.segments.first
+          concrete_versions_for_prefix = versions.select do |version|
+            version.segments.length >= 3 &&
+              version.segments.first(highest_version.segments.length) == highest_version.segments
           end
-          concrete_versions_for_major.max || highest_version
+          concrete_versions_for_prefix.max || highest_version
         end
 
-        sig { params(tag: String, commit: T.nilable(String)).returns(T.nilable(Gem::Version)) }
-        def version_for_tag(tag, commit)
+        sig do
+          params(
+            tag: String,
+            commit: T.nilable(String),
+            allow_unresolved_alias: T::Boolean
+          ).returns(T.nilable(Gem::Version))
+        end
+        def version_for_tag(tag, commit, allow_unresolved_alias: true)
           version = parsed_tag_version(tag)
           return unless version
           return version if version.segments.length >= 3 || version.prerelease?
 
-          version_for_commit(commit, tag, version_prefix: version) || version
+          version_for_commit(commit, tag, version_prefix: version) ||
+            (version if allow_unresolved_alias)
+        end
+
+        sig { params(tag: String).returns(T.nilable(Gem::Version)) }
+        def version_prefix_for_alias(tag)
+          version = parsed_tag_version(tag)
+          return unless version && version.segments.length < 3 && !version.prerelease?
+
+          version
+        end
+
+        sig do
+          params(
+            tag: String,
+            target_version: T.nilable(Gem::Version),
+            current_version: Gem::Version
+          ).returns(T::Boolean)
+        end
+        def unresolved_alias_downgrade?(tag, target_version, current_version)
+          return false if target_version
+
+          alias_version = version_prefix_for_alias(tag)
+          alias_version ? older_alias_prefix?(alias_version, current_version) : false
+        end
+
+        sig { params(alias_version: Gem::Version, current_version: Gem::Version).returns(T::Boolean) }
+        def older_alias_prefix?(alias_version, current_version)
+          alias_version.segments.each_with_index do |segment, index|
+            current_segment = current_version.segments[index]
+            return false unless current_segment
+            return segment < current_segment if segment != current_segment
+          end
+
+          false
         end
 
         sig { params(tag: String).returns(T.nilable(Gem::Version)) }

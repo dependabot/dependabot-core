@@ -360,6 +360,29 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker::LatestVersionFinder do
     end
   end
 
+  describe "#version_without_release_tag?" do
+    before do
+      allow(finder).to receive(:latest_release_version)
+        .and_return(Dependabot::GithubActions::Version.new("2.7.0"))
+    end
+
+    it "returns true when the selected version has no matching tag" do
+      expect(finder.version_without_release_tag?(nil)).to be(true)
+    end
+
+    it "returns false when the selected version has a matching tag" do
+      tag = Dependabot::GitTagDetails.new(tag: "v2.7.0", commit_sha: "a" * 40)
+
+      expect(finder.version_without_release_tag?(tag)).to be(false)
+    end
+
+    it "returns false when the selected release is a SHA" do
+      allow(finder).to receive(:latest_release_version).and_return("main-sha")
+
+      expect(finder.version_without_release_tag?(nil)).to be(false)
+    end
+  end
+
   # Regression test for version tag prefix handling
   # Bug: Dependabot returns main branch commit instead of latest tag when
   # dependency refs like "0.0.13" don't match prefixed tags like "v0.0.13"
