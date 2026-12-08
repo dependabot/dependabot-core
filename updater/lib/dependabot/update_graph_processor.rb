@@ -83,9 +83,17 @@ module Dependabot
 
     # Like update jobs, globs become the directories the fetcher expanded them to.
     # Explicit directories are kept so a removed manifest still gets an empty snapshot.
+    # A directory whose files were all fetched from a parent (e.g. workspace members) is skipped.
     sig { returns(T::Array[String]) }
     def directories
-      fetched = dependency_files.map(&:directory) | directory_fetch_errors.keys
+      seen = T.let(Set.new, T::Set[String])
+      fetched = dependency_files.group_by(&:directory).filter_map do |dir, files|
+        paths = files.map(&:path)
+        next if paths.all? { |p| seen.include?(p) }
+
+        seen.merge(paths)
+        dir
+      end | directory_fetch_errors.keys
       T.must(job.source.directories).flat_map { |dir| FileFetcherCommand.glob?(dir) ? fetched : dir }.uniq
     end
 
