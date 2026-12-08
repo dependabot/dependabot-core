@@ -2189,10 +2189,10 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
                 },
                 {
                   requirement: nil, groups: [], file: ".github/workflows/workflow2.yml",
-                  metadata: { declaration_string: "actions/checkout@28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b" },
+                  metadata: { declaration_string: "actions/checkout@28c7f3d2" },
                   source: {
                     type: "git", url: "https://github.com/actions/checkout",
-                    ref: "28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b", branch: nil
+                    ref: "28c7f3d2", branch: nil
                   }
                 }
               ]
@@ -2203,6 +2203,44 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             expect(updated_requirements.last.dig(:source, :ref)).to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
             expect(checker.up_to_date?).to be(false)
             expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+          end
+        end
+
+        context "when the only other ref is an untagged SHA pin" do
+          let(:ignored_versions) { [] }
+          let(:dependency) do
+            Dependabot::Dependency.new(
+              name: dependency_name,
+              version: "3.5.2",
+              package_manager: "github_actions",
+              requirements: [
+                {
+                  requirement: nil, groups: [], file: ".github/workflows/workflow1.yml",
+                  metadata: { declaration_string: "actions/checkout@v3" },
+                  source: { type: "git", url: "https://github.com/actions/checkout", ref: "v3", branch: nil }
+                },
+                {
+                  requirement: nil, groups: [], file: ".github/workflows/workflow2.yml",
+                  metadata: { declaration_string: "actions/checkout@af5130cb8882054eda385840657dcbd1e19ab8f4" },
+                  source: {
+                    type: "git", url: "https://github.com/actions/checkout",
+                    ref: "af5130cb8882054eda385840657dcbd1e19ab8f4", branch: nil
+                  }
+                }
+              ]
+            )
+          end
+
+          before do
+            allow(checker).to receive(:latest_commit_for_pinned_ref)
+              .and_return("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+          end
+
+          it "does not report an update when the untagged pin changes" do
+            expect(updated_requirements.last.dig(:source, :ref))
+              .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+            expect(checker.up_to_date?).to be(true)
+            expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
           end
         end
 
@@ -2675,6 +2713,88 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             it "resolves the prerelease within the matching tag path" do
               expect(comparator.version_for_current_ref(commit, "run/v2.0.0", source_checker))
                 .to eq(Gem::Version.new("3-rc.1"))
+            end
+
+            context "when it has multiple dotted identifiers" do
+              let(:tags) { [Dependabot::GitRef.new(name: "run/v3-rc.1.2", commit_sha: commit)] }
+
+              it "resolves the complete major prerelease within the matching tag path" do
+                expect(comparator.version_for_current_ref(commit, "run/v2.0.0", source_checker))
+                  .to eq(Gem::Version.new("3-rc.1.2"))
+              end
+            end
+          end
+
+          context "when the prerelease identifier contains a hyphen" do
+            let(:tags) { [Dependabot::GitRef.new(name: "run/v3-beta-1", commit_sha: commit)] }
+
+            it "resolves the prerelease within the matching tag path" do
+              expect(comparator.version_for_current_ref(commit, "run/v2.0.0", source_checker))
+                .to eq(Gem::Version.new("3-beta-1"))
+            end
+          end
+        end
+
+        describe "#up_to_date? with changed SHA refs" do
+          let(:commit) { "28c7f3d2" + ("a" * 32) }
+          let(:other_commit) { "28c7f3d2" + ("b" * 32) }
+          let(:ref) { "28c7f3d2" }
+          let(:updated_ref) { "8e5e7e5a" + ("0" * 32) }
+          let(:refs) { [Dependabot::GitRef.new(name: "refs/tags/v3.5.2", commit_sha: commit)] }
+          let(:tags) { [Dependabot::GitRef.new(name: "v3.5.2", commit_sha: commit)] }
+          let(:dependency) do
+            Dependabot::Dependency.new(
+              name: "actions/checkout",
+              version: "3.5.2",
+              package_manager: "github_actions",
+              requirements: [{
+                requirement: nil,
+                groups: [],
+                file: ".github/workflows/workflow.yml",
+                metadata: { declaration_string: "actions/checkout@#{ref}" },
+                source: { type: "git", url: "https://github.com/actions/checkout", ref: ref, branch: nil }
+              }]
+            )
+          end
+          let(:git_metadata_fetcher) do
+            instance_double(
+              Dependabot::GitMetadataFetcher,
+              refs_for_upload_pack: refs,
+              tags_for_upload_pack: tags
+            )
+          end
+          let(:updated_requirements) do
+            requirement = dependency.requirements.first
+            updated_source = requirement.source_hash.merge(ref: updated_ref)
+            [Dependabot::DependencyRequirement.create(requirement.merge(source: updated_source))]
+          end
+
+          before do
+            allow(checker).to receive(:git_metadata_fetcher).and_return(git_metadata_fetcher)
+            allow(checker).to receive(:latest_version)
+              .and_return(Dependabot::GithubActions::Version.new("3.5.2"))
+            allow(checker).to receive(:updated_requirements).and_return(updated_requirements)
+          end
+
+          context "when the abbreviation matches multiple commits" do
+            let(:refs) do
+              [
+                Dependabot::GitRef.new(name: "refs/tags/v3.5.2", commit_sha: commit),
+                Dependabot::GitRef.new(name: "refs/heads/another", commit_sha: other_commit)
+              ]
+            end
+
+            it "does not report an update for an ambiguous abbreviated SHA" do
+              expect(checker.up_to_date?).to be(true)
+            end
+          end
+
+          context "when no Git refs or tags are advertised" do
+            let(:refs) { [] }
+            let(:tags) { [] }
+
+            it "does not report an update for an empty advertisement" do
+              expect(checker.up_to_date?).to be(true)
             end
           end
         end
