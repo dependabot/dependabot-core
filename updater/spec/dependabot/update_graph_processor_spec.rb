@@ -311,6 +311,30 @@ RSpec.describe Dependabot::UpdateGraphProcessor do
 
         expect(paths).to contain_exactly("rubygems::/")
       end
+
+      context "when the child also fetched a support file" do
+        let(:dependency_files) do
+          super() + [
+            Dependabot::DependencyFile.new(
+              name: ".ruby-version",
+              content: "3.3.0",
+              directory: "/subproject",
+              support_file: true
+            )
+          ]
+        end
+
+        it "still scans only the parent" do
+          paths = []
+          allow(service).to receive(:create_dependency_submission) do |args|
+            paths << args[:dependency_submission].payload[:metadata][:scanned_manifest_path]
+          end
+
+          update_graph_processor.run
+
+          expect(paths).to contain_exactly("rubygems::/")
+        end
+      end
     end
 
     context "when a directory has an unmatched bracket" do
