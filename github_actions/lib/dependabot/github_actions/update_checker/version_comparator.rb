@@ -56,7 +56,9 @@ module Dependabot
             return version_for_commit(full_commit_for(ref), release_tag)
           end
 
-          tag = git_metadata_fetcher.tags_for_upload_pack.find { |candidate| candidate.name == ref }
+          tag = git_metadata_fetcher.tags_for_upload_pack.find do |candidate|
+            tag_name_for_ref(candidate.name, ref) == ref
+          end
           return version_for_tag(ref, tag.commit_sha) if tag
 
           return unless source_checker.pinned_ref_looks_like_version?
@@ -79,26 +81,23 @@ module Dependabot
         def version_for_commit(commit, reference_tag, version_prefix: nil)
           return unless commit
 
-          versions = versions_for_commit(
-            commit,
-            tag_prefix(reference_tag),
-            version_prefix
-          )
+          versions = versions_for_commit(commit, reference_tag, version_prefix)
           highest_matching_version(versions)
         end
 
         sig do
           params(
             commit: String,
-            prefix: T.nilable(String),
+            reference_tag: String,
             version_prefix: T.nilable(Gem::Version)
           ).returns(T::Array[Gem::Version])
         end
-        def versions_for_commit(commit, prefix, version_prefix)
+        def versions_for_commit(commit, reference_tag, version_prefix)
           git_metadata_fetcher.tags_for_upload_pack.filter_map do |tag|
-            next unless tag.commit_sha == commit && tag_prefix(tag.name) == prefix
+            tag_name = tag_name_for_ref(tag.name, reference_tag)
+            next unless tag.commit_sha == commit && tag_prefix(tag_name) == tag_prefix(reference_tag)
 
-            version = parsed_tag_version(tag.name)
+            version = parsed_tag_version(tag_name)
             next unless version
             if version_prefix &&
                (version.segments.length <= version_prefix.segments.length ||
@@ -108,6 +107,13 @@ module Dependabot
 
             version
           end
+        end
+
+        sig { params(tag_name: String, reference_tag: String).returns(String) }
+        def tag_name_for_ref(tag_name, reference_tag)
+          return tag_name unless reference_tag.start_with?("tags/")
+
+          "tags/#{tag_name}"
         end
 
         sig { params(versions: T::Array[Gem::Version]).returns(T.nilable(Gem::Version)) }

@@ -916,6 +916,35 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         )
       ).to be(true)
     end
+
+    context "when the source ref uses a tags/ prefix" do
+      let(:current_commit) { "a" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "v3.4", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v3.4.9", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v3.4.5", commit_sha: "b" * 40)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: "tags/v3.4"),
+          pinned_ref_looks_like_commit_sha?: false,
+          pinned_ref_looks_like_version?: true,
+          head_commit_for_local_branch: current_commit
+        )
+      end
+
+      it "compares the floating tag with concrete versions in its tag stream" do
+        release = Dependabot::GitTagDetails.new(tag: "tags/v3.4.5", commit_sha: "b" * 40)
+
+        expect(comparator.downgrade?(release, nil, source_checker)).to be(true)
+      end
+    end
   end
 
   describe "#updated_requirements" do
