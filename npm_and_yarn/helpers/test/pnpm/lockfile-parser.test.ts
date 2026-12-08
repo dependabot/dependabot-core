@@ -176,4 +176,23 @@ describe("generates an updated pnpm lock for the original file", () => {
       },
     ]);
   });
+
+  // pnpm writes v13 tab-indented, but any JSON layout must reach the v13 reader
+  it.each([
+    ["on one line", (content: string) => content.replace(/\n\s*/g, "")],
+    [
+      "with a space before each colon",
+      (content: string) => content.replace(/":/g, '" :'),
+    ],
+  ])("that is a v13 lockfile written %s", async (_description, transform) => {
+    copyDependencies("lockfile_v13", tempDir, transform);
+    const result = await parseLockfile(tempDir);
+
+    expect(result.map(({ name, version }) => `${name}@${version}`)).toEqual([
+      "debug@4.3.4",
+      "etag@1.8.0",
+      "fresh@0.5.2",
+      "ms@2.1.2",
+    ]);
+  });
 });

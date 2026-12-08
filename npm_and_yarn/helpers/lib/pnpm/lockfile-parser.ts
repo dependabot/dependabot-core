@@ -29,8 +29,9 @@ const YAML_DOCUMENT_SEPARATOR = "\n---\n";
 // Use PNPM's Rust lockfile reader for lockfileVersion 13+
 const MIN_LOCKFILE_MAJOR_FOR_NAPI = 13;
 
-// A JSON (v13+) lockfile's major version
-const JSON_LOCKFILE_VERSION = /^[ \t]*"lockfileVersion":[ \t]*"(\d+)/m;
+// Major version of a v13+ JSON lockfile, however it is formatted. A YAML env
+// document before it never matches.
+const JSON_LOCKFILE_VERSION = /"lockfileVersion"\s*:\s*"(\d+)/;
 
 type ParsedLockfile = Pick<Lockfile, "importers" | "packages" | "catalogs">;
 

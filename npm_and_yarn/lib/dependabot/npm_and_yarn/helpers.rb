@@ -1367,8 +1367,8 @@ module Dependabot
 
       private_class_method :run_single_yarn_command
 
-      # A top-level lockfileVersion: '9.0' in YAML, or "lockfileVersion": "13.0" in v13 JSON.
-      PNPM_LOCKFILE_VERSION = /^(?:lockfileVersion|[ \t]*"lockfileVersion"):[ \t]*["']?(?<version>[\d.]+)/
+      # A top-level lockfileVersion: '9.0' in YAML, or "lockfileVersion": "13.0" in v13 JSON
+      PNPM_LOCKFILE_VERSION = /(?:^lockfileVersion|"lockfileVersion")\s*:\s*["']?(?<version>[\d.]+)/
 
       sig { params(pnpm_lock: DependencyFile).returns(T.nilable(String)) }
       def self.pnpm_lockfile_version(pnpm_lock)

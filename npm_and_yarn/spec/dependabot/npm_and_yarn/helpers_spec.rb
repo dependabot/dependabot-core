@@ -763,6 +763,18 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       expect(described_class.pnpm_lockfile_version_in(content)).to eq("13.0")
     end
 
+    it "reads a v13 lockfile written on one line" do
+      content = "{\"lockfileVersion\":\"13.0\",\"projects\":{}}"
+
+      expect(described_class.pnpm_lockfile_version_in(content)).to eq("13.0")
+    end
+
+    it "reads a v13 lockfile with a space before the colon" do
+      content = "{\n\t\"lockfileVersion\" : \"13.0\",\n}\n"
+
+      expect(described_class.pnpm_lockfile_version_in(content)).to eq("13.0")
+    end
+
     it "ignores a nested lockfileVersion key" do
       expect(described_class.pnpm_lockfile_version_in("settings:\n  lockfileVersion: '9.0'\n")).to be_nil
     end
