@@ -13,6 +13,18 @@ module Dependabot
 
       class PullRequestUpdateFailed < Dependabot::DependabotError; end
 
+      class SourceCommit < T::ImmutableStruct
+        const :id, String
+        const :message, String
+      end
+
+      class RefUpdateOutcome < T::ImmutableStruct
+        const :success, T::Boolean
+        const :message, T.nilable(String)
+      end
+
+      private_constant :SourceCommit, :RefUpdateOutcome
+
       OBJECT_ID_FOR_BRANCH_DELETE = "0000000000000000000000000000000000000000"
 
       sig { returns(Dependabot::Source) }
@@ -89,7 +101,7 @@ module Dependabot
 
       sig { returns(T::Boolean) }
       def pull_request_exists?
-        pull_request
+        source_branch_name
         true
       rescue Dependabot::Clients::Azure::NotFound
         false
@@ -114,24 +126,20 @@ module Dependabot
         # 3) Delete temp branch
         update_branch(temp_branch_name, new_commit, OBJECT_ID_FOR_BRANCH_DELETE)
 
-        return if object_boolean(response, "success", "updated ref")
+        outcome = ref_update_outcome(response)
+        return if outcome.success
 
-        raise PullRequestUpdateFailed, object_optional_string(response, "customMessage", "updated ref")
-      end
-
-      sig { returns(Dependabot::Clients::Azure::JsonObject) }
-      def pull_request
-        @pull_request ||=
-          T.let(
-            azure_client_for_source.pull_request(pull_request_number.to_s),
-            T.nilable(Dependabot::Clients::Azure::JsonObject)
-          )
+        raise PullRequestUpdateFailed, outcome.message
       end
 
       sig { returns(String) }
       def source_branch_name
         @source_branch_name ||= T.let(
-          object_string(pull_request, "sourceRefName", "pull request").gsub("refs/heads/", ""),
+          object_string(
+            azure_client_for_source.pull_request(pull_request_number.to_s),
+            "sourceRefName",
+            "pull request"
+          ).gsub("refs/heads/", ""),
           T.nilable(String)
         )
       end
@@ -149,12 +157,21 @@ module Dependabot
           author
         )
 
-        root = T.cast(JSON.parse(response.body), Dependabot::Clients::Azure::JsonObject)
-        ref_updates = object_array(root, "refUpdates", "created commit")
+        created_commit_id(response.body)
+      end
+
+      sig { params(body: String).returns(String) }
+      def created_commit_id(body)
+        root = T.cast(JSON.parse(body), Object)
+        raise PullRequestUpdateFailed, "created commit response must be an object" unless root.is_a?(Hash)
+
+        ref_updates = object_array(T.let(root, Dependabot::Clients::Azure::JsonObject), "refUpdates", "created commit")
         ref_update = ref_updates.first
         raise PullRequestUpdateFailed, "created commit refUpdates must contain at least one object" unless ref_update
 
         object_string(ref_update, "newObjectId", "created commit")
+      rescue JSON::ParserError
+        raise PullRequestUpdateFailed, "created commit response must be valid JSON"
       end
 
       sig { returns(String) }
@@ -178,24 +195,36 @@ module Dependabot
         )
       end
 
+      sig { params(response: Dependabot::Clients::Azure::JsonObject).returns(RefUpdateOutcome) }
+      def ref_update_outcome(response)
+        success = object_boolean(response, "success", "updated ref")
+        message = object_optional_string(response, "customMessage", "updated ref") unless success
+        RefUpdateOutcome.new(success: success, message: message)
+      end
+
       # For updating source branch, we require the latest commit for the source branch.
-      sig { returns(Dependabot::Clients::Azure::JsonObject) }
+      sig { returns(SourceCommit) }
       def commit_being_updated
-        @commit_being_updated ||=
-          T.let(
-            T.must(azure_client_for_source.commits(source_branch_name).first),
-            T.nilable(Dependabot::Clients::Azure::JsonObject)
-          )
+        @commit_being_updated = T.let(@commit_being_updated, T.nilable(SourceCommit))
+        return @commit_being_updated if @commit_being_updated
+
+        commit = azure_client_for_source.commits(source_branch_name).first
+        raise PullRequestUpdateFailed, "source branch commits must contain at least one object" unless commit
+
+        @commit_being_updated = SourceCommit.new(
+          id: object_string(commit, "commitId", "commit"),
+          message: object_string(commit, "comment", "commit")
+        )
       end
 
       sig { returns(String) }
       def old_source_branch_commit
-        object_string(commit_being_updated, "commitId", "commit")
+        commit_being_updated.id
       end
 
       sig { returns(String) }
       def commit_message
-        object_string(commit_being_updated, "comment", "commit")
+        commit_being_updated.message
       end
 
       sig { params(object: T::Hash[String, Object], key: String, context: String).returns(String) }
