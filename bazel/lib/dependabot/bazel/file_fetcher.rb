@@ -229,7 +229,7 @@ module Dependabot
         root_module = module_files.find { |file| file.name == MODULE_FILE }
         return [] unless root_module
 
-        parser = FileParser::StarlarkParser.new(T.must(root_module.content))
+        parser = FileParser::StarlarkParser.new(T.must(root_module.content), resolve_variables: true)
         module_call = parser.parse_function_calls.find { |function_call| function_call.name == "module" }
         return [] unless module_call
 
@@ -274,6 +274,8 @@ module Dependabot
       def fetch_paths_and_track_directories(paths, directories)
         files = T.let([], T::Array[DependencyFile])
         paths.each do |path|
+          next if repo_contents_path && File.directory?(File.join(clone_repo_contents, directory, path))
+
           # Track the directory regardless of whether the file exists
           dir = File.dirname(path)
           directories.add(dir) unless dir == "."

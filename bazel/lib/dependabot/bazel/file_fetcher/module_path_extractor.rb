@@ -14,15 +14,14 @@ module Dependabot
       class ModulePathExtractor
         extend T::Sig
 
-        EXTENSION_FILE_ATTRIBUTES = %w(
-          resolved
-          swift
-          cargo_lockfile
-          lockfile
-          manifests
-          cargo_config
-          registries
-        ).freeze
+        EXTENSION_FILE_ATTRIBUTES = T.let(
+          {
+            "from_package" => %w(resolved swift registries).freeze,
+            "from_cargo" => %w(cargo_lockfile lockfile manifests cargo_config).freeze,
+            "from_specs" => %w(cargo_lockfile lockfile cargo_config).freeze
+          }.freeze,
+          T::Hash[String, T::Array[String]]
+        )
 
         sig { params(module_file: DependencyFile, local_repo_names: T::Array[String]).void }
         def initialize(module_file:, local_repo_names: [])
@@ -90,7 +89,10 @@ module Dependabot
           package_paths = T.let([], T::Array[String])
 
           FileParser::StarlarkParser.new(content, resolve_variables: true).parse_function_calls.each do |function_call|
-            EXTENSION_FILE_ATTRIBUTES.each do |attribute|
+            attributes = EXTENSION_FILE_ATTRIBUTES[function_call.name]
+            next unless attributes
+
+            attributes.each do |attribute|
               string_values(function_call.arguments[attribute]).each do |raw_label|
                 # Extension labels use the module root, even inside included MODULE files.
                 reference = PathConverter.local_label_to_paths(raw_label, local_repo_names: local_repo_names)

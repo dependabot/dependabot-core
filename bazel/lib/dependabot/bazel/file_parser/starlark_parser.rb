@@ -397,6 +397,15 @@ module Dependabot
 
           delimiter = @content[@position, 3] == quote_char * 3 ? quote_char * 3 : quote_char
           delimiter.length.times { move_to_next_char }
+          string_value = parse_string_content(delimiter)
+          delimiter.length.times { move_to_next_char } if @content[@position, delimiter.length] == delimiter
+          return nil if delimiter.length == 3 && !@resolve_variables && !@include_nested_calls
+
+          string_value
+        end
+
+        sig { params(delimiter: String).returns(String) }
+        def parse_string_content(delimiter)
           string_value = T.let("", String)
 
           while (char = current_char) && @content[@position, delimiter.length] != delimiter
@@ -406,7 +415,6 @@ module Dependabot
             move_to_next_char
           end
 
-          delimiter.length.times { move_to_next_char } if @content[@position, delimiter.length] == delimiter
           string_value
         end
 
@@ -420,12 +428,6 @@ module Dependabot
             "\t"
           when "r"
             "\r"
-          when "\\"
-            "\\"
-          when '"'
-            '"'
-          when "'"
-            "'"
           else
             current_char.to_s
           end

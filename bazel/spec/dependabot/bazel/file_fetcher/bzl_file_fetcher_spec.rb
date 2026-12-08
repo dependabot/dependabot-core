@@ -38,7 +38,7 @@ RSpec.describe Dependabot::Bazel::FileFetcher::BzlFileFetcher do
 
     context "with a nested unbound module extension" do
       sig { returns(String) }
-      let(:module_content) { 'use_repo(use_extension("//tools:extensions.bzl", "ext"), "repo")' }
+      let(:module_content) { 'use_repo(use_extension("""//tools:extensions.bzl""", "ext"), "repo")' }
 
       it "fetches the nested extension and tracks its package" do
         extension = Dependabot::DependencyFile.new(name: "tools/extensions.bzl", content: "")

@@ -709,9 +709,11 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
     end
 
     context "without a checkout and with module extension file references" do
+      let(:module_content) { 'crate.from_cargo(manifests = ["//rust:Cargo.toml"])' }
+
       before do
         files = {
-          "MODULE.bazel" => 'crate.from_cargo(manifests = ["//rust:Cargo.toml"])',
+          "MODULE.bazel" => module_content,
           "rust/Cargo.toml" => "[package]\nname = \"example\"\n",
           "rust/BUILD.bazel" => 'exports_files(["Cargo.toml"])'
         }
@@ -733,6 +735,14 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
 
       it "fetches the referenced file and its package BUILD file" do
         expect(fetched_files.map(&:name)).to include("rust/Cargo.toml", "rust/BUILD.bazel")
+      end
+
+      context "with a triple-quoted file label" do
+        let(:module_content) { 'crate.from_cargo(manifests = ["""//rust:Cargo.toml"""])' }
+
+        it "still resolves file labels that are not safe for dependency rewriting" do
+          expect(fetched_files.map(&:name)).to include("rust/Cargo.toml", "rust/BUILD.bazel")
+        end
       end
     end
 
@@ -1474,6 +1484,14 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
         names = fetched_files.map(&:name)
         expect(names).to include("a/first.bzl")
         expect(names).to include("b/second.bzl")
+      end
+    end
+
+    context "with non-file extension attributes and a directory file label" do
+      let(:project_name) { "module_with_non_file_extension_attributes" }
+
+      it "ignores unrelated string attributes and directories while fetching supported file references" do
+        expect(fetched_files.map(&:name)).to contain_exactly("MODULE.bazel", "Cargo.lock")
       end
     end
 
