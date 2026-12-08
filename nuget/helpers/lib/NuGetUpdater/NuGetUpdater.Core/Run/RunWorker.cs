@@ -66,7 +66,8 @@ public class RunWorker
     internal async Task<Job> ResolveRootDirectoriesAsync(Job job, string repoRootPath)
     {
         var originalDirectories = job.GetAllDirectories(repoRootPath);
-        var rootDirectories = await EntryPointFinder.FindRootDirectoriesAsync(originalDirectories, repoRootPath, _logger);
+        var resolution = await EntryPointFinder.ResolveRootDirectoriesAsync(originalDirectories, repoRootPath, _logger);
+        var rootDirectories = resolution.RootDirectories;
         if (rootDirectories.SequenceEqual(originalDirectories))
         {
             return job;
@@ -74,7 +75,7 @@ public class RunWorker
 
         _logger.Info($"  Updated job directories from [{string.Join(", ", originalDirectories)}] to [{string.Join(", ", rootDirectories)}]");
         var updatedSource = job.Source with { Directory = null, Directories = rootDirectories.ToArray() };
-        return job with { Source = updatedSource, DirectoriesBeforeRootResolution = originalDirectories };
+        return job with { Source = updatedSource, RootDirectoriesByOriginalDirectory = resolution.RootDirectoriesByJobDirectory };
     }
 
     private static readonly ImmutableArray<IUpdateHandler> UpdateHandlers =

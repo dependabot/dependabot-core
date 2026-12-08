@@ -1312,8 +1312,10 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
         );
     }
 
-    [Fact]
-    public async Task NewMemberInAnotherGroupsPullRequestIsNotAdded()
+    [Theory]
+    [InlineData("/src", null)]
+    [InlineData("/src/client", "/src/client")] // root-directory resolution replaced /src/client with /src
+    public async Task NewMemberInAnotherGroupsPullRequestIsNotAdded(string otherPullRequestDirectory, string? originalDirectory)
     {
         // Some.Other.Dependency matches this group too, but another group's open pull request already updates it, so
         // adding it here would put the same update in two pull requests
@@ -1335,11 +1337,14 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
                     {
                         DependencyGroupName = "other_group",
                         Dependencies = [
-                            new() { DependencyName = "Some.Other.Dependency", DependencyVersion = NuGetVersion.Parse("4.0.0"), Directory = "/src" },
+                            new() { DependencyName = "Some.Other.Dependency", DependencyVersion = NuGetVersion.Parse("4.0.0"), Directory = otherPullRequestDirectory },
                         ]
                     },
                 ],
                 Source = CreateJobSource("/src"),
+                RootDirectoriesByOriginalDirectory = originalDirectory is null
+                    ? ImmutableDictionary<string, ImmutableArray<string>>.Empty
+                    : ImmutableDictionary<string, ImmutableArray<string>>.Empty.Add(originalDirectory, ["/src"]),
                 UpdatingAPullRequest = true,
             },
             files: [
@@ -1351,6 +1356,8 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
                 var dependencyInfo = input.Item3;
                 var updatedVersion = dependencyInfo.Name switch
                 {
+                    // offered, so only the other group's pull request keeps it out
+                    "Some.Other.Dependency" => "4.0.0",
                     "Some.Dependency" => "2.0.0",
                     _ => throw new NotImplementedException($"Test didn't expect to update dependency {dependencyInfo.Name}"),
                 };
@@ -1714,6 +1721,208 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
         );
     }
 
+    [Fact]
+    public async Task NewMemberInAnotherGroupsPullRequestUnderAnUnrelatedRootIsAdded()
+    {
+        // the other group's pull request updates Some.Other.Dependency under /other/client, which resolved to /other,
+        // not to this job's /src, so it doesn't stop Some.Other.Dependency joining here
+        await TestAsync(
+            job: new Job()
+            {
+                Dependencies = ["Some.Dependency"],
+                DependencyGroups = [new() { Name = "test_group" }],
+                DependencyGroupToRefresh = "test_group",
+                ExistingGroupPullRequests = [
+                    new()
+                    {
+                        DependencyGroupName = "test_group",
+                        Dependencies = [
+                            new() { DependencyName = "Some.Dependency", DependencyVersion = NuGetVersion.Parse("2.0.0"), Directory = "/src" },
+                        ]
+                    },
+                    new()
+                    {
+                        DependencyGroupName = "other_group",
+                        Dependencies = [
+                            new() { DependencyName = "Some.Other.Dependency", DependencyVersion = NuGetVersion.Parse("4.0.0"), Directory = "/other/client" },
+                        ]
+                    },
+                ],
+                Source = CreateJobSource("/src"),
+                RootDirectoriesByOriginalDirectory = ImmutableDictionary<string, ImmutableArray<string>>.Empty
+                    .Add("/src/client", ["/src"])
+                    .Add("/other/client", ["/other"]),
+                UpdatingAPullRequest = true,
+            },
+            files: [
+                ("src/project.csproj", "initial contents"),
+            ],
+            discoveryWorker: TwoDependencyDiscovery("3.0.0"),
+            analyzeWorker: new TestAnalyzeWorker(input =>
+            {
+                var dependencyInfo = input.Item3;
+                var updatedVersion = dependencyInfo.Name switch
+                {
+                    "Some.Dependency" => "2.0.0",
+                    "Some.Other.Dependency" => "4.0.0",
+                    _ => throw new NotImplementedException($"Test didn't expect to update dependency {dependencyInfo.Name}"),
+                };
+                return Task.FromResult(new AnalysisResult() { CanUpdate = true, UpdatedVersion = updatedVersion, UpdatedDependencies = [] });
+            }),
+            updaterWorker: SuccessfulUpdater(),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: [
+                UpdaterStarted,
+                TwoDependencyList("3.0.0"),
+                new ClosePullRequest() { DependencyNames = ["Some.Dependency"], Reason = "dependencies_changed" },
+                new CreatePullRequest()
+                {
+                    Dependencies = [
+                        UpdatedDependency("Some.Dependency", "1.0.0", "2.0.0"),
+                        UpdatedDependency("Some.Other.Dependency", "3.0.0", "4.0.0"),
+                    ],
+                    UpdatedDependencyFiles = [UpdatedProjectFile],
+                    BaseCommitSha = "TEST-COMMIT-SHA",
+                    CommitMessage = EndToEndTests.TestPullRequestCommitMessage,
+                    PrTitle = EndToEndTests.TestPullRequestTitle,
+                    PrBody = EndToEndTests.TestPullRequestBody,
+                    DependencyGroup = "test_group",
+                },
+                new MarkAsProcessed("TEST-COMMIT-SHA"),
+            ]
+        );
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task NewMemberExceptionDoesNotStopRefresh(bool throwDuringAnalysis)
+    {
+        // the production workers can throw instead of returning an error; Some.Other.Dependency would only be joining,
+        // so it's skipped, with the edit made before the throw undone, and the pull request is still refreshed
+        await TestAsync(
+            job: new Job()
+            {
+                Dependencies = ["Some.Dependency"],
+                DependencyGroups = [new() { Name = "test_group" }],
+                DependencyGroupToRefresh = "test_group",
+                ExistingGroupPullRequests = [
+                    new()
+                    {
+                        DependencyGroupName = "test_group",
+                        Dependencies = [
+                            new() { DependencyName = "Some.Dependency", DependencyVersion = NuGetVersion.Parse("2.0.0"), Directory = "/src" },
+                        ]
+                    },
+                ],
+                Source = CreateJobSource("/src"),
+                UpdatingAPullRequest = true,
+            },
+            files: [
+                ("src/project.csproj", "initial contents"),
+            ],
+            discoveryWorker: TwoDependencyDiscovery("3.0.0"),
+            analyzeWorker: new TestAnalyzeWorker(input =>
+            {
+                var dependencyInfo = input.Item3;
+                AnalysisResult result = dependencyInfo.Name switch
+                {
+                    "Some.Dependency" => new() { CanUpdate = true, UpdatedVersion = "2.0.0", UpdatedDependencies = [] },
+                    "Some.Other.Dependency" when throwDuringAnalysis => throw new InvalidOperationException("analysis failed"),
+                    "Some.Other.Dependency" => new() { CanUpdate = true, UpdatedVersion = "4.0.0", UpdatedDependencies = [] },
+                    _ => throw new NotImplementedException($"Test didn't expect to update dependency {dependencyInfo.Name}"),
+                };
+                return Task.FromResult(result);
+            }),
+            updaterWorker: new TestUpdaterWorker(async input =>
+            {
+                var repoRoot = input.Item1;
+                var workspacePath = input.Item2;
+                var dependencyName = input.Item3;
+                var newVersion = input.Item5;
+                if (dependencyName == "Some.Other.Dependency")
+                {
+                    await File.WriteAllTextAsync(Path.Join(repoRoot, workspacePath), "partially updated contents");
+                    throw new InvalidOperationException("update failed");
+                }
+
+                await File.WriteAllTextAsync(Path.Join(repoRoot, workspacePath), "updated contents");
+                return new UpdateOperationResult()
+                {
+                    UpdateOperations = [new DirectUpdate() { DependencyName = dependencyName, NewVersion = NuGetVersion.Parse(newVersion), UpdatedFiles = ["/src/project.csproj"] }],
+                };
+            }),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: [
+                UpdaterStarted,
+                TwoDependencyList("3.0.0"),
+                UpdatedSomeDependencyPullRequest,
+                new MarkAsProcessed("TEST-COMMIT-SHA"),
+            ]
+        );
+    }
+
+    [Fact]
+    public async Task ReplacementClosesRefreshedPullRequestRecordedUnderAnotherDirectory()
+    {
+        // the refreshed pull request recorded its update under /src/client, which root-directory resolution replaced
+        // with /src; neither lookup finds it, but the replacement still closes it rather than leaving both open
+        await TestAsync(
+            job: new Job()
+            {
+                Dependencies = ["Some.Dependency"],
+                DependencyGroups = [new() { Name = "test_group", Rules = new() { ["patterns"] = new[] { "Some.Dependency" } } }],
+                DependencyGroupToRefresh = "test_group",
+                ExistingGroupPullRequests = [
+                    new()
+                    {
+                        DependencyGroupName = "test_group",
+                        Dependencies = [
+                            new() { DependencyName = "Some.Dependency", DependencyVersion = NuGetVersion.Parse("2.0.0"), Directory = "/src/client" },
+                        ]
+                    },
+                ],
+                Source = CreateJobSource("/src"),
+                RootDirectoriesByOriginalDirectory = ImmutableDictionary<string, ImmutableArray<string>>.Empty.Add("/src/client", ["/src"]),
+                UpdatingAPullRequest = true,
+            },
+            files: [
+                ("src/project.csproj", "initial contents"),
+            ],
+            discoveryWorker: TwoDependencyDiscovery("3.0.0"),
+            analyzeWorker: new TestAnalyzeWorker(input =>
+            {
+                var dependencyInfo = input.Item3;
+                var updatedVersion = dependencyInfo.Name switch
+                {
+                    "Some.Dependency" => "2.0.0",
+                    _ => throw new NotImplementedException($"Test didn't expect to update dependency {dependencyInfo.Name}"),
+                };
+                return Task.FromResult(new AnalysisResult() { CanUpdate = true, UpdatedVersion = updatedVersion, UpdatedDependencies = [] });
+            }),
+            updaterWorker: SuccessfulUpdater(),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: [
+                UpdaterStarted,
+                TwoDependencyList("3.0.0"),
+                new ClosePullRequest() { DependencyNames = ["Some.Dependency"], Reason = "dependencies_changed" },
+                new CreatePullRequest()
+                {
+                    Dependencies = [
+                        UpdatedDependency("Some.Dependency", "1.0.0", "2.0.0"),
+                    ],
+                    UpdatedDependencyFiles = [UpdatedProjectFile],
+                    BaseCommitSha = "TEST-COMMIT-SHA",
+                    CommitMessage = EndToEndTests.TestPullRequestCommitMessage,
+                    PrTitle = EndToEndTests.TestPullRequestTitle,
+                    PrBody = EndToEndTests.TestPullRequestBody,
+                    DependencyGroup = "test_group",
+                },
+                new MarkAsProcessed("TEST-COMMIT-SHA"),
+            ]
+        );
+    }
+
     // the group pull request refreshed in place with Some.Dependency 2.0.0
     private static UpdatePullRequest UpdatedSomeDependencyPullRequest => new()
     {
@@ -1913,6 +2122,8 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
                     ],
                     DependencyFiles = ["/src/project.csproj"],
                 },
+                // the new pull request replaces the one being refreshed
+                new ClosePullRequest() { DependencyNames = ["Some.Dependency"], Reason = "dependencies_changed" },
                 new CreatePullRequest()
                 {
                     Dependencies = [
