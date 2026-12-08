@@ -632,19 +632,24 @@ module Dependabot
 
         sig { returns(T::Array[String]) }
         def pip_tools_config_options
-          return [] unless pip_tools_config_file&.content
+          file = pip_tools_config_file
+          return [] unless file&.content
 
-          config = parse_pip_tools_config
-          return [] unless config
+          parsed = T.cast(TomlRB.parse(T.must(file.content)), Object)
+          return [] unless parsed.is_a?(Hash)
 
-          options = []
-          options << "--allow-unsafe" if config["allow-unsafe"] == true
-          options << "--strip-extras" if config["strip-extras"] == true
+          config = T.cast(parsed["pip-tools"], Object)
+          return [] unless config.is_a?(Hash)
 
-          options.concat(resolver_option_from_config(config))
-          options.concat(unsafe_package_options_from_config(config))
+          options = T.let([], T::Array[String])
+          options << "--allow-unsafe" if T.cast(config["allow-unsafe"], Object) == true
+          options << "--strip-extras" if T.cast(config["strip-extras"], Object) == true
 
+          options.concat(resolver_option_from_config(T.cast(config["resolver"], Object)))
+          options.concat(unsafe_package_options_from_config(T.cast(config["unsafe-package"], Object)))
           options
+        rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
+          []
         end
 
         sig { params(existing_options: T::Array[String], option: String).returns(T::Boolean) }
@@ -657,31 +662,19 @@ module Dependabot
           false
         end
 
-        sig { params(config: T::Hash[String, T.untyped]).returns(T::Array[String]) }
-        def resolver_option_from_config(config)
-          resolver = config["resolver"]
+        sig { params(resolver: Object).returns(T::Array[String]) }
+        def resolver_option_from_config(resolver)
           return [] unless resolver.is_a?(String)
           return [] if resolver.empty?
 
           ["--resolver=#{resolver}"]
         end
 
-        sig { params(config: T::Hash[String, T.untyped]).returns(T::Array[String]) }
-        def unsafe_package_options_from_config(config)
-          Array(config["unsafe-package"])
-            .select { |package_name| package_name.is_a?(String) && !package_name.empty? }
-            .map { |package_name| "--unsafe-package=#{package_name}" }
-        end
-
-        sig { returns(T.nilable(T::Hash[String, T.untyped])) }
-        def parse_pip_tools_config
-          parsed = T.let(TomlRB.parse(T.must(pip_tools_config_file).content), T::Hash[String, T.untyped])
-          pip_tools_config = parsed["pip-tools"]
-          return unless pip_tools_config.is_a?(Hash)
-
-          pip_tools_config
-        rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
-          nil
+        sig { params(value: Object).returns(T::Array[String]) }
+        def unsafe_package_options_from_config(value)
+          Array(value).filter_map do |package_name|
+            "--unsafe-package=#{package_name}" if package_name.is_a?(String) && !package_name.empty?
+          end
         end
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
