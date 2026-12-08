@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve the child-context-only current_ref fixture.
+
 require "spec_helper"
 require "dependabot/dependency"
 require "dependabot/git_ref"
@@ -26,6 +28,8 @@ RSpec.describe Dependabot::Nix::UpdateChecker::VersionedBranchFinder do
     )]
   end
 
+  let(:url) { "https://github.com/example/nixpkgs" }
+
   let(:dependency) do
     Dependabot::Dependency.new(
       name: "nixpkgs",
@@ -34,7 +38,7 @@ RSpec.describe Dependabot::Nix::UpdateChecker::VersionedBranchFinder do
         file: "flake.lock",
         requirement: nil,
         groups: [],
-        source: { type: "git", url: "https://github.com/NixOS/nixpkgs", branch: nil, ref: current_ref }
+        source: { type: "git", url: url, branch: nil, ref: current_ref }
       }],
       package_manager: "nix"
     )
@@ -183,6 +187,45 @@ RSpec.describe Dependabot::Nix::UpdateChecker::VersionedBranchFinder do
       it "returns the highest version" do
         result = finder.latest_versioned_branch
         expect(result).to eq({ branch: "nixos-25.11", commit_sha: "fff666" })
+      end
+    end
+
+    context "with official NixOS/nixpkgs stable branches" do
+      let(:current_ref) { "nixos-26.05" }
+      let(:url) { "https://github.com/NixOS/nixpkgs" }
+      let(:remote_branches) do
+        [
+          Dependabot::GitRef.new(name: "nixos-26.05", commit_sha: "bbb222", ref_type: Dependabot::RefType::Head),
+          Dependabot::GitRef.new(name: "nixos-26.11", commit_sha: "ccc333", ref_type: Dependabot::RefType::Head)
+        ]
+      end
+
+      it "does not update without a final release tag" do
+        expect(finder.latest_versioned_branch).to be_nil
+      end
+
+      context "when only prerelease tags exist" do
+        let(:remote_branches) do
+          super() + %w(26.11-pre 26.11-beta).map do |tag|
+            Dependabot::GitRef.new(name: tag, commit_sha: "ddd444", ref_type: Dependabot::RefType::Tag)
+          end
+        end
+
+        it "does not update" do
+          expect(finder.latest_versioned_branch).to be_nil
+        end
+      end
+
+      context "when the final release tag exists" do
+        let(:remote_branches) do
+          super() + [
+            Dependabot::GitRef.new(name: "26.11", commit_sha: "ddd444", ref_type: Dependabot::RefType::Tag)
+          ]
+        end
+
+        it "returns the branch head" do
+          expect(finder.latest_versioned_branch).to eq({ branch: "nixos-26.11", commit_sha: "ccc333" })
+        end
       end
     end
 
