@@ -196,7 +196,9 @@ module Dependabot
         def older_alias_prefix?(alias_version, current_version)
           alias_version.segments.each_with_index do |segment, index|
             current_segment = current_version.segments[index]
-            return false unless current_segment.is_a?(Integer)
+            return false unless current_segment
+            return false if current_version.prerelease? && index >= current_version.release.segments.length
+
             return segment < current_segment if segment != current_segment
           end
 
