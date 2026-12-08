@@ -5,6 +5,7 @@ using NuGet.Versioning;
 using NuGetUpdater.Core.Analyze;
 using NuGetUpdater.Core.Run.ApiModel;
 using NuGetUpdater.Core.Updater;
+using NuGetUpdater.Core.Utilities;
 
 namespace NuGetUpdater.Core.Run.UpdateHandlers;
 
@@ -143,6 +144,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 // that undoes them is only taken once the updater is about to run for it.
                 var isNewMember = !jobDependencies.Contains(dependencyName);
                 ModifiedFilesTracker? newMemberTracker = null;
+                var newMemberNonProjectFiles = new Dictionary<string, byte[]>();
                 var memberUpdateOperations = new List<UpdateOperationBase>();
                 var memberUpdatedDependencies = new List<ReportedDependency>();
                 var memberFailed = false;
@@ -195,6 +197,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                     {
                         newMemberTracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
                         await newMemberTracker.StartTrackingAsync(discoveryResult);
+                        newMemberNonProjectFiles = await ReadProjectNonProjectFilesAsync(repoContentsPath.FullName, relevantDependenciesToUpdate.Select(d => d.ProjectPath));
                     }
 
                     logger.Info($"Attempting update of {dependency.Name} from {dependency.Version} to {analysisResult.UpdatedVersion} for {projectPath}.");
@@ -246,6 +249,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                     if (newMemberTracker is not null)
                     {
                         await newMemberTracker.StopTrackingAsync(restoreOriginalContents: true);
+                        await RestoreFileContentsAsync(newMemberNonProjectFiles);
                     }
 
                     continue;
@@ -348,6 +352,45 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 PrBody = prBody,
                 DependencyGroup = group.Name,
             });
+        }
+    }
+
+    // The updater looks for global.json and .config/dotnet-tools.json from each project's own directory, so it can edit
+    // a copy nearer the project than the one discovery found for the job directory, which the tracker's snapshot doesn't
+    // include. Their contents are read here so that a skipped dependency's edits to them can be undone as well.
+    private static async Task<Dictionary<string, byte[]>> ReadProjectNonProjectFilesAsync(string repoRootPath, IEnumerable<string> projectPaths)
+    {
+        var fileContents = new Dictionary<string, byte[]>(PathComparer.Instance);
+        foreach (var projectPath in projectPaths)
+        {
+            var projectDirectory = Path.GetDirectoryName(Path.GetFullPath(Path.Join(repoRootPath, projectPath)))!;
+            string?[] nonProjectFiles =
+            [
+                MSBuildHelper.TryGetGlobalJsonPath(repoRootPath, projectDirectory, out var globalJsonPath) ? globalJsonPath : null,
+                MSBuildHelper.TryGetDotNetToolsJsonPath(repoRootPath, projectDirectory, out var dotNetToolsJsonPath) ? dotNetToolsJsonPath : null,
+            ];
+            foreach (var nonProjectFile in nonProjectFiles.OfType<string>())
+            {
+                var fullPath = Path.GetFullPath(nonProjectFile);
+                if (!fileContents.ContainsKey(fullPath))
+                {
+                    fileContents[fullPath] = await File.ReadAllBytesAsync(fullPath);
+                }
+            }
+        }
+
+        return fileContents;
+    }
+
+    private static async Task RestoreFileContentsAsync(Dictionary<string, byte[]> fileContents)
+    {
+        foreach (var (fullPath, originalContents) in fileContents)
+        {
+            var currentContents = await File.ReadAllBytesAsync(fullPath);
+            if (!currentContents.AsSpan().SequenceEqual(originalContents))
+            {
+                await File.WriteAllBytesAsync(fullPath, originalContents);
+            }
         }
     }
 }
