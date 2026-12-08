@@ -52,8 +52,7 @@ module Dependabot
       DEPENDENCY_TREE_TIMEOUT = CommandHelpers::TIMEOUTS::DEFAULT
 
       WRAPPER_MIRROR_ID = "dependabot-wrapper-mirror"
-      # Every remote repository except localhost and file-based ones.
-      WRAPPER_MIRROR_OF = "external:*"
+      WRAPPER_MIRROR_OF = "central"
 
       # Runs `mvn dependency:tree` in the current directory, writing one JSON tree per module
       # to `output_file`. Registries are set through a generated settings file.
@@ -139,10 +138,9 @@ module Dependabot
         cmd = ["mvn"] + standard_args
         run_cwd = cwd && cwd != "." ? cwd : nil
 
-        # Route the native `mvn`'s plugin/distribution resolution to the registry that served the
-        # resolved version via a generated settings mirror; without it `mvn` falls back to Central
-        # and hangs behind a no-egress registry. Absent when no version resolved, leaving the baked
-        # Central default. The bounded timeout is explained on WRAPPER_DOWNLOAD_TIMEOUT.
+        # Route Central to the registry that served the resolved version, while leaving any
+        # project-defined repositories available to Maven. Absent when no version resolved,
+        # leaving the baked Central default. The bounded timeout is explained on WRAPPER_DOWNLOAD_TIMEOUT.
         run = lambda do |settings_args|
           SharedHelpers.run_shell_command(
             cmd + settings_args,
@@ -169,8 +167,8 @@ module Dependabot
         handle_wrapper_error(e)
       end
 
-      # The wrapper has no repositories of its own, so every external repository (plugin,
-      # transitive POMs and the distribution) is routed to the registry that served the version.
+      # Mirror Central to the registry that served the version without replacing repositories
+      # configured by the project.
       sig { params(registry_base: String).returns(Shared::MavenSettings::Mirror) }
       def self.wrapper_mirror(registry_base)
         Shared::MavenSettings::Mirror.new(id: WRAPPER_MIRROR_ID, url: registry_base, mirror_of: WRAPPER_MIRROR_OF)
