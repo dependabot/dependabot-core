@@ -71,7 +71,7 @@ target "updater-core" {
     { type = "registry", ref = "${UPDATER_CORE_IMAGE}:latest" },
   ]
   cache-to = [
-    { type = "gha", mode = "max", scope = "updater-core" },
+    { type = "gha", mode = "max", scope = "updater-core", compression = "zstd", compression-level = "19", force-compression = "true" },
   ]
 }
 
@@ -92,7 +92,7 @@ target "updater-core-publish" {
     notequal("", UPDATER_CORE_VERSION_TAG) ? "${UPDATER_CORE_IMAGE}:${UPDATER_CORE_VERSION_TAG}" : "",
   ]
   output = [
-    { type = "registry" },
+    { type = "registry", compression = "zstd", compression-level = "19", force-compression = "true", oci-mediatypes = "true" },
   ]
 }
 
@@ -120,6 +120,6 @@ target "ecosystem" {
     { type = "registry", ref = "${UPDATER_IMAGE_PREFIX}${item.image}:latest" },
   ]
   cache-to = [
-    { type = "gha", mode = "max", scope = item.name },
+    { type = "gha", mode = "max", scope = item.name, compression = "zstd", compression-level = "19", force-compression = "true" },
   ]
 }
