@@ -28,9 +28,9 @@ module Dependabot
         sig { returns(T::Array[String]) }
         def user_specified_requirements
           [
+            python_version_file_version,
             pyproject_python_requirement,
             pip_compile_python_requirement,
-            python_version_file_version,
             runtime_file_python_version
           ].compact
         end
@@ -92,8 +92,8 @@ module Dependabot
           end.reject(&:empty?)
 
           file_version = content_lines.first
-          return if file_version && file_version.empty?
-          return unless T.must(pyenv_versions).include?("#{file_version}\n")
+          return if file_version.nil? || file_version.empty?
+          return unless python_version_available?(file_version)
 
           file_version
         end
@@ -104,8 +104,8 @@ module Dependabot
 
           file_version = T.must(T.must(runtime_file).content)
                           .match(/(?<=python-).*/)&.to_s&.strip
-          return if file_version && file_version.empty?
-          return unless T.must(pyenv_versions).include?("#{file_version}\n")
+          return if file_version.nil? || file_version.empty?
+          return unless python_version_available?(file_version)
 
           file_version
         end
@@ -113,6 +113,21 @@ module Dependabot
         sig { returns(T.nilable(String)) }
         def pyenv_versions
           @pyenv_versions = T.let(run_command("pyenv install --list"), T.nilable(String))
+        end
+
+        sig { params(version: String).returns(T::Boolean) }
+        def python_version_available?(version)
+          return true if supported_python_minor_version?(version)
+
+          T.must(pyenv_versions).include?("#{version}\n")
+        end
+
+        sig { params(version: String).returns(T::Boolean) }
+        def supported_python_minor_version?(version)
+          return false unless version.match?(/\A\d+\.\d+(?:\.\d+)?\z/)
+
+          major_minor = version.split(".").first(2).join(".")
+          Language::SUPPORTED_VERSIONS.any? { |supported_version| supported_version.to_s == major_minor }
         end
 
         sig { params(command: String, env: T::Hash[String, String]).returns(String) }

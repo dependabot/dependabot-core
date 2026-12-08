@@ -49,6 +49,25 @@ RSpec.describe Dependabot::Python::FileParser::PythonRequirementParser do
 
       it { is_expected.to eq(["3.6.2"]) }
 
+      context "when the exact version is not in pyenv but its minor version is pre-installed" do
+        let(:python_version_body) { "3.14.9\n" }
+
+        before do
+          allow(Dependabot::SharedHelpers)
+            .to receive(:run_shell_command)
+            .with("pyenv install --list", env: {}, stderr_to_stdout: true)
+            .and_return("  3.14.2\n")
+        end
+
+        it { is_expected.to eq(["3.14.9"]) }
+      end
+
+      context "when the file contains only comments" do
+        let(:python_version_body) { "# this is a comment\n" }
+
+        it { is_expected.to eq([]) }
+      end
+
       context "when having a version unknown to pyenv" do
         let(:python_version_body) { "personal-3.6.2\n" }
 
@@ -66,6 +85,28 @@ RSpec.describe Dependabot::Python::FileParser::PythonRequirementParser do
 
         it { is_expected.to eq(["3.6.2"]) }
       end
+    end
+
+    context "with a runtime.txt file without a Python version" do
+      let(:files) do
+        [Dependabot::DependencyFile.new(name: "runtime.txt", content: "# no Python version\n")]
+      end
+
+      it { is_expected.to eq([]) }
+    end
+
+    context "with both a .python-version file and pyproject.toml" do
+      let(:files) do
+        [
+          Dependabot::DependencyFile.new(name: ".python-version", content: "3.12\n"),
+          Dependabot::DependencyFile.new(
+            name: "pyproject.toml",
+            content: "[project]\nrequires-python = \">=3.9\"\n"
+          )
+        ]
+      end
+
+      it { is_expected.to eq(["3.12", ">=3.9"]) }
     end
 
     context "with a setup.py file" do
