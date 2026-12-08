@@ -94,7 +94,7 @@ module Dependabot
         dependency.requirements.zip(updated_requirements).any? do |current, updated|
           next false unless updated
 
-          current != updated && (onboarded_requirement?(current) || tag_to_sha_requirement?(current, updated))
+          current != updated && (onboarded_requirement?(current) || ref_update_relevant?(current, updated))
         end
       end
 
@@ -104,14 +104,13 @@ module Dependabot
           updated: Dependabot::DependencyRequirement
         ).returns(T::Boolean)
       end
-      def tag_to_sha_requirement?(current, updated)
-        return false unless pin_to_sha?
-
+      def ref_update_relevant?(current, updated)
         current_ref = current.source_string("ref")
         updated_ref = updated.source_string("ref")
         return false unless current_ref && updated_ref
-        return false unless version_class.correct?(current_ref)
-        return false if Dependabot::GithubActions::Version.path_based?(current_ref)
+        return true if [current_ref, updated_ref].all? { |ref| git_commit_checker.ref_looks_like_commit_sha?(ref) }
+        return false unless pin_to_sha? && version_class.correct?(current_ref) &&
+                            !Dependabot::GithubActions::Version.path_based?(current_ref)
 
         git_commit_checker.ref_looks_like_commit_sha?(updated_ref)
       end

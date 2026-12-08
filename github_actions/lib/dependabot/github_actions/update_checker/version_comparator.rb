@@ -9,6 +9,8 @@ module Dependabot
       class VersionComparator
         extend T::Sig
 
+        MAJOR_VERSION_TAG_REGEX = %r{\A(?:.*/)?[vV]?(?<version>[0-9]+(?:-[a-z0-9]+(?:\.[a-z0-9]+)*)?)\z}i
+
         sig { params(git_metadata_fetcher: Dependabot::GitMetadataFetcher).void }
         def initialize(git_metadata_fetcher:)
           @git_metadata_fetcher = git_metadata_fetcher
@@ -206,7 +208,7 @@ module Dependabot
         sig { params(tag: String).returns(T.nilable(Gem::Version)) }
         def parsed_tag_version(tag)
           match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
-          version = match ? match[:version] : tag.match(%r{\A(?:.*/)?[vV]?(?<version>[0-9]+)\z})&.[](:version)
+          version = match ? match[:version] : tag.match(MAJOR_VERSION_TAG_REGEX)&.[](:version)
           return unless version && Dependabot::GithubActions::Version.correct?(version)
 
           Dependabot::GithubActions::Version.new(version)
@@ -215,7 +217,7 @@ module Dependabot
         sig { params(tag: String).returns(T.nilable(String)) }
         def tag_prefix(tag)
           match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
-          version_match = match || tag.match(%r{(?:\A|/)[vV]?(?<version>[0-9]+)\z})
+          version_match = match || tag.match(MAJOR_VERSION_TAG_REGEX)
           return unless version_match
 
           T.must(tag[0...version_match.begin(:version)]).sub(/[vV]\z/, "")

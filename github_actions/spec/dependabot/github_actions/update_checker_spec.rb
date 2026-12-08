@@ -2174,6 +2174,38 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           )
         end
 
+        context "when the only other ref is an older SHA pin" do
+          let(:ignored_versions) { [] }
+          let(:dependency) do
+            Dependabot::Dependency.new(
+              name: dependency_name,
+              version: "3",
+              package_manager: "github_actions",
+              requirements: [
+                {
+                  requirement: nil, groups: [], file: ".github/workflows/workflow1.yml",
+                  metadata: { declaration_string: "actions/checkout@v3" },
+                  source: { type: "git", url: "https://github.com/actions/checkout", ref: "v3", branch: nil }
+                },
+                {
+                  requirement: nil, groups: [], file: ".github/workflows/workflow2.yml",
+                  metadata: { declaration_string: "actions/checkout@28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b" },
+                  source: {
+                    type: "git", url: "https://github.com/actions/checkout",
+                    ref: "28c7f3d2b5162b5ddd3dfd9a45aa55eaf396478b", branch: nil
+                  }
+                }
+              ]
+            )
+          end
+
+          it "reports an update when the older SHA pin advances" do
+            expect(updated_requirements.last.dig(:source, :ref)).to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+            expect(checker.up_to_date?).to be(false)
+            expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+          end
+        end
+
         context "when a SHA also has a lower concrete tag from another major" do
           before do
             pack = fixture("git", "upload_packs", upload_pack_fixture)
@@ -2627,6 +2659,24 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         it "resolves the major version within the matching tag path" do
           expect(comparator.version_for_current_ref(commit, "run/v2.0.0", source_checker))
             .to eq(Gem::Version.new("3"))
+        end
+
+        context "when it is a major prerelease" do
+          let(:tags) { [Dependabot::GitRef.new(name: "run/v3-rc", commit_sha: commit)] }
+
+          it "resolves the prerelease within the matching tag path" do
+            expect(comparator.version_for_current_ref(commit, "run/v2.0.0", source_checker))
+              .to eq(Gem::Version.new("3-rc"))
+          end
+
+          context "when the prerelease has a dotted identifier" do
+            let(:tags) { [Dependabot::GitRef.new(name: "run/v3-rc.1", commit_sha: commit)] }
+
+            it "resolves the prerelease within the matching tag path" do
+              expect(comparator.version_for_current_ref(commit, "run/v2.0.0", source_checker))
+                .to eq(Gem::Version.new("3-rc.1"))
+            end
+          end
         end
       end
     end
