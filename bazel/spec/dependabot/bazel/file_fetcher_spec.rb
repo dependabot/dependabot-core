@@ -1488,10 +1488,16 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
           "Cargo.lock",
           "Cargo.toml",
           "config/cargo.toml",
+          "config/concatenated.toml",
+          "config/registries.json",
+          "config/rust.lock",
           "deps/extensions.MODULE.bazel",
+          "deps/Package.resolved",
+          "third_party/rust/Cargo.toml",
           "pkg/BUILD.bazel",
           "config/BUILD.bazel",
-          "deps/BUILD.bazel"
+          "deps/BUILD.bazel",
+          "third_party/BUILD.bazel"
         )
       end
 

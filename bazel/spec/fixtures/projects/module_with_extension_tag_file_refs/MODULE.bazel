@@ -4,10 +4,18 @@ include("//deps:extensions.MODULE.bazel")
 
 crate = use_extension("@rules_rust//rust:extensions.bzl", "crate")
 crate.from_cargo(
-    cargo_lockfile = "//:Cargo.lock",
+    cargo_lockfile = "@@//:Cargo.lock",
     manifests = [
         '@//:Cargo.toml',
+        # A comment in the list must not truncate later manifest entries.
+        "//third_party:rust/Cargo.toml",
         "@foreign//config:external.toml",
+    ] + [
+        "//config:concatenated.toml",
     ],
-    cargo_config = "//config:cargo.toml",
 )
+
+# cargo_config = "//config:external.toml"
+crate.from_cargo(cargo_config = "")
+crate.from_cargo(cargo_config = "//config:cargo.toml")
+crate.from_cargo(lockfile = "//config:rust.lock")

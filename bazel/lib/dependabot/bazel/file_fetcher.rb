@@ -161,7 +161,7 @@ module Dependabot
         local_override_dirs = T.let([], T::Array[String])
 
         extractor = ModulePathExtractor.new(module_file: module_file)
-        file_paths, directory_paths = extractor.extract_paths
+        file_paths, directory_paths, package_paths = extractor.extract_paths
 
         bzl_fetcher = BzlFileFetcher.new(module_file: module_file, fetcher: self)
         bzl_files = bzl_fetcher.fetch_bzl_files
@@ -172,6 +172,7 @@ module Dependabot
         end
 
         files += bzl_files
+        package_paths.each { |path| directories_with_files.add(path) }
         files += fetch_paths_and_track_directories(file_paths, directories_with_files)
 
         directory_paths.each { |dir| local_override_dirs << dir unless dir == "." }

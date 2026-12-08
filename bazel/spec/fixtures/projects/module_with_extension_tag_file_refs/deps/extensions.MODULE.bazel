@@ -1,2 +1,4 @@
 swift_deps = use_extension("@rules_swift_package_manager//:extensions.bzl", "swift_deps")
-swift_deps.from_package(resolved = "//pkg:Package.resolved", swift = '//pkg:Package.swift')
+swift_deps.from_package(resolved = ":Package.resolved", swift = '//pkg:Package.swift')
+swift_deps.from_package(resolved = "//pkg:Package.resolved")
+swift_deps.from_package(registries = ["//config:registries.json"])

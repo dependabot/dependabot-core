@@ -304,7 +304,13 @@ module Dependabot
           end
 
           move_to_next_char if current_char == "]"
-          array_items
+          skip_whitespace_and_comments
+          return array_items unless current_char == "+"
+
+          move_to_next_char
+          skip_whitespace_and_comments
+          additional_items = parse_array
+          additional_items ? array_items.concat(additional_items) : array_items
         end
 
         sig { returns(T.nilable(String)) }
