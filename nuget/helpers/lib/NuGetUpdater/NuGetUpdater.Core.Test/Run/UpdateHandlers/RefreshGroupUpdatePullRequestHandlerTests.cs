@@ -1863,6 +1863,87 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
     }
 
     [Fact]
+    public async Task NewMemberFailureUndoesEditsToToolManifestDiscoveryDidNotReport()
+    {
+        // the updater finds .config/dotnet-tools.json from the project's directory, but discovery didn't report it (as
+        // with a copy nearer the project than the job directory); Some.Dependency would only be joining, edits it, then
+        // throws, and the edit is undone before Some.Other.Dependency, already in the pull request, is updated
+        string? toolManifestSeenByExistingMember = null;
+        await TestAsync(
+            job: new Job()
+            {
+                Dependencies = ["Some.Other.Dependency"],
+                DependencyGroups = [new() { Name = "test_group" }],
+                DependencyGroupToRefresh = "test_group",
+                ExistingGroupPullRequests = [
+                    new()
+                    {
+                        DependencyGroupName = "test_group",
+                        Dependencies = [
+                            new() { DependencyName = "Some.Other.Dependency", DependencyVersion = NuGetVersion.Parse("4.0.0"), Directory = "/src" },
+                        ]
+                    },
+                ],
+                Source = CreateJobSource("/src"),
+                UpdatingAPullRequest = true,
+            },
+            files: [
+                ("src/project.csproj", "initial contents"),
+                ("src/.config/dotnet-tools.json", "original tool manifest"),
+            ],
+            discoveryWorker: TwoDependencyDiscovery("3.0.0"),
+            analyzeWorker: new TestAnalyzeWorker(input =>
+            {
+                var dependencyInfo = input.Item3;
+                var updatedVersion = dependencyInfo.Name switch
+                {
+                    "Some.Dependency" => "2.0.0",
+                    "Some.Other.Dependency" => "4.0.0",
+                    _ => throw new NotImplementedException($"Test didn't expect to update dependency {dependencyInfo.Name}"),
+                };
+                return Task.FromResult(new AnalysisResult() { CanUpdate = true, UpdatedVersion = updatedVersion, UpdatedDependencies = [] });
+            }),
+            updaterWorker: new TestUpdaterWorker(async input =>
+            {
+                var repoRoot = input.Item1;
+                var workspacePath = input.Item2;
+                var dependencyName = input.Item3;
+                var newVersion = input.Item5;
+                var toolManifestPath = Path.Join(repoRoot, "src/.config/dotnet-tools.json");
+                if (dependencyName == "Some.Dependency")
+                {
+                    await File.WriteAllTextAsync(toolManifestPath, "tool manifest with Some.Dependency 2.0.0");
+                    throw new InvalidOperationException("update failed");
+                }
+
+                toolManifestSeenByExistingMember = await File.ReadAllTextAsync(toolManifestPath);
+                await File.WriteAllTextAsync(Path.Join(repoRoot, workspacePath), "updated contents");
+                return new UpdateOperationResult()
+                {
+                    UpdateOperations = [new DirectUpdate() { DependencyName = dependencyName, NewVersion = NuGetVersion.Parse(newVersion), UpdatedFiles = ["/src/project.csproj"] }],
+                };
+            }),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: [
+                UpdaterStarted,
+                TwoDependencyList("3.0.0"),
+                new UpdatePullRequest()
+                {
+                    DependencyNames = ["Some.Other.Dependency"],
+                    DependencyGroup = "test_group",
+                    UpdatedDependencyFiles = [UpdatedProjectFile],
+                    BaseCommitSha = "TEST-COMMIT-SHA",
+                    CommitMessage = EndToEndTests.TestPullRequestCommitMessage,
+                    PrTitle = EndToEndTests.TestPullRequestTitle,
+                    PrBody = EndToEndTests.TestPullRequestBody,
+                },
+                new MarkAsProcessed("TEST-COMMIT-SHA"),
+            ]
+        );
+        Assert.Equal("original tool manifest", toolManifestSeenByExistingMember);
+    }
+
+    [Fact]
     public async Task ReplacementClosesRefreshedPullRequestRecordedUnderAnotherDirectory()
     {
         // the refreshed pull request recorded its update under /src/client, which root-directory resolution replaced
