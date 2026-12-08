@@ -68,6 +68,11 @@ public class RunWorker
         var originalDirectories = job.GetAllDirectories(repoRootPath);
         var resolution = await EntryPointFinder.ResolveRootDirectoriesAsync(originalDirectories, repoRootPath, _logger);
         var rootDirectories = resolution.RootDirectories;
+
+        // The map is kept even when the list of directories is unchanged, because a directory can still resolve to
+        // other roots as well as itself, for example when only some of its projects belong to another directory's
+        // solution.
+        job = job with { RootDirectoriesByOriginalDirectory = resolution.RootDirectoriesByJobDirectory };
         if (rootDirectories.SequenceEqual(originalDirectories))
         {
             return job;
@@ -75,7 +80,7 @@ public class RunWorker
 
         _logger.Info($"  Updated job directories from [{string.Join(", ", originalDirectories)}] to [{string.Join(", ", rootDirectories)}]");
         var updatedSource = job.Source with { Directory = null, Directories = rootDirectories.ToArray() };
-        return job with { Source = updatedSource, RootDirectoriesByOriginalDirectory = resolution.RootDirectoriesByJobDirectory };
+        return job with { Source = updatedSource };
     }
 
     private static readonly ImmutableArray<IUpdateHandler> UpdateHandlers =
