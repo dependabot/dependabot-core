@@ -14,25 +14,26 @@ module Dependabot
         def initialize(stop_at_newline:)
           @stop_at_newline = stop_at_newline
           @depth = T.let(0, Integer)
-          @quote_char = T.let(nil, T.nilable(String))
-          @escaped = T.let(false, T::Boolean)
           @comment = T.let(false, T::Boolean)
         end
 
         sig { params(char: String).returns(T::Boolean) }
         def boundary?(char)
           return true if @stop_at_newline && @depth.zero? && char == "\n"
-          return false unless @depth.zero?
+          return false if @comment || !@depth.zero?
 
           [",", ")", "]", "}"].include?(char)
+        end
+
+        sig { params(char: String).returns(T::Boolean) }
+        def string_start?(char)
+          !@comment && ['"', "'"].include?(char)
         end
 
         sig { params(char: String).void }
         def consume(char)
           if @comment
             @comment = false if char == "\n"
-          elsif @quote_char
-            consume_quoted_character(char)
           else
             consume_unquoted_character(char)
           end
@@ -41,21 +42,8 @@ module Dependabot
         private
 
         sig { params(char: String).void }
-        def consume_quoted_character(char)
-          if @escaped
-            @escaped = false
-          elsif char == "\\"
-            @escaped = true
-          elsif char == @quote_char
-            @quote_char = nil
-          end
-        end
-
-        sig { params(char: String).void }
         def consume_unquoted_character(char)
           case char
-          when '"', "'"
-            @quote_char = char
           when "(", "[", "{"
             @depth += 1
           when ")", "]", "}"
@@ -76,15 +64,17 @@ module Dependabot
           const :line, Integer
         end
 
-        sig { params(content: String, resolve_variables: T::Boolean).void }
-        def initialize(content, resolve_variables: false)
+        sig { params(content: String, resolve_variables: T::Boolean, include_nested_calls: T::Boolean).void }
+        def initialize(content, resolve_variables: false, include_nested_calls: false)
           @content = content
           @position = T.let(0, Integer)
           @line = T.let(1, Integer)
           @length = T.let(content.length, Integer)
           @resolve_variables = resolve_variables
+          @include_nested_calls = include_nested_calls
           @variables = T.let({}, T::Hash[String, Object])
           @pending_function_calls = T.let([], T::Array[FunctionCall])
+          @parsed_function_calls = T.let([], T::Array[FunctionCall])
         end
 
         sig { returns(T::Array[FunctionCall]) }
@@ -95,6 +85,11 @@ module Dependabot
             skip_whitespace_and_comments
 
             next unless @position < @length
+
+            if current_char == '"' || current_char == "'"
+              parse_string
+              next
+            end
 
             if @resolve_variables && parse_assignment?
               function_calls.concat(@pending_function_calls)
@@ -109,7 +104,7 @@ module Dependabot
             move_to_next_char if @position == start_position
           end
 
-          function_calls
+          @include_nested_calls ? @parsed_function_calls : function_calls
         end
 
         private
@@ -216,12 +211,14 @@ module Dependabot
 
           move_to_next_char
 
-          FunctionCall.new(
+          function_call = FunctionCall.new(
             name: function_name,
             arguments: keyword_arguments,
             positional_arguments: positional_arguments,
             line: start_line
           )
+          @parsed_function_calls << function_call if @include_nested_calls
+          function_call
         rescue StandardError
           move_to_next_char while current_char && current_char != "\n"
           move_to_next_char if current_char == "\n"
@@ -372,7 +369,7 @@ module Dependabot
           when "False" then false
           when "None" then nil
           else
-            return identifier unless @resolve_variables && identifier
+            return identifier unless (@resolve_variables || @include_nested_calls) && identifier
 
             identifier_end = @position
             identifier_end_line = @line
@@ -384,6 +381,8 @@ module Dependabot
             end
             @position = identifier_end
             @line = identifier_end_line
+            return identifier unless @resolve_variables
+
             return @variables[identifier] if @variables.key?(identifier)
 
             Dependabot.logger.warn("Unable to resolve Starlark variable #{identifier} on line #{@line}")
@@ -396,19 +395,18 @@ module Dependabot
           quote_char = current_char
           return nil unless quote_char == '"' || quote_char == "'"
 
-          move_to_next_char
+          delimiter = @content[@position, 3] == quote_char * 3 ? quote_char * 3 : quote_char
+          delimiter.length.times { move_to_next_char }
           string_value = T.let("", String)
 
-          while current_char && current_char != quote_char && current_char != "\n"
-            if current_char == "\\"
-              string_value += parse_escape_sequence
-            elsif current_char
-              string_value += T.must(current_char)
-            end
+          while (char = current_char) && @content[@position, delimiter.length] != delimiter
+            break if delimiter.length == 1 && current_char == "\n"
+
+            string_value += char == "\\" ? parse_escape_sequence : char
             move_to_next_char
           end
 
-          move_to_next_char if current_char == quote_char
+          delimiter.length.times { move_to_next_char } if @content[@position, delimiter.length] == delimiter
           string_value
         end
 
@@ -487,6 +485,13 @@ module Dependabot
           while (char = current_char)
             break if scanner.boundary?(char)
 
+            if scanner.string_start?(char)
+              start_position = @position
+              parse_string
+              value += T.must(@content[start_position...@position])
+              next
+            end
+
             value += char
             scanner.consume(char)
             move_to_next_char
@@ -494,26 +499,6 @@ module Dependabot
 
           value = value.strip
           value.empty? ? nil : value
-        end
-
-        sig { void }
-        def skip_to_next_argument
-          depth = 0
-
-          while current_char && @position < @length
-            case current_char
-            when "(", "[", "{"
-              depth += 1
-            when ")", "]", "}"
-              break unless depth.positive?
-
-              depth -= 1
-            when ","
-              break if depth.zero?
-
-            end
-            move_to_next_char
-          end
         end
       end
     end

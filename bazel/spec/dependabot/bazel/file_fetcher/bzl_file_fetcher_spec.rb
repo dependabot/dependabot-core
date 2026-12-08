@@ -26,6 +26,51 @@ RSpec.describe Dependabot::Bazel::FileFetcher::BzlFileFetcher do
   # rubocop:enable RSpec/ScatteredLet
 
   describe "#fetch_bzl_files" do
+    it "resolves relative loads in the root BUILD package" do
+      build_file = Dependabot::DependencyFile.new(name: "BUILD.bazel", content: 'load(":defs.bzl", "helper")')
+      defs_bzl = Dependabot::DependencyFile.new(name: "defs.bzl", content: "")
+      allow(fetcher).to receive(:fetch_file_if_present).with("defs.bzl").and_return(defs_bzl)
+
+      files = described_class.new(source_file: build_file, fetcher: fetcher).fetch_bzl_files
+
+      expect(files.map(&:name)).to eq(["defs.bzl"])
+    end
+
+    context "with a nested unbound module extension" do
+      sig { returns(String) }
+      let(:module_content) { 'use_repo(use_extension("//tools:extensions.bzl", "ext"), "repo")' }
+
+      it "fetches the nested extension and tracks its package" do
+        extension = Dependabot::DependencyFile.new(name: "tools/extensions.bzl", content: "")
+        allow(fetcher).to receive(:fetch_file_if_present).with("tools/extensions.bzl").and_return(extension)
+
+        expect(bzl_file_fetcher.fetch_bzl_files.map(&:name)).to eq(["tools/extensions.bzl"])
+        expect(bzl_file_fetcher.package_directories).to contain_exactly("tools")
+      end
+    end
+
+    context "with a docstring before a load in an extension" do
+      sig { returns(String) }
+      let(:module_content) { 'use_extension("//tools:extensions.bzl", "ext")' }
+
+      it "does not let documented calls consume real loads" do
+        extension = Dependabot::DependencyFile.new(
+          name: "tools/extensions.bzl",
+          content: <<~BZL
+            """Usage: helper(
+            load("//missing:fake.bzl", "fake")
+            """
+            load("//lib:defs.bzl", "helper")
+          BZL
+        )
+        defs_bzl = Dependabot::DependencyFile.new(name: "lib/defs.bzl", content: "")
+        allow(fetcher).to receive(:fetch_file_if_present).with("tools/extensions.bzl").and_return(extension)
+        allow(fetcher).to receive(:fetch_file_if_present).with("lib/defs.bzl").and_return(defs_bzl)
+
+        expect(bzl_file_fetcher.fetch_bzl_files.map(&:name)).to contain_exactly("tools/extensions.bzl", "lib/defs.bzl")
+      end
+    end
+
     context "with use_extension pointing to a .bzl file" do
       sig { returns(String) }
       let(:module_content) do

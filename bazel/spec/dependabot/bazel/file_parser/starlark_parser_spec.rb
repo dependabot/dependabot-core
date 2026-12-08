@@ -10,6 +10,43 @@ RSpec.describe Dependabot::Bazel::FileParser::StarlarkParser do
   let(:parser) { described_class.new(content) }
 
   describe "#parse_function_calls" do
+    context "with nested function calls" do
+      let(:content) { 'use_repo(use_extension("//tools:extensions.bzl", "ext"), "repo")' }
+
+      it "keeps nested calls out of the default dependency parser results" do
+        expect(parser.parse_function_calls.map(&:name)).to eq(["use_repo"])
+      end
+
+      it "exposes nested calls and their arguments when requested for file fetching" do
+        calls = described_class.new(content, include_nested_calls: true).parse_function_calls
+        expect(calls.map(&:name)).to contain_exactly("use_repo", "use_extension")
+        extension = calls.find { |call| call.name == "use_extension" }
+        expect(extension.positional_arguments).to eq(["//tools:extensions.bzl", "ext"])
+      end
+    end
+
+    context "with top-level strings and docstrings" do
+      let(:content) do
+        <<~BAZEL
+          "fake_call("
+          """Documentation with helper(
+          load("//missing:double.bzl", "fake")
+          """
+          '''More documentation with another_helper(
+          load("//missing:single.bzl", "fake")
+          '''
+          load("//lib:defs.bzl", "helper")
+        BAZEL
+      end
+
+      it "ignores calls inside strings and preserves real calls and their line numbers" do
+        calls = parser.parse_function_calls
+        expect(calls.map(&:name)).to eq(["load"])
+        expect(calls.first.positional_arguments).to eq(["//lib:defs.bzl", "helper"])
+        expect(calls.first.line).to eq(8)
+      end
+    end
+
     context "with empty arrays in concatenated attributes" do
       let(:content) do
         <<~BAZEL
@@ -119,6 +156,30 @@ RSpec.describe Dependabot::Bazel::FileParser::StarlarkParser do
         it "updates the statically resolved variable" do
           call = parser.parse_function_calls.find { |function_call| function_call.name == "from_cargo" }
           expect(call.arguments["manifests"]).to eq(["//one:Cargo.toml", "//two:Cargo.toml"])
+        end
+      end
+
+      context "with quoted delimiters and comments in unsupported expressions" do
+        let(:content) do
+          <<~BAZEL
+            settings = "%s" % "release)" # ), ]
+            crate.from_cargo(
+                cargo_config = "//config:%s.toml" % "release),]" # ), ]
+                ,
+                registries = "//registries:%s.json" % """release"),]""",
+                manifests = ["//rust:Cargo.toml"],
+                cargo_lockfile = "//:Cargo.lock",
+            )
+          BAZEL
+        end
+
+        it "skips the whole expression without losing subsequent attributes or statements" do
+          calls = parser.parse_function_calls
+          expect(calls.map(&:name)).to eq(["from_cargo"])
+          expect(calls.first.arguments).to eq(
+            "manifests" => ["//rust:Cargo.toml"],
+            "cargo_lockfile" => "//:Cargo.lock"
+          )
         end
       end
     end

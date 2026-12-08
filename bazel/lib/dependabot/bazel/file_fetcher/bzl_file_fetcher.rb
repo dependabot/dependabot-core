@@ -120,6 +120,7 @@ module Dependabot
         sig { params(content: String, file_path: String).returns(T::Array[String]) }
         def extract_bzl_load_dependencies(content, file_path)
           package_dir = traversal_state.file_packages.fetch(file_path, File.dirname(file_path))
+          package_dir = "" if package_dir == "."
           extract_label_paths(content, ["load"], context_dir: package_dir)
         end
 
@@ -131,7 +132,8 @@ module Dependabot
           ).returns(T::Array[String])
         end
         def extract_label_paths(content, function_names, context_dir:)
-          FileParser::StarlarkParser.new(content).parse_function_calls.filter_map do |function_call|
+          parser = FileParser::StarlarkParser.new(content, include_nested_calls: true)
+          parser.parse_function_calls.filter_map do |function_call|
             next unless function_names.include?(function_call.name)
 
             label = function_call.positional_arguments.first
