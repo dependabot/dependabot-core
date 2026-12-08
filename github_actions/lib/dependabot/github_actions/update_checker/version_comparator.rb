@@ -50,10 +50,11 @@ module Dependabot
           current_version = version_for_current_ref(current_ref, reference_tag, source_checker)
           return false unless current_version
 
+          full_commit = full_commit_for(commit)
           target_version = version_for_commit(
-            full_commit_for(commit),
+            full_commit,
             reference_tag,
-            version_prefix: version_prefix_for_alias(reference_tag)
+            version_prefix: version_prefix_for_commit(full_commit, reference_tag)
           )
           return true if unresolved_alias_downgrade?(reference_tag, target_version, current_version)
 
@@ -166,6 +167,17 @@ module Dependabot
           version
         end
 
+        sig { params(commit: T.nilable(String), reference_tag: String).returns(T.nilable(Gem::Version)) }
+        def version_prefix_for_commit(commit, reference_tag)
+          version = version_prefix_for_alias(reference_tag)
+          return unless commit && version
+
+          alias_ref = git_metadata_fetcher.tags_for_upload_pack.find do |tag|
+            tag_name_for_ref(tag.name, reference_tag) == reference_tag
+          end
+          version if alias_ref&.commit_sha == commit
+        end
+
         sig do
           params(
             tag: String,
@@ -184,7 +196,7 @@ module Dependabot
         def older_alias_prefix?(alias_version, current_version)
           alias_version.segments.each_with_index do |segment, index|
             current_segment = current_version.segments[index]
-            return false unless current_segment
+            return false unless current_segment.is_a?(Integer)
             return segment < current_segment if segment != current_segment
           end
 

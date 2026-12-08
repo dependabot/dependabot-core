@@ -1040,6 +1040,62 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
+    context "when a selected alias does not point to the candidate commit" do
+      let(:current_commit) { "a" * 40 }
+      let(:candidate_commit) { "b" * 40 }
+      let(:alias_commit) { "c" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "release-2.3.1", commit_sha: candidate_commit),
+            Dependabot::GitRef.new(name: "release-3.5.2", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "release-4.0", commit_sha: alias_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: current_commit),
+          pinned_ref_looks_like_commit_sha?: true
+        )
+      end
+
+      it "compares known tags on the candidate commit before applying the alias prefix" do
+        expect(comparator.downgrade_commit?(candidate_commit, "release-4.0", source_checker)).to be(true)
+      end
+    end
+
+    context "when an unresolved alias is compared with a prerelease current ref" do
+      let(:current_commit) { "a" * 40 }
+      let(:target_commit) { "b" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "v3-beta", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v3.1", commit_sha: target_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: "v3-beta"),
+          pinned_ref_looks_like_commit_sha?: false,
+          pinned_ref_looks_like_version?: true,
+          head_commit_for_local_branch: current_commit
+        )
+      end
+
+      it "does not compare numeric prefix segments with prerelease text" do
+        release = Dependabot::GitTagDetails.new(tag: "v3.1", commit_sha: target_commit)
+
+        expect(comparator.downgrade?(release, "v3-beta", source_checker)).to be(false)
+      end
+    end
+
     context "when a SHA has a floating minor alias and a lower patch tag" do
       let(:current_commit) { "a" * 40 }
       let(:target_commit) { "b" * 40 }
