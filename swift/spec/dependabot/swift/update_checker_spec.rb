@@ -285,6 +285,17 @@ RSpec.describe Dependabot::Swift::UpdateChecker do
         expect(ignored_requirement.satisfied_by?(Dependabot::Swift::Version.new("10.1.2-rc.1"))).to be true
       end
     end
+
+    context "with a zero-patch exclusive upper bound" do
+      let(:ignored_versions) { [">= 10.a, < 10.1.0"] }
+
+      it "matches the equivalent major/minor upper bound" do
+        expect(Dependabot::Swift::Version.new("10.1"))
+          .to eq(Dependabot::Swift::Version.new("10.1.0"))
+        expect(checker.ignored_versions).to eq([">= 10.0.0-0, < 10.1.0-0"])
+        expect(ignored_requirement.satisfied_by?(Dependabot::Swift::Version.new("10.1.0-rc.1"))).to be false
+      end
+    end
   end
 
   describe "#lowest_resolvable_security_fix_version" do

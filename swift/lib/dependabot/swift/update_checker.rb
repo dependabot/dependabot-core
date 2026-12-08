@@ -17,7 +17,7 @@ module Dependabot
       extend T::Sig
 
       IGNORE_RANGE_PATTERN = /\A\s*(?<operator>>=|>|<=|<)\s*(?<version>\S+)\s*\z/
-      IGNORE_NUMERIC_VERSION_PATTERN = /\A\d+(?:\.\d+)?\z/
+      IGNORE_NUMERIC_VERSION_PATTERN = /\A\d+(?:\.\d+)?(?:\.0)?\z/
       LEGACY_PRERELEASE_SENTINEL_PATTERN = /\A\d+(?:\.\d+)?\.a\z/
 
       require_relative "update_checker/requirements_updater"
