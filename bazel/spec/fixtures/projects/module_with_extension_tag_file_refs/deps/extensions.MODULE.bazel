@@ -2,3 +2,5 @@ swift_deps = use_extension("@rules_swift_package_manager//:extensions.bzl", "swi
 swift_deps.from_package(resolved = ":Package.resolved", swift = '//pkg:Package.swift')
 swift_deps.from_package(resolved = "//pkg:Package.resolved")
 swift_deps.from_package(registries = ["//config:registries.json"])
+crate = use_extension("@rules_rust//rust:extensions.bzl", "crate")
+crate.from_cargo(cargo_lockfile = "Cargo.lock")

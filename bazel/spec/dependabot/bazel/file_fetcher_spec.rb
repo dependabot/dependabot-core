@@ -1492,7 +1492,9 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
           "config/registries.json",
           "config/rust.lock",
           "deps/extensions.MODULE.bazel",
-          "deps/Package.resolved",
+          "Package.resolved",
+          "locks/locks",
+          "locks/BUILD.bazel",
           "third_party/rust/Cargo.toml",
           "pkg/BUILD.bazel",
           "config/BUILD.bazel",
@@ -1503,6 +1505,25 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
 
       it "does not fetch files from external repositories as local files" do
         expect(fetched_files.map(&:name)).not_to include("config/external.toml")
+      end
+
+      it "resolves included-module labels from the module root, not the included file's directory" do
+        expect(fetched_files.map(&:name)).to include("Package.resolved", "Cargo.lock")
+        expect(fetched_files.map(&:name)).not_to include("deps/Package.resolved")
+      end
+
+      it "follows local BUILD loads and their package BUILD files without repeating files" do
+        names = fetched_files.map(&:name)
+        expect(names).to include(
+          "tools/sub/defs.bzl",
+          "tools/helpers.bzl",
+          "tools/BUILD.bazel",
+          "build_support/rules.bzl",
+          "build_support/BUILD.bazel",
+          "root_tools/defs.bzl",
+          "root_tools/BUILD.bazel"
+        )
+        expect(names).to eq(names.uniq)
       end
     end
   end

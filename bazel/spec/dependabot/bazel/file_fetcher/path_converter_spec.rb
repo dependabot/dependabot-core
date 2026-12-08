@@ -5,6 +5,34 @@ require "spec_helper"
 require "dependabot/bazel/file_fetcher/path_converter"
 
 RSpec.describe Dependabot::Bazel::FileFetcher::PathConverter do
+  describe ".local_label_to_paths" do
+    it "expands shorthand absolute labels to their default targets" do
+      expect(described_class.local_label_to_paths("//config/locks")).to eq(["config/locks/locks", "config/locks"])
+    end
+
+    it "preserves the package boundary for nested targets" do
+      expect(described_class.local_label_to_paths("//tools:sub/defs.bzl")).to eq(["tools/sub/defs.bzl", "tools"])
+    end
+
+    it "resolves main-repository and relative labels from the module root by default" do
+      %w(//:Cargo.lock @//:Cargo.lock @@//:Cargo.lock :Cargo.lock Cargo.lock).each do |label|
+        expect(described_class.local_label_to_paths(label)).to eq(["Cargo.lock", ""])
+      end
+    end
+
+    it "resolves relative labels in the supplied package" do
+      expect(described_class.local_label_to_paths(":helpers.bzl", context_dir: "tools")).to eq(
+        ["tools/helpers.bzl", "tools"]
+      )
+    end
+
+    it "rejects empty targets and external repositories" do
+      ["", ":", "//", "//pkg:", "@rules_rust//:Cargo.lock", "@@rules_rust+//:Cargo.lock"].each do |label|
+        expect(described_class.local_label_to_paths(label)).to be_nil
+      end
+    end
+  end
+
   describe ".label_to_path" do
     context "with absolute workspace labels" do
       it "converts //pkg:file.bzl to pkg/file.bzl" do

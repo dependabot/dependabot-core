@@ -17,12 +17,14 @@ module Dependabot
           const :line, Integer
         end
 
-        sig { params(content: String).void }
-        def initialize(content)
+        sig { params(content: String, resolve_variables: T::Boolean).void }
+        def initialize(content, resolve_variables: false)
           @content = content
           @position = T.let(0, Integer)
           @line = T.let(1, Integer)
           @length = T.let(content.length, Integer)
+          @resolve_variables = resolve_variables
+          @variables = T.let({}, T::Hash[String, Object])
         end
 
         sig { returns(T::Array[FunctionCall]) }
@@ -33,6 +35,7 @@ module Dependabot
             skip_whitespace_and_comments
 
             next unless @position < @length
+            next if @resolve_variables && parse_assignment?
 
             start_position = @position
             function_call = try_parse_function_call
@@ -45,6 +48,25 @@ module Dependabot
         end
 
         private
+
+        sig { returns(T::Boolean) }
+        def parse_assignment?
+          start_position = @position
+          start_line = @line
+          name = parse_identifier
+          skip_whitespace_and_comments
+
+          unless name && current_char == "="
+            @position = start_position
+            @line = start_line
+            return false
+          end
+
+          move_to_next_char
+          value = parse_value
+          @variables[name] = value unless value.nil?
+          true
+        end
 
         sig { returns(T.nilable(String)) }
         def current_char
@@ -188,6 +210,30 @@ module Dependabot
 
         sig { returns(T.nilable(Object)) }
         def parse_value
+          value = parse_primary_value
+          skip_whitespace_and_comments
+
+          while current_char == "+"
+            move_to_next_char
+            additional_value = parse_primary_value
+            value = concatenate_values(value, additional_value)
+            skip_whitespace_and_comments
+          end
+
+          value
+        end
+
+        sig { params(left: T.nilable(Object), right: T.nilable(Object)).returns(T.nilable(Object)) }
+        def concatenate_values(left, right)
+          return left + right if left.is_a?(Array) && right.is_a?(Array)
+          return left + right if left.is_a?(String) && right.is_a?(String)
+
+          Dependabot.logger.warn("Unable to statically resolve Starlark concatenation on line #{@line}")
+          nil
+        end
+
+        sig { returns(T.nilable(Object)) }
+        def parse_primary_value
           skip_whitespace_and_comments
 
           case current_char
@@ -198,19 +244,39 @@ module Dependabot
           when "["
             parse_array
           when /[a-zA-Z_]/
-            identifier = parse_identifier
-            case identifier
-            when "True"
-              true
-            when "False"
-              false
-            when "None"
-              nil
-            else
-              identifier
-            end
+            parse_identifier_value
           else
-            parse_unknown_value
+            value = parse_unknown_value
+            return value unless @resolve_variables && value
+
+            Dependabot.logger.warn("Unable to statically resolve Starlark expression on line #{@line}")
+            nil
+          end
+        end
+
+        sig { returns(T.nilable(Object)) }
+        def parse_identifier_value
+          start_position = @position
+          start_line = @line
+          identifier = parse_identifier
+
+          case identifier
+          when "True" then true
+          when "False" then false
+          when "None" then nil
+          else
+            return identifier unless @resolve_variables && identifier
+
+            skip_whitespace_and_comments
+            if current_char == "("
+              @position = start_position
+              @line = start_line
+              return try_parse_function_call
+            end
+            return @variables[identifier] if @variables.key?(identifier)
+
+            Dependabot.logger.warn("Unable to resolve Starlark variable #{identifier} on line #{@line}")
+            nil
           end
         end
 
@@ -281,11 +347,6 @@ module Dependabot
 
           skip_whitespace_and_comments
 
-          if current_char == "]"
-            move_to_next_char
-            return array_items
-          end
-
           loop do
             skip_whitespace_and_comments
             break if current_char == "]"
@@ -304,13 +365,7 @@ module Dependabot
           end
 
           move_to_next_char if current_char == "]"
-          skip_whitespace_and_comments
-          return array_items unless current_char == "+"
-
-          move_to_next_char
-          skip_whitespace_and_comments
-          additional_items = parse_array
-          additional_items ? array_items.concat(additional_items) : array_items
+          array_items
         end
 
         sig { returns(T.nilable(String)) }

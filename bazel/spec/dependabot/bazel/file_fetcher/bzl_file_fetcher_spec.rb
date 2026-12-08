@@ -21,7 +21,7 @@ RSpec.describe Dependabot::Bazel::FileFetcher::BzlFileFetcher do
   let(:module_content) { "" }
   sig { returns(Dependabot::Bazel::FileFetcher::BzlFileFetcher) } # rubocop:disable RSpec/DescribedClass -- Concrete type.
   let(:bzl_file_fetcher) do
-    described_class.new(module_file: module_file, fetcher: fetcher)
+    described_class.new(source_file: module_file, fetcher: fetcher)
   end
   # rubocop:enable RSpec/ScatteredLet
 

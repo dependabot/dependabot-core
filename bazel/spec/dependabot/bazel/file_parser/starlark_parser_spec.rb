@@ -10,6 +10,63 @@ RSpec.describe Dependabot::Bazel::FileParser::StarlarkParser do
   let(:parser) { described_class.new(content) }
 
   describe "#parse_function_calls" do
+    context "with empty arrays in concatenated attributes" do
+      let(:content) do
+        <<~BAZEL
+          crate.from_cargo(
+              manifests = [] + ["//one:Cargo.toml"] + [] + ["//two:Cargo.toml"],
+              cargo_lockfile = "//:Cargo.lock",
+          )
+        BAZEL
+      end
+
+      it "keeps every list element and the other attributes" do
+        calls = parser.parse_function_calls
+        expect(calls.length).to eq(1)
+        expect(calls.first.arguments).to include(
+          "manifests" => ["//one:Cargo.toml", "//two:Cargo.toml"],
+          "cargo_lockfile" => "//:Cargo.lock"
+        )
+      end
+    end
+
+    context "when resolving variables" do
+      let(:parser) { described_class.new(content, resolve_variables: true) }
+      let(:content) do
+        <<~BAZEL
+          cargo_files = ["//one:Cargo.toml"]
+          alias_files = cargo_files
+          other_files = ["//two:Cargo.toml"]
+          lock = "//:Cargo.lock"
+          crate = use_extension("@rules_rust//rust:extensions.bzl", "crate")
+          crate.from_cargo(manifests = [] + alias_files + [] + other_files, cargo_lockfile = lock)
+          crate.from_cargo(manifests = ["cargo_files"])
+        BAZEL
+      end
+
+      it "resolves assigned lists, aliases, and strings without rewriting string literals" do
+        calls = parser.parse_function_calls.select { |call| call.name == "from_cargo" }
+        expect(calls.length).to eq(2)
+        expect(calls.first.arguments).to include(
+          "manifests" => ["//one:Cargo.toml", "//two:Cargo.toml"],
+          "cargo_lockfile" => "//:Cargo.lock"
+        )
+        expect(calls.last.arguments["manifests"]).to eq(["cargo_files"])
+      end
+
+      context "with an unresolved variable" do
+        let(:content) { 'crate.from_cargo(manifests = unknown_files, cargo_lockfile = "//:Cargo.lock")' }
+
+        it "warns rather than interpreting the variable name as a file label" do
+          expect(Dependabot.logger).to receive(:warn).with(/unknown_files/)
+          calls = parser.parse_function_calls
+          expect(calls.length).to eq(1)
+          expect(calls.first.arguments["manifests"]).to be_nil
+          expect(calls.first.arguments["cargo_lockfile"]).to eq("//:Cargo.lock")
+        end
+      end
+    end
+
     context "with simple function calls" do
       let(:content) do
         <<~BAZEL

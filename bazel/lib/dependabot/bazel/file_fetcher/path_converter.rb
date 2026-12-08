@@ -19,6 +19,27 @@ module Dependabot
           convert_absolute_label_to_path(path)
         end
 
+        # The package directory is distinct from the file's directory when a target contains slashes.
+        sig { params(label: String, context_dir: String).returns(T.nilable([String, String])) }
+        def self.local_label_to_paths(label, context_dir: "")
+          return if label.empty?
+
+          label = label.sub(%r{\A@{1,2}//}, "//")
+          return if label.start_with?("@")
+
+          if label.start_with?("//")
+            package, separator, target = label.delete_prefix("//").partition(":")
+            target = File.basename(package) if separator.empty?
+          else
+            package = context_dir
+            target = label.delete_prefix(":")
+          end
+          return if target.empty? || target == "."
+
+          path = ["", "."].include?(package) ? target : "#{package}/#{target}"
+          [path, package == "." ? "" : package]
+        end
+
         sig { params(path: String).returns(T::Boolean) }
         def self.should_filter_path?(path)
           absolute_path_or_url?(path)

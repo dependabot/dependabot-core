@@ -40,9 +40,6 @@ module Dependabot
 
         private
 
-        sig { returns(DependencyFile) }
-        attr_reader :module_file
-
         # Extracts file paths from known MODULE.bazel file attributes.
         sig { params(content: String).returns(T::Array[String]) }
         def extract_file_attribute_paths(content)
@@ -88,21 +85,16 @@ module Dependabot
           file_paths = T.let([], T::Array[String])
           package_paths = T.let([], T::Array[String])
 
-          FileParser::StarlarkParser.new(content).parse_function_calls.each do |function_call|
+          FileParser::StarlarkParser.new(content, resolve_variables: true).parse_function_calls.each do |function_call|
             EXTENSION_FILE_ATTRIBUTES.each do |attribute|
               string_values(function_call.arguments[attribute]).each do |raw_label|
-                label = normalize_local_label(raw_label)
-                next unless label
+                # Extension labels use the module root, even inside included MODULE files.
+                reference = PathConverter.local_label_to_paths(raw_label)
+                next unless reference
 
-                context_dir = File.dirname(module_file.name)
-                context_dir = nil if context_dir == "."
-                path = PathConverter.label_to_path(label, context_dir: context_dir)
-                next if path.empty?
-
+                path, package_path = reference
                 file_paths << path
-
-                package_path = package_path_for_label(label, context_dir)
-                package_paths << package_path if package_path && !package_path.empty?
+                package_paths << package_path
               end
             end
           end
@@ -120,26 +112,6 @@ module Dependabot
           else
             []
           end
-        end
-
-        sig { params(label: String).returns(T.nilable(String)) }
-        def normalize_local_label(label)
-          return if label.empty?
-
-          normalized_label = label.sub(%r{\A@{1,2}//}, "//")
-          return if normalized_label.start_with?("@")
-
-          normalized_label
-        end
-
-        sig { params(label: String, context_dir: T.nilable(String)).returns(T.nilable(String)) }
-        def package_path_for_label(label, context_dir)
-          return context_dir if label.start_with?(":")
-
-          package_label = label.partition(":").first
-          return if package_label == "//"
-
-          PathConverter.label_to_path(package_label, context_dir: context_dir)
         end
 
         # Extracts directory paths from local_path_override attributes.
