@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 
 using NuGet.Versioning;
 
+using NuGetUpdater.Core.Analyze;
 using NuGetUpdater.Core.Run.ApiModel;
 using NuGetUpdater.Core.Updater;
 
@@ -147,7 +148,19 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 var memberFailed = false;
                 foreach (var (projectPath, dependency, dependencyInfo) in relevantDependenciesToUpdate)
                 {
-                    var analysisResult = await analyzeWorker.RunAsync(repoContentsPath.FullName, discoveryResult, dependencyInfo);
+                    AnalysisResult analysisResult;
+                    try
+                    {
+                        analysisResult = await analyzeWorker.RunAsync(repoContentsPath.FullName, discoveryResult, dependencyInfo);
+                    }
+                    catch (Exception ex) when (isNewMember && ex is not OperationCanceledException)
+                    {
+                        // a thrown failure ends the job, which records it, unless the dependency is only joining
+                        logger.Error($"Error analyzing {dependency.Name} in {projectPath}: {ex}");
+                        memberFailed = true;
+                        break;
+                    }
+
                     if (analysisResult.Error is not null)
                     {
                         logger.Error($"Error analyzing {dependency.Name} in {projectPath}: {analysisResult.Error.GetReport()}");
@@ -186,7 +199,18 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
 
                     logger.Info($"Attempting update of {dependency.Name} from {dependency.Version} to {analysisResult.UpdatedVersion} for {projectPath}.");
                     var projectDiscovery = discoveryResult.GetProjectDiscoveryFromPath(projectPath);
-                    var updaterResult = await updaterWorker.RunAsync(repoContentsPath.FullName, projectPath, dependency.Name, dependency.Version!, analysisResult.UpdatedVersion, dependency.IsTopLevel);
+                    UpdateOperationResult updaterResult;
+                    try
+                    {
+                        updaterResult = await updaterWorker.RunAsync(repoContentsPath.FullName, projectPath, dependency.Name, dependency.Version!, analysisResult.UpdatedVersion, dependency.IsTopLevel);
+                    }
+                    catch (Exception ex) when (isNewMember && ex is not OperationCanceledException)
+                    {
+                        logger.Error($"Error updating {dependency.Name} in {projectPath}: {ex}");
+                        memberFailed = true;
+                        break;
+                    }
+
                     if (updaterResult.Error is not null)
                     {
                         logger.Error($"Error updating {dependency.Name} in {projectPath}: {updaterResult.Error.GetReport()}");
@@ -306,7 +330,10 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
             var existingPrButDifferent = isDynamicSubgroup
                 ? job.GetExistingGroupPullRequestForDependencies(updatedDependenciesWithDirectories, considerVersions: false, group.Name)
                 : job.GetExistingPullRequestForDependencies(updatedDependenciesWithDirectories, considerVersions: false);
-            if (existingPrButDifferent is not null || dependenciesChanged)
+            // A refresh that creates a pull request replaces the one it was refreshing, even when the lookups above
+            // can't find that pull request (for example because root-directory resolution changed the directory its
+            // updates are reported in), so it's always closed rather than left open beside the new one.
+            if (existingPrButDifferent is not null || job.UpdatingAPullRequest)
             {
                 await apiHandler.ClosePullRequest(ClosePullRequest.WithDependenciesChanged(job));
             }

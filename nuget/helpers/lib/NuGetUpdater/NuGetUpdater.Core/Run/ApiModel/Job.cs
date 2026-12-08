@@ -44,11 +44,19 @@ public sealed record Job
     public Cooldown? Cooldown { get; init; } = null;
 
     /// <summary>
+    /// When root-directory resolution replaced the job's directories in <see cref="Source"/>, maps each of the job's
+    /// own directories to the root directories it resolved to. Empty when the directories weren't changed.
+    /// </summary>
+    [JsonIgnore]
+    public ImmutableDictionary<string, ImmutableArray<string>> RootDirectoriesByOriginalDirectory { get; init; } =
+        ImmutableDictionary<string, ImmutableArray<string>>.Empty;
+
+    /// <summary>
     /// The job's own directories before root-directory resolution replaced them in <see cref="Source"/>. Empty when
     /// the directories weren't changed.
     /// </summary>
     [JsonIgnore]
-    public ImmutableArray<string> DirectoriesBeforeRootResolution { get; init; } = [];
+    public ImmutableArray<string> DirectoriesBeforeRootResolution => [.. RootDirectoriesByOriginalDirectory.Keys];
 
     public ImmutableArray<string> GetRawDirectories()
     {
@@ -194,15 +202,23 @@ public sealed record Job
     /// <summary>
     /// Whether an open pull request for a group other than <paramref name="dependencyGroupName"/> already updates the
     /// dependency in <paramref name="directory"/>. A pull request dependency without a directory matches any directory.
+    /// After root-directory resolution, a pull request dependency recorded under one of the job's own directories also
+    /// matches the root directories that directory resolved to.
     /// </summary>
     public bool IsDependencyInOtherGroupPullRequest(string dependencyName, string directory, string dependencyGroupName)
     {
         var normalizedDirectory = NormalizeDirectory(directory);
+        var originalDirectoriesForThisDirectory = RootDirectoriesByOriginalDirectory
+            .Where(kvp => kvp.Value.Any(root => NormalizeDirectory(root) == normalizedDirectory))
+            .Select(kvp => NormalizeDirectory(kvp.Key))
+            .ToHashSet(StringComparer.Ordinal);
         return ExistingGroupPullRequests
             .Where(pr => !pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.Ordinal))
             .SelectMany(pr => pr.Dependencies)
             .Any(d => d.DependencyName.Equals(dependencyName, StringComparison.OrdinalIgnoreCase) &&
-                (d.Directory is null || NormalizeDirectory(d.Directory) == normalizedDirectory));
+                (d.Directory is null ||
+                 NormalizeDirectory(d.Directory) == normalizedDirectory ||
+                 originalDirectoriesForThisDirectory.Contains(NormalizeDirectory(d.Directory))));
     }
 
     private static string NormalizeDirectory(string directory)

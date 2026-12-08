@@ -164,6 +164,31 @@ public class EntryPointFinderTests : TestBase
     }
 
     [Fact]
+    public async Task ResolveRootDirectories_MapsEachJobDirectoryToItsRoots()
+    {
+        // /src/client resolves to the solution's directory and /standalone stays as it is
+        using var temp = await TemporaryDirectory.CreateWithContentsAsync(
+            ("app.sln", """
+                Microsoft Visual Studio Solution File, Format Version 12.00
+                Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Client", "src\client\client.csproj", "{00000000-0000-0000-0000-000000000001}"
+                EndProject
+                """),
+            ("src/client/client.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"),
+            ("standalone/standalone.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />")
+        );
+
+        var resolution = await EntryPointFinder.ResolveRootDirectoriesAsync(
+            ["/src/client", "/standalone"],
+            temp.DirectoryPath,
+            new TestLogger());
+
+        Assert.Equal(["/", "/standalone"], resolution.RootDirectories);
+        Assert.Equal(2, resolution.RootDirectoriesByJobDirectory.Count);
+        Assert.Equal(["/"], resolution.RootDirectoriesByJobDirectory["/src/client"]);
+        Assert.Equal(["/standalone"], resolution.RootDirectoriesByJobDirectory["/standalone"]);
+    }
+
+    [Fact]
     public async Task AlreadyRootDirectory_RemainsUnchanged()
     {
         // job directory is already "/" and a .sln is at root

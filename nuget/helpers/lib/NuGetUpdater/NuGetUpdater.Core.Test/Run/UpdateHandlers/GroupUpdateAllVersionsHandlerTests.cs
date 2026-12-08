@@ -1788,7 +1788,9 @@ public class GroupUpdateAllVersionsHandlerTests : UpdateHandlersTestsBase
             job: new Job()
             {
                 Source = CreateJobSource("/src"),
-                DirectoriesBeforeRootResolution = directoryBeforeRootResolution is null ? [] : [directoryBeforeRootResolution],
+                RootDirectoriesByOriginalDirectory = directoryBeforeRootResolution is null
+                    ? ImmutableDictionary<string, ImmutableArray<string>>.Empty
+                    : ImmutableDictionary<string, ImmutableArray<string>>.Empty.Add(directoryBeforeRootResolution, ["/src"]),
                 DependencyGroups = [new() { Name = "test-group" }],
                 ExistingGroupPullRequests = [
                     new()
