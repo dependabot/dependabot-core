@@ -100,6 +100,8 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
         var allUpdatedDependencyFiles = ImmutableArray.Create<DependencyFile>();
         var updatedGroupDirectories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var attemptedExistingMembers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var existingMembersAlreadyAtTarget = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var existingMembersNotAtTarget = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var initialFiles = ModifiedFilesTracker.GetInitiallyExistingFiles(repoContentsPath);
         foreach (var directory in job.GetAllDirectories(repoContentsPath.FullName))
         {
@@ -124,6 +126,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
 
             var tracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
             await tracker.StartTrackingAsync(discoveryResult);
+            var existingMembersWithNoUpdates = new List<(string Name, string ProjectPath, NuGetVersion TargetVersion)>();
             foreach (var dependencyGroupToUpdate in groupedUpdateOperationsToPerform)
             {
                 var dependencyName = dependencyGroupToUpdate.Key;
@@ -195,7 +198,12 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                     }
                     else if (newMemberTracker is null)
                     {
-                        newMemberTracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
+                        // The snapshot covers the files that exist now, including any that discovery or an earlier
+                        // update created, so that a skipped dependency's edits to them are undone too. The directory's
+                        // tracker keeps the files from before discovery, so files created since then stay out of the
+                        // pull request.
+                        var currentFiles = ModifiedFilesTracker.GetInitiallyExistingFiles(repoContentsPath);
+                        newMemberTracker = new ModifiedFilesTracker(originalRepoContentsPath, currentFiles, logger);
                         await newMemberTracker.StartTrackingAsync(discoveryResult);
                         newMemberNonProjectFiles = await ReadProjectNonProjectFilesAsync(repoContentsPath.FullName, relevantDependenciesToUpdate.Select(d => d.ProjectPath));
                     }
@@ -230,6 +238,11 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                     if (updaterResult.UpdateOperations.Length == 0)
                     {
                         logger.Info($"Performed no updates for {dependency.Name} in {projectPath}, but no error reported.");
+                        if (!isNewMember)
+                        {
+                            existingMembersWithNoUpdates.Add((dependency.Name, projectPath, NuGetVersion.Parse(analysisResult.UpdatedVersion)));
+                        }
+
                         continue;
                     }
 
@@ -264,20 +277,44 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 }
             }
 
+            // The updater returns no operations both when it can't update a dependency (for example when it can't
+            // resolve a conflict) and when the dependency is already at its target version. Another dependency's
+            // update can move an existing member there without reporting it, for example an unpinned transitive
+            // dependency, so discovery is run again to tell the two apart.
+            if (existingMembersWithNoUpdates.Count > 0)
+            {
+                var currentDiscoveryResult = await discoveryWorker.RunAsync(repoContentsPath.FullName, directory);
+                foreach (var (name, projectPath, targetVersion) in existingMembersWithNoUpdates)
+                {
+                    var currentVersionString = currentDiscoveryResult.Error is null
+                        ? currentDiscoveryResult.GetProjectDiscoveryFromPath(projectPath)?.Dependencies
+                            .FirstOrDefault(d => d.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Version
+                        : null;
+                    if (NuGetVersion.TryParse(currentVersionString, out var currentVersion) && currentVersion >= targetVersion)
+                    {
+                        logger.Info($"Dependency {name} in {projectPath} is already at {currentVersion} after the other updates.");
+                        existingMembersAlreadyAtTarget.Add(name);
+                    }
+                    else
+                    {
+                        existingMembersNotAtTarget.Add(name);
+                    }
+                }
+            }
+
             var updatedDependencyFiles = await tracker.StopTrackingAsync();
             allUpdatedDependencyFiles = ModifiedFilesTracker.MergeUpdatedFileSet(allUpdatedDependencyFiles, updatedDependencyFiles);
         }
 
-        // The updater can return no operations without an error, for example when it can't resolve a dependency
-        // conflict. A dependency already in the pull request that the updater was asked to update, and that no update
-        // reports, wasn't updated, rather than being current; another dependency's update that also moved it would
-        // report it. Leave the pull request in place, as after an updater error, rather than replace it with one that
-        // drops that dependency.
+        // A dependency already in the pull request that the updater was asked to update, that no update reports, and
+        // that isn't at its target version wasn't updated. Leave the pull request in place, as after an updater error,
+        // rather than replace it with one that drops that dependency.
         var updatedDependencyNames = updatedDependenciesWithDirectories
             .Select(d => d.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var existingMembersNotUpdated = attemptedExistingMembers
             .Where(n => !updatedDependencyNames.Contains(n))
+            .Where(n => !existingMembersAlreadyAtTarget.Contains(n) || existingMembersNotAtTarget.Contains(n))
             .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         if (job.UpdatingAPullRequest && existingMembersNotUpdated.Length > 0)
