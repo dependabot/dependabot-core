@@ -9,7 +9,7 @@ module Dependabot
       class VersionComparator
         extend T::Sig
 
-        MAJOR_VERSION_TAG_REGEX = %r{\A(?:.*/)?[vV]?(?<version>[0-9]+(?:-[a-z0-9]+(?:\.[a-z0-9]+)*)?)\z}i
+        MAJOR_VERSION_TAG_REGEX = %r{\A(?:.*/)?[vV]?(?<version>[0-9]+(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?)\z}i
 
         sig { params(git_metadata_fetcher: Dependabot::GitMetadataFetcher).void }
         def initialize(git_metadata_fetcher:)
@@ -80,6 +80,21 @@ module Dependabot
           return unless source_checker.pinned_ref_looks_like_version?
 
           version_for_tag(ref, source_checker.head_commit_for_local_branch(ref))
+        end
+
+        sig do
+          params(ref: String, source_checker: Dependabot::GitCommitChecker)
+            .returns(T::Boolean)
+        end
+        def ref_has_version_tag?(ref, source_checker)
+          return false unless source_checker.ref_looks_like_commit_sha?(ref)
+
+          commit = full_commit_for(ref)
+          return false unless commit
+
+          git_metadata_fetcher.tags_for_upload_pack.any? do |tag|
+            tag.commit_sha == commit && parsed_tag_version(tag.name)
+          end
         end
 
         private
@@ -209,8 +224,8 @@ module Dependabot
 
         sig { params(tag: String).returns(T.nilable(Gem::Version)) }
         def parsed_tag_version(tag)
-          match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
-          version = match ? match[:version] : tag.match(MAJOR_VERSION_TAG_REGEX)&.[](:version)
+          match = tag.match(MAJOR_VERSION_TAG_REGEX) || tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
+          version = match&.[](:version)
           return unless version && Dependabot::GithubActions::Version.correct?(version)
 
           Dependabot::GithubActions::Version.new(version)
@@ -218,8 +233,7 @@ module Dependabot
 
         sig { params(tag: String).returns(T.nilable(String)) }
         def tag_prefix(tag)
-          match = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
-          version_match = match || tag.match(MAJOR_VERSION_TAG_REGEX)
+          version_match = tag.match(MAJOR_VERSION_TAG_REGEX) || tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
           return unless version_match
 
           T.must(tag[0...version_match.begin(:version)]).sub(/[vV]\z/, "")
