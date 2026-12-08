@@ -945,6 +945,99 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       ).to be(true)
     end
 
+    context "when a SHA has a version tag only in another tag stream" do
+      let(:current_commit) { "a" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          refs_for_upload_pack: [
+            Dependabot::GitRef.new(name: "refs/tags/exec/v8.0.0", commit_sha: current_commit)
+          ],
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "exec/v8.0.0", commit_sha: current_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          ref_looks_like_commit_sha?: true
+        )
+      end
+
+      it "requires a version tag in the selected release stream" do
+        expect(comparator.ref_has_version_tag?(current_commit, "v3.5.2", source_checker)).to be(false)
+      end
+    end
+
+    context "when the current ref is a numeric date tag" do
+      let(:current_commit) { "a" * 40 }
+      let(:target_commit) { "b" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          refs_for_upload_pack: [],
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "20240101", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v1.1.0", commit_sha: target_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: "20240101"),
+          ref_looks_like_commit_sha?: true,
+          pinned_ref_looks_like_commit_sha?: false,
+          pinned_ref_looks_like_version?: true
+        )
+      end
+
+      it "does not compare the date as a version when pinning to the selected release" do
+        release = Dependabot::GitTagDetails.new(tag: "v1.1.0", commit_sha: target_commit)
+
+        expect(comparator.downgrade?(release, "20240101", source_checker)).to be(false)
+      end
+
+      it "allows a numeric date tag to be pinned to the selected commit" do
+        finder = instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          latest_version_tag: Dependabot::GitTagDetails.new(tag: "v1.1.0")
+        )
+
+        expect(comparator.ref_update_relevance("20240101", target_commit, source_checker, finder, true))
+          .to be(true)
+      end
+    end
+
+    context "when a namespaced minor prerelease is compared with a version ref" do
+      let(:current_commit) { "a" * 40 }
+      let(:target_commit) { "b" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "run/v2.7.0", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "run/v3.4-rc.1.2", commit_sha: target_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: "run/v2.7.0"),
+          pinned_ref_looks_like_commit_sha?: false,
+          pinned_ref_looks_like_version?: true
+        )
+      end
+
+      it "parses the complete prerelease instead of a trailing numeric fragment" do
+        release = Dependabot::GitTagDetails.new(tag: "run/v3.4-rc.1.2", commit_sha: target_commit)
+
+        expect(comparator.downgrade?(release, "run/v2.7.0", source_checker)).to be(false)
+      end
+    end
+
     context "when the source ref uses a tags/ prefix" do
       let(:current_commit) { "a" * 40 }
       let(:git_metadata_fetcher) do
@@ -1067,6 +1160,36 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
+    context "when a selected alias points to another commit than the candidate" do
+      let(:current_commit) { "a" * 40 }
+      let(:candidate_commit) { "b" * 40 }
+      let(:alias_commit) { "c" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          refs_for_upload_pack: [
+            Dependabot::GitRef.new(name: "refs/tags/v3.5.2", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "refs/tags/v2", commit_sha: alias_commit)
+          ],
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "v3.5.2", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v2", commit_sha: alias_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: current_commit),
+          pinned_ref_looks_like_commit_sha?: true
+        )
+      end
+
+      it "does not reject an untagged branch head based only on the alias prefix" do
+        expect(comparator.downgrade_commit?(candidate_commit, "v2", source_checker)).to be(false)
+      end
+    end
+
     context "when an unresolved alias is compared with a prerelease current ref" do
       let(:current_commit) { "a" * 40 }
       let(:target_commit) { "b" * 40 }
@@ -1121,6 +1244,58 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         release = Dependabot::GitTagDetails.new(tag: "v3.3.10", commit_sha: target_commit)
 
         expect(comparator.downgrade?(release, current_commit, source_checker)).to be(true)
+      end
+    end
+
+    context "when a selected alias resolves only to a partial version" do
+      let(:current_commit) { "a" * 40 }
+      let(:target_commit) { "b" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "v3.5.2", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "v3", commit_sha: target_commit),
+            Dependabot::GitRef.new(name: "v3.5", commit_sha: target_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: "v3.5.2"),
+          pinned_ref_looks_like_commit_sha?: false,
+          pinned_ref_looks_like_version?: true
+        )
+      end
+
+      it "does not compare the partial version as a concrete release" do
+        release = Dependabot::GitTagDetails.new(tag: "v3", commit_sha: target_commit)
+
+        expect(comparator.downgrade?(release, "v3.5.2", source_checker)).to be(false)
+      end
+
+      it "does not compare a partial target commit version as a concrete release" do
+        expect(comparator.downgrade_commit?(target_commit, "v3", source_checker)).to be(false)
+      end
+
+      context "when the partial version proves the target is older" do
+        let(:git_metadata_fetcher) do
+          instance_double(
+            Dependabot::GitMetadataFetcher,
+            tags_for_upload_pack: [
+              Dependabot::GitRef.new(name: "v3.5.2", commit_sha: current_commit),
+              Dependabot::GitRef.new(name: "v3", commit_sha: target_commit),
+              Dependabot::GitRef.new(name: "v3.4", commit_sha: target_commit)
+            ]
+          )
+        end
+
+        it "rejects the older partial prefix" do
+          release = Dependabot::GitTagDetails.new(tag: "v3", commit_sha: target_commit)
+
+          expect(comparator.downgrade?(release, "v3.5.2", source_checker)).to be(true)
+        end
       end
     end
   end
@@ -2770,10 +2945,11 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           end
 
           before do
-            allow(checker).to receive(:git_metadata_fetcher).and_return(git_metadata_fetcher)
-            allow(checker).to receive(:latest_version)
-              .and_return(Dependabot::GithubActions::Version.new("3.5.2"))
-            allow(checker).to receive(:updated_requirements).and_return(updated_requirements)
+            allow(checker).to receive_messages(
+              git_metadata_fetcher: git_metadata_fetcher,
+              latest_version: Dependabot::GithubActions::Version.new("3.5.2"),
+              updated_requirements: updated_requirements
+            )
           end
 
           context "when the abbreviation matches multiple commits" do
@@ -2785,6 +2961,25 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             end
 
             it "does not report an update for an ambiguous abbreviated SHA" do
+              expect(checker.up_to_date?).to be(true)
+            end
+
+            context "when the abbreviation is numeric and pinning is enabled" do
+              let(:ref) { "20240101" }
+              let(:commit) { "20240101" + ("a" * 32) }
+              let(:other_commit) { "20240101" + ("b" * 32) }
+              let(:options) { { github_actions_pin_to_sha: true } }
+
+              it "does not interpret the ambiguous SHA as a version tag" do
+                expect(checker.up_to_date?).to be(true)
+              end
+            end
+          end
+
+          context "when an abbreviated SHA is expanded to the same commit" do
+            let(:updated_ref) { commit }
+
+            it "does not report a requirement-only update" do
               expect(checker.up_to_date?).to be(true)
             end
           end

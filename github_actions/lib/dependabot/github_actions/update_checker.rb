@@ -103,17 +103,14 @@ module Dependabot
           .returns(T::Boolean)
       end
       def ref_update_relevant?(current, updated)
-        current_ref = current.source_string("ref")
-        updated_ref = updated.source_string("ref")
-        return false unless current_ref && updated_ref
         source_checker = git_helper.git_commit_checker_for(git_source_for(current.source_hash))
-        return version_comparator.ref_has_version_tag?(current_ref, source_checker) if
-          [current_ref, updated_ref].all? { |ref| source_checker.ref_looks_like_commit_sha?(ref) }
-
-        return false unless pin_to_sha? && version_class.correct?(current_ref) &&
-                            !Dependabot::GithubActions::Version.path_based?(current_ref)
-
-        git_commit_checker.ref_looks_like_commit_sha?(updated_ref)
+        version_comparator.ref_update_relevance(
+          current.source_string("ref"),
+          updated.source_string("ref"),
+          source_checker,
+          T.must(latest_version_finder),
+          pin_to_sha?
+        )
       end
 
       sig do

@@ -9,7 +9,8 @@ module Dependabot
       class VersionComparator
         extend T::Sig
 
-        MAJOR_VERSION_TAG_REGEX = %r{\A(?:.*/)?[vV]?(?<version>[0-9]+(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?)\z}i
+        MAJOR_VERSION_TAG_REGEX = %r{\A(?:.*/)?[vV]?(?<version>[0-9]+(?:\.[0-9]+)*(?:-[a-z0-9-]+(?:\.[a-z0-9-]+)*)?)\z}i
+        DATE_TAG_VERSION_REGEX = /\A[12][0-9]{3}(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])\z/
 
         sig { params(git_metadata_fetcher: Dependabot::GitMetadataFetcher).void }
         def initialize(git_metadata_fetcher:)
@@ -35,7 +36,7 @@ module Dependabot
             release.commit_sha,
             allow_unresolved_alias: false
           )
-          return true if unresolved_alias_downgrade?(release.tag, target_version, current_version)
+          return true if unresolved_alias_downgrade?(release.tag, release.commit_sha, target_version, current_version)
 
           target_version ||= release.version unless parsed_tag_version(release.tag)
           !!(target_version && target_version < current_version)
@@ -53,12 +54,14 @@ module Dependabot
           return false unless current_version
 
           full_commit = full_commit_for(commit)
+          alias_prefix = version_prefix_for_commit(full_commit, reference_tag)
           target_version = version_for_commit(
             full_commit,
             reference_tag,
-            version_prefix: version_prefix_for_commit(full_commit, reference_tag)
+            version_prefix: alias_prefix
           )
-          return true if unresolved_alias_downgrade?(reference_tag, target_version, current_version)
+          target_version = nil if alias_prefix && target_version && version_prefix_for_alias(target_version.to_s)
+          return true if unresolved_alias_downgrade?(reference_tag, full_commit, target_version, current_version)
 
           !!(target_version && target_version < current_version)
         end
@@ -83,18 +86,77 @@ module Dependabot
         end
 
         sig do
-          params(ref: String, source_checker: Dependabot::GitCommitChecker)
+          params(
+            ref: String,
+            reference_tag: T.nilable(String),
+            source_checker: Dependabot::GitCommitChecker
+          )
             .returns(T::Boolean)
         end
-        def ref_has_version_tag?(ref, source_checker)
+        def ref_has_version_tag?(ref, reference_tag, source_checker)
           return false unless source_checker.ref_looks_like_commit_sha?(ref)
+          return false unless reference_tag
 
           commit = full_commit_for(ref)
           return false unless commit
 
           git_metadata_fetcher.tags_for_upload_pack.any? do |tag|
-            tag.commit_sha == commit && parsed_tag_version(tag.name)
+            tag_name = tag_name_for_ref(tag.name, reference_tag)
+            tag.commit_sha == commit &&
+              tag_prefix(tag_name) == tag_prefix(reference_tag) &&
+              parsed_tag_version(tag_name)
           end
+        end
+
+        sig { params(ref: String, other_ref: String).returns(T::Boolean) }
+        def same_commit?(ref, other_ref)
+          commit = full_commit_for(ref)
+          !!(commit && commit == full_commit_for(other_ref))
+        end
+
+        sig do
+          params(
+            current_ref: String,
+            updated_ref: String,
+            source_checker: Dependabot::GitCommitChecker,
+            finder: LatestVersionFinder
+          ).returns(T.nilable(T::Boolean))
+        end
+        def sha_update_relevance(current_ref, updated_ref, source_checker, finder)
+          return unless [current_ref, updated_ref].all? { |ref| source_checker.ref_looks_like_commit_sha?(ref) }
+
+          unless full_commit_for(current_ref)
+            return false unless git_metadata_fetcher.tags_for_upload_pack.any? do |tag|
+              tag_name_for_ref(tag.name, current_ref) == current_ref
+            end
+
+            return
+          end
+
+          return false if same_commit?(current_ref, updated_ref)
+          return unless source_checker.pinned_ref_looks_like_commit_sha?
+
+          ref_has_version_tag?(current_ref, finder.latest_version_tag&.tag, source_checker)
+        end
+
+        sig do
+          params(
+            current_ref: T.nilable(String),
+            updated_ref: T.nilable(String),
+            source_checker: Dependabot::GitCommitChecker,
+            finder: LatestVersionFinder,
+            pin_to_sha: T::Boolean
+          ).returns(T::Boolean)
+        end
+        def ref_update_relevance(current_ref, updated_ref, source_checker, finder, pin_to_sha)
+          return false unless current_ref && updated_ref
+
+          sha_update = sha_update_relevance(current_ref, updated_ref, source_checker, finder)
+          return sha_update unless sha_update.nil?
+          return false unless pin_to_sha && Dependabot::GithubActions::Version.correct?(current_ref) &&
+                              !Dependabot::GithubActions::Version.path_based?(current_ref)
+
+          source_checker.ref_looks_like_commit_sha?(updated_ref)
         end
 
         private
@@ -172,8 +234,10 @@ module Dependabot
           return unless version
           return version if version.segments.length >= 3 || version.prerelease?
 
-          version_for_commit(commit, tag, version_prefix: version) ||
-            (version if allow_unresolved_alias)
+          resolved_version = version_for_commit(commit, tag, version_prefix: version)
+          return resolved_version if resolved_version && resolved_version.segments.length >= 3
+
+          version if allow_unresolved_alias
         end
 
         sig { params(tag: String).returns(T.nilable(Gem::Version)) }
@@ -198,14 +262,19 @@ module Dependabot
         sig do
           params(
             tag: String,
+            commit: T.nilable(String),
             target_version: T.nilable(Gem::Version),
             current_version: Gem::Version
           ).returns(T::Boolean)
         end
-        def unresolved_alias_downgrade?(tag, target_version, current_version)
+        def unresolved_alias_downgrade?(tag, commit, target_version, current_version)
           return false if target_version
 
-          alias_version = version_prefix_for_alias(tag)
+          alias_version = version_prefix_for_commit(commit, tag)
+          if alias_version
+            resolved_version = version_for_commit(commit, tag, version_prefix: alias_version)
+            alias_version = resolved_version if resolved_version && version_prefix_for_alias(resolved_version.to_s)
+          end
           alias_version ? older_alias_prefix?(alias_version, current_version) : false
         end
 
@@ -226,7 +295,8 @@ module Dependabot
         def parsed_tag_version(tag)
           match = tag.match(MAJOR_VERSION_TAG_REGEX) || tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
           version = match&.[](:version)
-          return unless version && Dependabot::GithubActions::Version.correct?(version)
+          return unless version && !version.match?(DATE_TAG_VERSION_REGEX)
+          return unless Dependabot::GithubActions::Version.correct?(version)
 
           Dependabot::GithubActions::Version.new(version)
         end
