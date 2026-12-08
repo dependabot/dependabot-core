@@ -1,4 +1,5 @@
 # typed: false
+# Sorbet cannot resolve child requirements and generated Poetry examples. https://srb.help/7003
 # frozen_string_literal: true
 
 require "toml-rb"
@@ -36,8 +37,8 @@ RSpec.describe Dependabot::Python::FileUpdater::PoetryFileUpdater do
   let(:dependency) do
     Dependabot::Dependency.new(
       name: dependency_name,
-      version: "2.19.1",
-      previous_version: "2.18.0",
+      version: dependency_version,
+      previous_version: previous_dependency_version,
       package_manager: "pip",
       requirements: [{
         requirement: "*",
@@ -53,6 +54,8 @@ RSpec.describe Dependabot::Python::FileUpdater::PoetryFileUpdater do
       }]
     )
   end
+  let(:dependency_version) { "2.19.1" }
+  let(:previous_dependency_version) { "2.18.0" }
   let(:dependency_name) { "requests" }
   let(:credentials) do
     [Dependabot::Credential.new(
@@ -67,6 +70,180 @@ RSpec.describe Dependabot::Python::FileUpdater::PoetryFileUpdater do
 
   describe "#updated_dependency_files" do
     subject(:updated_files) { updater.updated_dependency_files }
+
+    context "when Poetry succeeds without locking the requested version" do
+      before do
+        allow(updater).to receive_messages(
+          updated_lockfile_content_for: lockfile.content.dup,
+          pyproject_hash_for: "newhash"
+        )
+      end
+
+      it "raises UpdateNotPossible instead of returning an unchanged lockfile" do
+        expect { updated_files }.to raise_error(Dependabot::UpdateNotPossible) do |error|
+          expect(error.dependencies).to eq(["requests"])
+        end
+      end
+    end
+
+    context "when Poetry cannot resolve a blocked PEP 621 subdependency update" do
+      let(:pyproject_fixture_name) { "poetry_v2_blocked_subdependency.toml" }
+      let(:lockfile_fixture_name) { "latest_subdep_blocked.lock" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "idna",
+          version: "2.7",
+          previous_version: "2.6",
+          package_manager: "pip",
+          requirements: [],
+          previous_requirements: []
+        )
+      end
+
+      it "fails rather than returning a partial lockfile" do
+        expect { updated_files }.to raise_error(
+          Dependabot::SharedHelpers::HelperSubprocessFailed,
+          /version solving failed/
+        )
+      end
+    end
+
+    context "when the locked version has a local version identifier" do
+      before do
+        lockfile_with_local_version = lockfile.content.sub(
+          "name = \"requests\"\nversion = \"2.18.0\"",
+          "name = \"requests\"\nversion = \"2.19.1+cpu\""
+        )
+        allow(updater).to receive_messages(
+          updated_lockfile_content_for: lockfile_with_local_version,
+          pyproject_hash_for: "newhash"
+        )
+      end
+
+      it "accepts a local build for the requested public version" do
+        expect(updated_files.map(&:name)).to eq(%w(poetry.lock))
+      end
+
+      context "when the requested version also has a local identifier" do
+        let(:dependency_version) { "2.19.1+gpu" }
+
+        it "rejects a different local build" do
+          expect { updated_files }.to raise_error(Dependabot::UpdateNotPossible) do |error|
+            expect(error.dependencies).to eq(["requests"])
+          end
+        end
+      end
+    end
+
+    context "when the dependency version is equivalent to its previous version" do
+      let(:dependency_version) { "2.18.0.0" }
+      let(:previous_dependency_version) { "2.18.0" }
+
+      before do
+        stale_lockfile = lockfile.content.sub(
+          "name = \"requests\"\nversion = \"2.18.0\"",
+          "name = \"requests\"\nversion = \"2.17.0\""
+        )
+        allow(updater).to receive_messages(
+          updated_lockfile_content_for: stale_lockfile,
+          pyproject_hash_for: TomlRB.parse(lockfile.content)["metadata"]["content-hash"]
+        )
+      end
+
+      it "does not reject the update when the lockfile has no matching version" do
+        expect(updated_files.map(&:name)).to eq(%w(poetry.lock))
+      end
+    end
+
+    context "when one dependency in a group is not locked at its requested version" do
+      let(:blocked_dependency) do
+        Dependabot::Dependency.new(
+          name: "pytest",
+          version: "4.0.0",
+          previous_version: "3.5.0",
+          package_manager: "pip",
+          requirements: [{
+            requirement: "*",
+            file: "pyproject.toml",
+            source: nil,
+            groups: ["dev-dependencies"]
+          }],
+          previous_requirements: [{
+            requirement: "*",
+            file: "pyproject.toml",
+            source: nil,
+            groups: ["dev-dependencies"]
+          }]
+        )
+      end
+      let(:updater) do
+        described_class.new(
+          dependency_files: dependency_files,
+          dependencies: [dependency, blocked_dependency],
+          credentials: credentials
+        )
+      end
+
+      before do
+        partially_updated_lockfile = lockfile.content.sub(
+          "name = \"requests\"\nversion = \"2.18.0\"",
+          "name = \"requests\"\nversion = \"2.19.1\""
+        )
+        allow(updater).to receive_messages(
+          updated_lockfile_content_for: partially_updated_lockfile,
+          pyproject_hash_for: TomlRB.parse(lockfile.content)["metadata"]["content-hash"]
+        )
+      end
+
+      it "rejects the whole group and identifies only the blocked dependency" do
+        expect { updated_files }.to raise_error(Dependabot::UpdateNotPossible) do |error|
+          expect(error.dependencies).to eq(["pytest"])
+        end
+      end
+    end
+
+    context "when a PEP 621 project lockfile retains the old version" do
+      let(:pyproject_fixture_name) { "poetry_v2_pep621_only.toml" }
+      let(:lockfile_fixture_name) { "poetry_v2_pep621_only.lock" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "requests",
+          version: "2.31.0",
+          previous_version: "2.28.0",
+          package_manager: "pip",
+          requirements: [{
+            requirement: ">=2.31.0,<3.0",
+            file: "pyproject.toml",
+            source: nil,
+            groups: ["dependencies"]
+          }],
+          previous_requirements: [{
+            requirement: ">=2.28.0,<3.0",
+            file: "pyproject.toml",
+            source: nil,
+            groups: ["dependencies"]
+          }],
+          metadata: { source_requirement: ">=2.28.0,<3.0" }
+        )
+      end
+
+      before do
+        old_version_lockfile = lockfile.content.sub(
+          "name = \"requests\"\nversion = \"2.31.0\"",
+          "name = \"requests\"\nversion = \"2.28.0\""
+        )
+        allow(updater).to receive_messages(
+          updated_lockfile_content_for: old_version_lockfile,
+          pyproject_hash_for: "newhash"
+        )
+      end
+
+      it "raises UpdateNotPossible instead of returning the old locked version" do
+        expect { updated_files }.to raise_error(Dependabot::UpdateNotPossible) do |error|
+          expect(error.dependencies).to eq(["requests"])
+        end
+      end
+    end
 
     it "updates the lockfile successfully (and doesn't affect other deps)" do
       expect(updated_files.map(&:name)).to eq(%w(poetry.lock))
@@ -129,7 +306,7 @@ RSpec.describe Dependabot::Python::FileUpdater::PoetryFileUpdater do
     end
 
     context "with the oldest python version currently supported by Dependabot" do
-      let(:python_version) { "3.10.20" }
+      let(:python_version) { "3.10.22" }
       let(:pyproject_fixture_name) { "python_310_django.toml" }
       let(:lockfile_fixture_name) { "python_310_django.lock" }
       let(:dependency) do
@@ -868,6 +1045,212 @@ RSpec.describe Dependabot::Python::FileUpdater::PoetryFileUpdater do
           .to start_with("8cea4ecb5b2230fbd4a33a67a4da004f1ccabad48352aaf040")
       end
     end
+
+    context "with a sub-dependency of a PEP 621 only project (no [tool.poetry])" do
+      let(:pyproject_fixture_name) { "poetry_v2_pep621_only.toml" }
+      let(:lockfile_fixture_name) { "poetry_v2_pep621_only.lock" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "certifi",
+          version: "2025.1.31",
+          previous_version: "2024.2.2",
+          package_manager: "pip",
+          requirements: [],
+          previous_requirements: []
+        )
+      end
+
+      it "locks the selected version rather than letting Poetry pick a newer one" do
+        updated_lockfile = updated_files.find { |f| f.name == "poetry.lock" }
+        certifi = TomlRB.parse(updated_lockfile.content)["package"].find { |d| d["name"] == "certifi" }
+
+        expect(certifi["version"]).to eq("2025.1.31")
+      end
+    end
+
+    context "with an extra-only sub-dependency of a PEP 621 only project" do
+      let(:pyproject_fixture_name) { "poetry_v2_pep621_only_extra.toml" }
+      let(:lockfile_fixture_name) { "poetry_v2_pep621_only_extra.lock" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "certifi",
+          version: "2025.1.31",
+          previous_version: "2026.10.23",
+          package_manager: "pip",
+          requirements: [],
+          previous_requirements: [],
+          subdependency_metadata: [{ production: true }]
+        )
+      end
+
+      it "keeps the package scoped to the extra" do
+        updated_lockfile = updated_files.find { |f| f.name == "poetry.lock" }
+        certifi = TomlRB.parse(updated_lockfile.content)["package"].find { |d| d["name"] == "certifi" }
+
+        expect(certifi["version"]).to eq("2025.1.31")
+        expect(certifi["optional"]).to be(true)
+        expect(certifi["markers"]).to eq("extra == \"security\"")
+      end
+    end
+
+    context "with a dependency-group-only sub-dependency of a PEP 621 only project" do
+      let(:pyproject_fixture_name) { "poetry_v2_pep621_only_dev_group.toml" }
+      let(:lockfile_fixture_name) { "poetry_v2_pep621_only_dev_group.lock" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "iniconfig",
+          version: "2.1.0",
+          previous_version: "2.3.1",
+          package_manager: "pip",
+          requirements: [],
+          previous_requirements: []
+        )
+      end
+
+      it "keeps the package in its dependency group rather than promoting it to main" do
+        updated_lockfile = updated_files.find { |f| f.name == "poetry.lock" }
+        iniconfig = TomlRB.parse(updated_lockfile.content)["package"].find { |d| d["name"] == "iniconfig" }
+
+        expect(iniconfig["version"]).to eq("2.1.0")
+        expect(iniconfig["groups"]).to eq(["dev"])
+      end
+    end
+
+    context "with a direct dependency declared in a dependency group of a PEP 621 only project" do
+      let(:pyproject_fixture_name) { "poetry_v2_pep621_only_dev_group.toml" }
+      let(:lockfile_fixture_name) { "poetry_v2_pep621_only_dev_group.lock" }
+      let(:requirements) do
+        [{ file: "pyproject.toml", requirement: ">=8", groups: ["dev"], source: nil }]
+      end
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "pytest",
+          version: "8.3.5",
+          previous_version: "9.2.0",
+          package_manager: "pip",
+          requirements: requirements,
+          previous_requirements: requirements
+        )
+      end
+
+      it "locks it to the selected version rather than the newest the range allows" do
+        updated_lockfile = updated_files.find { |f| f.name == "poetry.lock" }
+        pytest = TomlRB.parse(updated_lockfile.content)["package"].find { |d| d["name"] == "pytest" }
+
+        expect(pytest["version"]).to eq("8.3.5")
+      end
+    end
+
+    context "with a main sub-dependency that has an environment marker" do
+      let(:pyproject_fixture_name) { "poetry_v2_pep621_only_main_env_marker.toml" }
+      let(:lockfile_fixture_name) { "poetry_v2_pep621_only_main_env_marker.lock" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "colorama",
+          version: "0.4.4",
+          previous_version: "0.4.6",
+          package_manager: "pip",
+          requirements: [],
+          previous_requirements: [],
+          subdependency_metadata: [{ production: true }]
+        )
+      end
+
+      it "keeps the marker rather than making the pin unconditional" do
+        updated_lockfile = updated_files.find { |f| f.name == "poetry.lock" }
+        colorama = TomlRB.parse(updated_lockfile.content)["package"].find { |d| d["name"] == "colorama" }
+
+        expect(colorama["version"]).to eq("0.4.4")
+        expect(colorama["optional"]).to be(false)
+        expect(colorama["markers"]).to eq("platform_system == \"Windows\"")
+      end
+    end
+
+    context "with a direct dependency whose marker contains `<`" do
+      let(:pyproject_fixture_name) { "poetry_v2_pep621_only_direct_lt_marker.toml" }
+      let(:lockfile_fixture_name) { "poetry_v2_pep621_only_direct_lt_marker.lock" }
+      let(:parsed_dependency) do
+        Dependabot::Python::FileParser.new(
+          dependency_files: dependency_files,
+          source: Dependabot::Source.new(provider: "github", repo: "gocardless/bump", directory: "/"),
+          credentials: credentials
+        ).parse.find { |d| d.name == "urllib3" }
+      end
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "urllib3",
+          version: "2.0.7",
+          previous_version: parsed_dependency.version,
+          package_manager: "pip",
+          requirements: parsed_dependency.requirements,
+          previous_requirements: parsed_dependency.requirements
+        )
+      end
+
+      it "is parsed as a direct dependency with its requirement" do
+        expect(parsed_dependency.requirements.first[:requirement]).to eq(">=1.26.0")
+      end
+
+      it "keeps a single declaration and updates the lockfile" do
+        updated_pyproject = updated_files.find { |f| f.name == "pyproject.toml" }
+        updated_lockfile = updated_files.find { |f| f.name == "poetry.lock" }
+
+        pyproject_content = updated_pyproject&.content || pyproject.content
+
+        expect(pyproject_content.scan("urllib3").length).to eq(1)
+        expect(pyproject_content).not_to include("urllib3==")
+
+        urllib3 = TomlRB.parse(updated_lockfile.content)["package"].find { |d| d["name"] == "urllib3" }
+        expect(urllib3["version"]).to eq("2.0.7")
+        expect(urllib3["markers"]).to eq("python_version < \"3.12\"")
+      end
+    end
+
+    context "when a direct dependency with a `<` marker needs its requirement changed" do
+      let(:pyproject_fixture_name) { "poetry_v2_pep621_only_direct_lt_marker.toml" }
+      let(:lockfile_fixture_name) { "poetry_v2_pep621_only_direct_lt_marker.lock" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "urllib3",
+          version: "2.0.7",
+          previous_version: "2.2.3",
+          package_manager: "pip",
+          requirements: [{
+            file: "pyproject.toml",
+            requirement: ">=2.0.7",
+            groups: [],
+            source: nil
+          }],
+          previous_requirements: [{
+            file: "pyproject.toml",
+            requirement: ">=1.26.0",
+            groups: [],
+            source: nil
+          }]
+        )
+      end
+
+      it "rewrites the requirement and keeps the marker" do
+        updated_pyproject = updated_files.find { |f| f.name == "pyproject.toml" }
+
+        expect(updated_pyproject&.content).to include("\"urllib3>=2.0.7; python_version < '3.12'\"")
+      end
+
+      context "when extra whitespace precedes the marker separator" do
+        let(:pyproject) do
+          Dependabot::DependencyFile.new(
+            name: "pyproject.toml",
+            content: fixture("pyproject_files", pyproject_fixture_name).sub(">=1.26.0;", ">=1.26.0   ;")
+          )
+        end
+
+        it "rewrites the requirement and keeps the marker" do
+          updated_pyproject = updated_files.find { |f| f.name == "pyproject.toml" }
+
+          expect(updated_pyproject&.content).to include("\"urllib3>=2.0.7   ; python_version < '3.12'\"")
+        end
+      end
+    end
   end
 
   describe "constraint-only update with unchanged lockfile" do
@@ -881,14 +1264,15 @@ RSpec.describe Dependabot::Python::FileUpdater::PoetryFileUpdater do
       )
     end
     let(:pyproject_fixture_name) { "caret_version.toml" }
+    let(:lockfile_fixture_name) { "caret_version.lock" }
     let(:dependency) do
       Dependabot::Dependency.new(
         name: dependency_name,
-        version: "2.18.0",
-        previous_version: "1.0.0",
+        version: "1.2.3",
+        previous_version: "1.2.3",
         package_manager: "pip",
         requirements: [{
-          requirement: "^2.18.0",
+          requirement: "^1.1.0",
           file: "pyproject.toml",
           source: nil,
           groups: ["dependencies"]
@@ -902,12 +1286,48 @@ RSpec.describe Dependabot::Python::FileUpdater::PoetryFileUpdater do
       )
     end
 
-    it "returns only the updated pyproject without raising" do
-      # Stub lockfile generation to return the original lockfile content
-      # simulating the case where bumping a lower bound doesn't affect resolution
-      allow(updater).to receive(:updated_lockfile_content).and_return(lockfile.content)
+    before do
+      allow(updater).to receive_messages(
+        updated_lockfile_content_for: lockfile.content.dup,
+        pyproject_hash_for: TomlRB.parse(lockfile.content)["metadata"]["content-hash"]
+      )
+    end
 
+    it "updates the requirement without changing the lockfile" do
       expect(updated_files.map(&:name)).to eq(%w(pyproject.toml))
+
+      updated_pyproject = updated_files.first
+      expect(updated_pyproject.content).to include('requests = "^1.1.0"')
+    end
+  end
+
+  describe "native content-hash result parsing" do
+    let(:helper_result) { {} }
+
+    before do
+      updated_lockfile = lockfile.content.sub(
+        "name = \"requests\"\nversion = \"2.18.0\"",
+        "name = \"requests\"\nversion = \"2.19.1\""
+      )
+      allow(updater).to receive(:updated_lockfile_content_for).and_return(updated_lockfile)
+      allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+        .with(hash_including(function: "get_pyproject_hash")).and_return(helper_result)
+    end
+
+    it "rejects a malformed helper result instead of stringifying it into the lockfile" do
+      expect { updater.updated_dependency_files }.to raise_error(TypeError, /content hash/)
+    end
+
+    context "with the expected string result" do
+      let(:helper_result) { "new-content-hash" }
+
+      it "writes the helper's hash while preserving the original Python constraint" do
+        updated_lock = updater.updated_dependency_files.find { |file| file.name == "poetry.lock" }
+        metadata = TomlRB.parse(updated_lock.content).fetch("metadata")
+
+        expect(metadata.fetch("content-hash")).to eq("new-content-hash")
+        expect(metadata["python-versions"]).to eq(TomlRB.parse(lockfile.content).dig("metadata", "python-versions"))
+      end
     end
   end
 
@@ -2159,8 +2579,8 @@ RSpec.describe Dependabot::Python::FileUpdater::PoetryFileUpdater do
     let(:dependency) do
       Dependabot::Dependency.new(
         name: "fastapi",
-        version: nil,
-        previous_version: nil,
+        version: "0.128.0",
+        previous_version: "0.110.0",
         package_manager: "pip",
         requirements: [{
           requirement: nil,
@@ -2189,6 +2609,25 @@ RSpec.describe Dependabot::Python::FileUpdater::PoetryFileUpdater do
 
     describe "#updated_dependency_files" do
       subject(:updated_files) { updater.updated_dependency_files }
+
+      context "with a lockfile" do
+        let(:dependency_files) { [pyproject, lockfile] }
+        let(:lockfile_fixture_name) { "git_dependency.lock" }
+
+        before do
+          allow(updater).to receive_messages(
+            updated_lockfile_content_for: lockfile.content.dup,
+            pyproject_hash_for: TomlRB.parse(lockfile.content)["metadata"]["content-hash"]
+          )
+        end
+
+        it "updates the Git dependency without requiring a matching locked package" do
+          expect(updated_files.map(&:name)).to eq(["pyproject.toml"])
+
+          updated_pyproject = updated_files.first
+          expect(updated_pyproject.content).to include('tag = "0.128.0"')
+        end
+      end
 
       it "updates only the pyproject.toml file" do
         expect(updated_files.map(&:name)).to eq(["pyproject.toml"])

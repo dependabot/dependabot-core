@@ -1,0 +1,213 @@
+# typed: strong
+# frozen_string_literal: true
+
+require "toml-rb"
+require "sorbet-runtime"
+
+require "dependabot/dependency_file"
+require "dependabot/errors"
+require "dependabot/python/file_parser"
+require "dependabot/python/authed_url_builder"
+
+module Dependabot
+  module Python
+    class FileParser < Dependabot::FileParsers::Base
+      class PipfileDocument
+        extend T::Sig
+
+        class Entry
+          extend T::Sig
+
+          sig { params(name: String, value: Object, context: String).void }
+          def initialize(name:, value:, context:)
+            @name = name
+            @context = context
+            @value = T.let(
+              value.is_a?(String) ? value : PyprojectValueParser.object_hash(value, context),
+              T.any(String, PyprojectValueParser::ObjectHash)
+            )
+          end
+
+          sig { returns(String) }
+          attr_reader :name
+
+          sig { returns(T::Boolean) }
+          def specifies_version?
+            value = @value
+            return true if value.is_a?(String)
+
+            version = value["version"]
+            return false if version.nil? || version == false
+            return true if version.is_a?(String) || version == true
+
+            raise TypeError, "#{@context} version must be a string or boolean"
+          end
+
+          sig { returns(T::Boolean) }
+          def git_or_path?
+            value = @value
+            value.is_a?(Hash) && (value.key?("git") || value.key?("path"))
+          end
+
+          sig { returns(String) }
+          def requirement
+            value = @value
+            return value.empty? ? "*" : value if value.is_a?(String)
+
+            PyprojectValueParser.string(value["version"], "#{@context} version")
+          end
+
+          sig { returns(T.nilable(String)) }
+          def lookup_version
+            value = @value
+            return value.strip if value.is_a?(String)
+
+            PyprojectValueParser.optional_string(value["version"], "#{@context} version")
+          end
+
+          sig { returns(T.nilable(String)) }
+          def lockfile_version
+            value = @value
+            version = value.is_a?(String) ? value : value["version"]
+            return unless version
+            return if git_or_path?
+
+            PyprojectValueParser.string(version, "#{@context} version")
+          end
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(PipfileDocument) }
+        def self.from_file(file)
+          new(data: T.cast(TomlRB.parse(T.must(file.content)), Object), context: file.path)
+        rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
+          raise Dependabot::DependencyFileNotParseable, file.path
+        end
+
+        sig { params(data: Object, context: String).void }
+        def initialize(data:, context:)
+          @data = T.let(PyprojectValueParser.object_hash(data, context), PyprojectValueParser::ObjectHash)
+          @context = context
+        end
+
+        sig { params(group: String).returns(T::Array[Entry]) }
+        def entries(group)
+          value = @data[group]
+          return [] unless value
+          return [] if value.is_a?(Array) && value.empty?
+
+          context = "#{@context} #{group}"
+          PyprojectValueParser.object_hash(value, context).map do |name, requirement|
+            Entry.new(name: name, value: requirement, context: "#{context} entry")
+          end
+        end
+
+        sig { returns(T.nilable(String)) }
+        def python_requirement
+          value = @data["requires"]
+          return if value.nil?
+
+          requires = preparation_table(value, "requires")
+          field = requires["python_full_version"] ? "python_full_version" : "python_version"
+          python_requirement_value(requires[field], field)
+        end
+
+        sig { params(credentials: T::Array[Dependabot::Credential]).returns(String) }
+        def with_sources(credentials)
+          sources = source_entries.filter_map do |source|
+            url = source_url(source)
+            next source unless url&.include?("${")
+
+            base_url = url.sub(/\${.*}@/, "")
+            credential = credentials
+                         .select { |entry| entry["type"] == "python_index" && entry["index-url"] }
+                         .find { |entry| T.must(entry["index-url"]).sub(/\${.*}@/, "") == base_url }
+            next unless credential
+
+            source.merge("url" => AuthedUrlBuilder.authed_url(credential: credential))
+          end
+          index_credentials = credentials.select { |entry| entry["type"] == "python_index" }
+          inserted_sources = index_credentials.each_with_index.map do |entry, index|
+            {
+              "name" => "dependabot-inserted-index-#{index}",
+              "url" => AuthedUrlBuilder.authed_url(credential: entry)
+            }
+          end
+
+          render(@data.merge("source" => sources + inserted_sources))
+        end
+
+        sig { params(requirement: String).returns(String) }
+        def with_python_requirement(requirement)
+          requires = preparation_table(@data["requires"] || {}, "requires")
+          if requires["python_full_version"]
+            requires.delete("python_full_version")
+            requires["python_version"] = requirement unless requires["python_version"]
+          end
+          if requires.key?("python_version")
+            requires["python_version"] = python_requirement_value(requires["python_version"], "python_version")
+          end
+          render(@data.merge("requires" => requires))
+        end
+
+        sig { params(original: PipfileDocument).returns(String) }
+        def with_source_ssl(original)
+          verify_ssl = original.source_ssl?
+          sources = source_entries.map { |source| source.merge("verify_ssl" => verify_ssl) }
+          render(@data.merge("source" => sources))
+        end
+
+        protected
+
+        sig { returns(T::Boolean) }
+        def source_ssl?
+          raise DependencyFileNotResolvable, "Unable to resolve pipfile." unless @data["source"]
+
+          value = source_entries.first&.[]("verify_ssl")
+          return true if value.nil? || value == true
+          return false if value == false
+
+          raise DependencyFileNotParseable.new(@context, "source.verify_ssl must be a boolean or nil")
+        end
+
+        private
+
+        sig { params(data: PyprojectValueParser::ObjectHash).returns(String) }
+        def render(data)
+          T.cast(TomlRB.dump(data), String)
+        end
+
+        sig { returns(T::Array[PyprojectValueParser::ObjectHash]) }
+        def source_entries
+          PyprojectValueParser.array(@data.fetch("source", []), "#{@context} source")
+                              .map { |value| preparation_table(value, "source entry") }
+        rescue TypeError => e
+          raise DependencyFileNotParseable.new(@context, e.message)
+        end
+
+        sig { params(source: PyprojectValueParser::ObjectHash).returns(T.nilable(String)) }
+        def source_url(source)
+          value = source["url"]
+          return if value.nil?
+          return value if value.is_a?(String)
+
+          raise DependencyFileNotParseable.new(@context, "source.url must be a string or nil")
+        end
+
+        sig { params(value: Object, field: String).returns(T.nilable(String)) }
+        def python_requirement_value(value, field)
+          return if value.nil?
+          return value if value.is_a?(String)
+
+          raise DependencyFileNotParseable.new(@context, "requires.#{field} must be a string or nil")
+        end
+
+        sig { params(value: Object, field: String).returns(PyprojectValueParser::ObjectHash) }
+        def preparation_table(value, field)
+          PyprojectValueParser.object_hash(value, "#{@context} #{field}")
+        rescue TypeError => e
+          raise DependencyFileNotParseable.new(@context, e.message)
+        end
+      end
+    end
+  end
+end

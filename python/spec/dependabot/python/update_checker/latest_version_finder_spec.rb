@@ -1,4 +1,5 @@
 # typed: false
+# Sorbet cannot resolve child-context Python/version fixtures. https://srb.help/7003
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -90,6 +91,104 @@ RSpec.describe Dependabot::Python::UpdateChecker::LatestVersionFinder do
       groups: [],
       source: nil
     }]
+  end
+
+  describe "selection from typed distribution metadata" do
+    let(:dependency_name) { "demo" }
+    let(:dependency_version) { "1.0.0" }
+    let(:credentials) { [] }
+    let(:pypi_url) { "https://registry.example.test/simple/demo/" }
+    let(:dependency_files) do
+      [Dependabot::DependencyFile.new(
+        name: "requirements.txt", content: "--index-url https://registry.example.test/simple/\ndemo==1.0.0\n"
+      )]
+    end
+    let(:cooldown_options) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7) }
+    let(:pypi_response) do
+      JSON.generate(
+        "files" => [
+          { "filename" => "demo-3.0.0.whl", "requires-python" => ">=3.8", "upload-time" => "2024-06-14T00:00:00Z" },
+          { "filename" => "demo-2.0.0.whl", "requires-python" => ">=3.10",
+            "upload-time" => "2024-05-01T00:00:00Z" },
+          { "filename" => "demo-2.0.0.tar.gz", "requires-python" => ">=3.8", "upload-time" => "2024-05-01T00:00:00Z",
+            "yanked" => "Broken source archive" },
+          { "filename" => "demo-1.5.0.whl", "requires-python" => ">=3.8",
+            "upload-time" => "2024-05-01T00:00:00Z" }
+        ]
+      )
+    end
+
+    before do
+      allow(Time).to receive(:now).and_return(Time.utc(2024, 6, 15))
+      stub_request(:get, pypi_url)
+        .with(headers: { "Accept" => registry_accept })
+        .to_return(
+          status: 200,
+          headers: { "Content-Type" => "application/vnd.pypi.simple.v1+json" },
+          body: pypi_response
+        )
+    end
+
+    it "uses each file's language requirements, withdrawal status, and publication date" do
+      expect(finder.eligible_releases(language_version: "3.9").map { |release| release.version.to_s }).to eq(["1.5.0"])
+      expect(finder.latest_version(language_version: "3.9")).to eq(Dependabot::Python::Version.new("1.5.0"))
+    end
+
+    context "with a security advisory" do
+      let(:security_advisories) do
+        [Dependabot::SecurityAdvisory.new(
+          dependency_name: dependency_name, package_manager: "pip", vulnerable_versions: ["< 1.5.0"]
+        )]
+      end
+
+      it "retains the minimum eligible security fix" do
+        expect(finder.lowest_security_fix_version(language_version: "3.9"))
+          .to eq(Dependabot::Python::Version.new("1.5.0"))
+      end
+    end
+  end
+
+  describe "cooldown with an extra index that serves only HTML" do
+    let(:dependency_name) { "demo" }
+    let(:dependency_version) { "1.0.0" }
+    let(:dependency_requirements) { [{ file: "requirements.txt", requirement: "==1.0.0", groups: [], source: nil }] }
+    let(:dependency_files) do
+      [Dependabot::DependencyFile.new(name: "requirements.txt", content: "demo==1.0.0\n")]
+    end
+    let(:credentials) do
+      [Dependabot::Credential.new(
+        { "type" => "python_index", "index-url" => "https://mirror.example.test/simple" }
+      )]
+    end
+    let(:cooldown_options) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7) }
+    let(:pypi_url) { "https://pypi.org/simple/demo/" }
+
+    before do
+      allow(Time).to receive(:now).and_return(Time.utc(2024, 6, 15))
+      stub_request(:get, "https://pypi.org/pypi/demo/json").to_return(
+        status: 200,
+        body: JSON.generate(
+          "releases" => {
+            "1.0.0" => [{ "upload_time" => "2024-01-01T00:00:00Z" }],
+            "1.1.0" => [{ "upload_time" => "2024-05-01T00:00:00Z" }],
+            "1.2.0rc1" => [{ "upload_time" => "2024-05-20T00:00:00Z" }],
+            "1.2.0" => [{ "upload_time" => "2024-06-14T00:00:00Z" }]
+          }
+        )
+      )
+      stub_request(:get, "https://mirror.example.test/simple/demo/").to_return(
+        status: 200,
+        headers: { "Content-Type" => "text/html" },
+        body: '<a href="demo-1.0.0.tar.gz">demo-1.0.0.tar.gz</a>' \
+              '<a href="demo-1.1.0.tar.gz">demo-1.1.0.tar.gz</a>' \
+              '<a href="demo-1.2.0.tar.gz">demo-1.2.0.tar.gz</a>'
+      )
+    end
+
+    it "holds back a version in cooldown even though the mirror has no date for it" do
+      expect(finder.latest_version).to eq(Dependabot::Python::Version.new("1.1.0"))
+      expect(dependency.metadata[:cooldown_date_unavailable]).to be_nil
+    end
   end
 
   describe "#latest_version" do

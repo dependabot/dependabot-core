@@ -84,8 +84,22 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
   let(:dependencies) do
     [
-      instance_double(Dependabot::Dependency, name: "dep1", version: "1.0.0", metadata: {}),
-      instance_double(Dependabot::Dependency, name: "dep2", version: "2.0.0", metadata: {})
+      instance_double(
+        Dependabot::Dependency,
+        name: "dep1",
+        version: "1.0.0",
+        all_versions: ["1.0.0"],
+        requirements: [],
+        metadata: {}
+      ),
+      instance_double(
+        Dependabot::Dependency,
+        name: "dep2",
+        version: "2.0.0",
+        all_versions: ["2.0.0"],
+        requirements: [],
+        metadata: {}
+      )
     ]
   end
 
@@ -101,11 +115,29 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
   let(:all_dependencies) { dependencies }
   let(:security_advisories) { [] }
 
+  let(:security_advisory) do
+    Dependabot::SecurityAdvisory.new(
+      dependency_name: "dep1",
+      package_manager: "dummy",
+      vulnerable_versions: ["<= 1.0.0"]
+    )
+  end
+
+  let(:advisory_checker) do
+    Dependabot::UpdateCheckers::Base.new(
+      dependency: dependency,
+      dependency_files: [],
+      credentials: [],
+      security_advisories: security_advisories
+    )
+  end
+
   let(:checker) do
     instance_double(
       Dependabot::UpdateCheckers::Base,
       dependency: dependencies.first,
       up_to_date?: false,
+      vulnerable?: true,
       lowest_resolvable_security_fix_version: nil,
       lowest_security_fix_version: "3.0.0",
       conflicting_dependencies: [],
@@ -159,6 +191,32 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
           test_instance.note_security_update_not_possible(dependency, checker, group)
           test_instance.report_security_update_failure(dependency.name)
+        end
+
+        it "does not record a security error when the dependency is not vulnerable" do
+          allow(checker).to receive(:vulnerable?).and_return(false)
+          expect(checker).not_to receive(:lowest_resolvable_security_fix_version)
+          expect(service).not_to receive(:record_update_job_error)
+
+          test_instance.note_security_update_not_possible(dependency, checker, group)
+          test_instance.report_security_update_failure(dependency.name)
+        end
+
+        it "logs every detected version and requirement for the dependency" do
+          requirements = [
+            Dependabot::DependencyRequirement.create(file: "package.json", requirement: "^1.0.0"),
+            Dependabot::DependencyRequirement.create(file: "package-lock.json", requirement: "^2.0.0")
+          ]
+          allow(dependency).to receive_messages(
+            all_versions: %w(1.0.0 2.0.0),
+            requirements: requirements
+          )
+          expect(Dependabot.logger).to receive(:info).with(
+            'Security advisory check for dep1: versions=["1.0.0", "2.0.0"], ' \
+            'requirements=["package.json: ^1.0.0", "package-lock.json: ^2.0.0"]'
+          )
+
+          test_instance.note_security_update_not_possible(dependency, checker, group)
         end
 
         context "when checker has conflicting dependencies with vulnerability explanation" do
@@ -273,6 +331,26 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
           test_instance.report_security_update_failure(dependency.name)
         end
       end
+
+      context "when the installed version is outside the advisory range" do
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: "dep1",
+            version: "2.0.0",
+            requirements: [],
+            package_manager: "dummy"
+          )
+        end
+        let(:checker) { advisory_checker }
+        let(:security_advisories) { [security_advisory] }
+
+        it "does not record a security update not found error" do
+          expect(service).not_to receive(:record_update_job_error)
+
+          test_instance.note_security_update_not_found(dependency, checker, group)
+          test_instance.report_security_update_failure(dependency.name)
+        end
+      end
     end
   end
 
@@ -309,6 +387,26 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
         it "does not log or record any error" do
           expect(Dependabot.logger).not_to receive(:info)
+          expect(service).not_to receive(:record_update_job_error)
+
+          test_instance.note_security_update_ignored(dependency, checker, group)
+          test_instance.report_security_update_failure(dependency.name)
+        end
+      end
+
+      context "when the installed version is outside the advisory range" do
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: "dep1",
+            version: "2.0.0",
+            requirements: [],
+            package_manager: "dummy"
+          )
+        end
+        let(:checker) { advisory_checker }
+        let(:security_advisories) { [security_advisory] }
+
+        it "does not record an ignored security update error" do
           expect(service).not_to receive(:record_update_job_error)
 
           test_instance.note_security_update_ignored(dependency, checker, group)
@@ -371,6 +469,26 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
+  describe "#failed_security_update_dependencies" do
+    let(:dependency) { dependencies.first }
+
+    before { allow(job).to receive_messages(security_updates_only?: true) }
+
+    it "excludes a dependency that an earlier update removed from the files" do
+      test_instance.removed_dependency_names << dependency.name.downcase
+
+      expect(test_instance.failed_security_update_dependencies(nil)).not_to include(dependency)
+    end
+
+    it "keeps a removed dependency that has a diagnosed failure" do
+      test_instance.removed_dependency_names << dependency.name.downcase
+      test_instance.security_update_failures[dependency.name.downcase] =
+        Dependabot::Service::ErrorRecord.new(error_type: "security_update_not_possible", error_details: {})
+
+      expect(test_instance.failed_security_update_dependencies(nil)).to include(dependency)
+    end
+  end
+
   describe "compile_all_dependency_changes_for" do
     let(:group_notices) { [] }
 
@@ -397,6 +515,52 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       allow(Dependabot::DependencyChange).to receive(:new).and_return(
         instance_double(Dependabot::DependencyChange, all_have_previous_version?: true)
       )
+    end
+
+    context "when an earlier update removes a vulnerable group dependency from the files" do
+      before do
+        allow(job).to receive_messages(security_updates_only?: true)
+        allow(test_instance).to receive(:dependency_file_parser)
+          .and_return(instance_double(Dependabot::FileParsers::Base, parse: []))
+        allow(Dependabot.logger).to receive(:info)
+      end
+
+      it "logs that the dependency was resolved by removal" do
+        test_instance.compile_all_dependency_changes_for(group)
+
+        expect(Dependabot.logger).to have_received(:info)
+          .with(/Security update for dep1 1\.0\.0 resolved: removed from the dependency files .* 'test-group'/)
+      end
+
+      it "keeps reporting it when the final files reintroduce it" do
+        allow(test_instance).to receive(:dependency_file_parser).and_return(
+          instance_double(Dependabot::FileParsers::Base, parse: []),
+          instance_double(Dependabot::FileParsers::Base, parse: [dependencies.first])
+        )
+
+        test_instance.compile_all_dependency_changes_for(group)
+
+        expect(test_instance.failed_security_update_dependencies(nil).map(&:name)).to include("dep1")
+      end
+
+      it "keeps reporting it when the aggregate change is rejected" do
+        allow(Dependabot::DependencyChange).to receive(:new).and_return(
+          instance_double(Dependabot::DependencyChange, all_have_previous_version?: false)
+        )
+        allow(test_instance).to receive(:log_missing_previous_version)
+
+        test_instance.compile_all_dependency_changes_for(group)
+
+        expect(test_instance.failed_security_update_dependencies(nil).map(&:name)).to include("dep1")
+      end
+
+      it "no longer reports that dependency as a failed security update" do
+        expect(test_instance.failed_security_update_dependencies(nil).map(&:name)).to include("dep1")
+
+        test_instance.compile_all_dependency_changes_for(group)
+
+        expect(test_instance.failed_security_update_dependencies(nil).map(&:name)).not_to include("dep1")
+      end
     end
 
     context "when dependency changes generate notices" do
@@ -591,13 +755,128 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
 
     it "sets up and cleans up the workspace for clone jobs" do
-      test_instance.compile_all_dependency_changes_for(group)
+      workspace_file = Dependabot::DependencyFile.new(name: "Gemfile", content: "source 'https://rubygems.org'")
+      allow(test_instance).to receive(:materialize_workspace_files)
+
+      test_instance.compile_all_dependency_changes_for(group, workspace_files: [workspace_file])
 
       expect(Dependabot::Workspace).to have_received(:setup).with(
         repo_contents_path: repo_contents_path,
         directory: Pathname.new(source_directory).cleanpath
       )
+      expect(test_instance).to have_received(:materialize_workspace_files).with([workspace_file])
       expect(Dependabot::Workspace).to have_received(:cleanup!).once
+    end
+
+    context "with a cumulative submodule update" do
+      let(:repo_contents_path) { build_tmp_repo("maven_multi_directory_group", path: "") }
+      let(:submodule_file) do
+        Dependabot::DependencyFile.new(
+          name: "submodule",
+          content: "1111111111111111111111111111111111111111",
+          type: "submodule",
+          mode: Dependabot::DependencyFile::Mode::SUBMODULE
+        )
+      end
+      let(:staged_submodule) { [] }
+
+      before do
+        allow(Dependabot::Workspace).to receive(:setup).and_call_original
+        allow(Dependabot::Workspace).to receive(:cleanup!).and_call_original
+        allow(test_instance).to receive(:dependency_file_parser) do
+          staged_submodule << Dependabot::SharedHelpers.run_shell_command(
+            ["git", "ls-files", "--stage", "submodule"],
+            cwd: repo_contents_path
+          )
+          instance_double(Dependabot::FileParsers::Base, parse: dependencies)
+        end
+      end
+
+      after do
+        FileUtils.rm_rf(repo_contents_path)
+      end
+
+      it "stages the submodule as a gitlink before parsing" do
+        test_instance.compile_all_dependency_changes_for(group, workspace_files: [submodule_file])
+
+        expect(staged_submodule.first).to start_with(
+          "160000 1111111111111111111111111111111111111111"
+        )
+      end
+    end
+
+    context "with a cumulative file created outside the active directory" do
+      let(:repo_contents_path) { build_tmp_repo("maven_multi_directory_group", path: "") }
+      let(:source_directory) { "/module-a" }
+      let(:created_file) do
+        Dependabot::DependencyFile.new(
+          name: "created.tf",
+          content: "created",
+          operation: Dependabot::DependencyFile::Operation::CREATE
+        )
+      end
+      let(:created_path) { File.join(repo_contents_path, "created.tf") }
+      let(:materialized_file_seen) { [] }
+
+      before do
+        allow(Dependabot::Workspace).to receive(:setup).and_call_original
+        allow(Dependabot::Workspace).to receive(:cleanup!).and_call_original
+        allow(test_instance).to receive(:dependency_file_parser) do
+          materialized_file_seen << File.exist?(created_path)
+          instance_double(Dependabot::FileParsers::Base, parse: dependencies)
+        end
+      end
+
+      after do
+        FileUtils.rm_rf(repo_contents_path)
+      end
+
+      it "removes the created file after compilation" do
+        test_instance.compile_all_dependency_changes_for(group, workspace_files: [created_file])
+
+        expect(materialized_file_seen).to eq([true])
+        expect(File).not_to exist(created_path)
+      end
+    end
+  end
+
+  describe "#compile_all_dependency_changes_for_directories" do
+    let(:original_file) do
+      Dependabot::DependencyFile.new(name: "Gemfile", content: "original")
+    end
+    let(:raw_updated_file) do
+      Dependabot::DependencyFile.new(
+        name: "Gemfile",
+        content: "updated",
+        operation: Dependabot::DependencyFile::Operation::CREATE
+      )
+    end
+    let(:first_change) do
+      instance_double(
+        Dependabot::DependencyChange,
+        updated_dependencies: [],
+        updated_dependency_files: [raw_updated_file]
+      )
+    end
+
+    before do
+      allow(source).to receive(:directories).and_return(["/dir1", "/dir2"])
+      allow(source).to receive(:directory=)
+      allow(dependency_snapshot).to receive_messages(
+        all_dependency_files: [original_file],
+        dependency_files: [original_file]
+      )
+      allow(dependency_snapshot).to receive(:current_directory=)
+      allow(test_instance).to receive(:compile_all_dependency_changes_for).and_return(first_change, nil)
+    end
+
+    it "uses the normalized file set when only one directory changes" do
+      change = test_instance.compile_all_dependency_changes_for_directories(group)
+
+      expect(change.updated_dependency_files.first).to have_attributes(
+        content: "updated",
+        operation: Dependabot::DependencyFile::Operation::UPDATE
+      )
     end
   end
 
@@ -751,6 +1030,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
       before do
         allow(test_instance).to receive(:semver_rules_allow_grouping?).and_return(false)
+        allow(job).to receive(:security_updates_only?).and_return(false)
       end
 
       it "does NOT mark the dependency as handled" do
@@ -788,6 +1068,117 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       it "returns an empty array" do
         result = test_instance.compile_updates_for(dependency, dependency_files, group)
         expect(result).to eq([])
+      end
+    end
+  end
+
+  describe "#compile_updates_for when all versions are ignored only on the resolvable path" do
+    # Regression: the cooldown fallback can let the `all_versions_ignored?` guard pass
+    # (latest_version returns the current version) while `can_update?` still raises
+    # AllVersionsIgnored via a different finder. For a non-security job that raise must
+    # be treated as "no update possible" and skip the dependency, not escape the run.
+    let(:dependency) { dependencies.first }
+    let(:group) do
+      instance_double(
+        Dependabot::DependencyGroup,
+        name: "test-group",
+        dependencies: [dependency],
+        group_by_dependency_name?: false
+      )
+    end
+
+    before do
+      allow(test_instance).to receive_messages(
+        update_checker_for: checker,
+        raise_on_ignored?: false,
+        log_checking_for_update: nil,
+        all_versions_ignored?: false,
+        semver_rules_allow_grouping?: true,
+        log_requirements_for_update: nil,
+        note_security_update_not_possible: nil
+      )
+      allow(checker).to receive(:requirements_unlocked_or_can_be?).and_return(true)
+      allow(checker).to receive(:can_update?).and_raise(Dependabot::AllVersionsIgnored)
+    end
+
+    context "when the job is not a security update" do
+      before { allow(job).to receive(:security_updates_only?).and_return(false) }
+
+      it "skips the dependency without raising or reporting a dependency error" do
+        expect(error_handler).not_to receive(:handle_dependency_error)
+
+        result = nil
+        expect { result = test_instance.compile_updates_for(dependency, dependency_files, group) }
+          .not_to raise_error
+        expect(result).to eq([])
+      end
+    end
+
+    context "when the job is a security update" do
+      before { allow(job).to receive(:security_updates_only?).and_return(true) }
+
+      it "still surfaces AllVersionsIgnored via the error handler" do
+        allow(error_handler).to receive(:handle_dependency_error)
+
+        test_instance.compile_updates_for(dependency, dependency_files, group)
+
+        expect(error_handler).to have_received(:handle_dependency_error)
+          .with(hash_including(error: an_instance_of(Dependabot::AllVersionsIgnored)))
+      end
+    end
+  end
+
+  describe "#compile_updates_for when all versions are ignored only on updated_dependencies" do
+    # Regression: even after `can_update?` succeeds, `updated_dependencies` can still raise
+    # AllVersionsIgnored when the resolvable-version finder ignores every candidate. For a
+    # non-security job that raise must skip the dependency, not escape to the run.
+    let(:dependency) { dependencies.first }
+    let(:group) do
+      instance_double(
+        Dependabot::DependencyGroup,
+        name: "test-group",
+        dependencies: [dependency],
+        group_by_dependency_name?: false
+      )
+    end
+
+    before do
+      allow(test_instance).to receive_messages(
+        update_checker_for: checker,
+        raise_on_ignored?: false,
+        log_checking_for_update: nil,
+        all_versions_ignored?: false,
+        semver_rules_allow_grouping?: true,
+        log_requirements_for_update: nil,
+        note_security_update_not_possible: nil
+      )
+      allow(checker).to receive_messages(requirements_unlocked_or_can_be?: true, can_update?: true)
+      allow(checker).to receive(:updated_dependencies).and_raise(Dependabot::AllVersionsIgnored)
+    end
+
+    context "when the job is not a security update" do
+      before { allow(job).to receive(:security_updates_only?).and_return(false) }
+
+      it "skips the dependency without raising or reporting a dependency error" do
+        expect(error_handler).not_to receive(:handle_dependency_error)
+
+        result = nil
+        expect { result = test_instance.compile_updates_for(dependency, dependency_files, group) }
+          .not_to raise_error
+        expect(result).to eq([])
+      end
+    end
+
+    context "when the job is a security update" do
+      before { allow(job).to receive(:security_updates_only?).and_return(true) }
+
+      it "still surfaces AllVersionsIgnored via the error handler" do
+        allow(error_handler).to receive(:handle_dependency_error)
+
+        test_instance.compile_updates_for(dependency, dependency_files, group)
+
+        expect(error_handler).to have_received(:handle_dependency_error)
+          .with(hash_including(error: an_instance_of(Dependabot::AllVersionsIgnored)))
       end
     end
   end
@@ -895,6 +1286,89 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
 
     context "when checking security updates" do
+      context "when an update is not possible for a version outside the advisory range" do
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: "dep1",
+            version: "2.0.0",
+            requirements: [],
+            package_manager: "dummy"
+          )
+        end
+        let(:checker) { advisory_checker }
+        let(:security_advisories) { [security_advisory] }
+
+        before do
+          allow(test_instance).to receive(:requirements_to_unlock).and_return(:update_not_possible)
+        end
+
+        it "does not record a security update failure" do
+          expect(service).not_to receive(:record_update_job_error)
+
+          test_instance.compile_updates_for(dependency, dependency_files, group)
+          test_instance.report_security_update_failure(dependency.name)
+        end
+      end
+
+      context "when a secondary installed version is within the advisory range" do
+        let(:multi_version_checker_class) do
+          Class.new(Dependabot::UpdateCheckers::Base) do
+            def vulnerable?
+              dependency.all_versions.any? do |version|
+                security_advisories.any? { |advisory| advisory.affects_version?(version) }
+              end
+            end
+          end
+        end
+        let(:locked_versions) do
+          %w(2.0.0 1.0.0).map do |version|
+            Dependabot::Dependency.new(
+              name: "dep1",
+              version: version,
+              requirements: [],
+              package_manager: "dummy"
+            )
+          end
+        end
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: "dep1",
+            version: "2.0.0",
+            requirements: [],
+            package_manager: "dummy",
+            metadata: { all_versions: locked_versions }
+          )
+        end
+        let(:checker) do
+          multi_version_checker_class.new(
+            dependency: dependency,
+            dependency_files: [],
+            credentials: [],
+            security_advisories: security_advisories
+          )
+        end
+        let(:security_advisories) { [security_advisory] }
+
+        before do
+          allow(test_instance).to receive(:requirements_to_unlock).and_return(:update_not_possible)
+          allow(checker).to receive_messages(
+            lowest_resolvable_security_fix_version: nil,
+            lowest_security_fix_version: Gem::Version.new("1.0.1")
+          )
+        end
+
+        it "records a security update failure for the vulnerable version" do
+          expect(service).to receive(:record_update_job_error).with(
+            error_type: "security_update_not_possible",
+            error_details: hash_including("dependency-name": dependency.name),
+            dependency: nil
+          )
+
+          test_instance.compile_updates_for(dependency, dependency_files, group)
+          test_instance.report_security_update_failure(dependency.name)
+        end
+      end
+
       context "when all versions are ignored and dependency has security advisories" do
         before do
           allow(test_instance).to receive(:all_versions_ignored?).and_return(true)
@@ -981,6 +1455,12 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       let(:source_directory) { "/app" }
       let(:dependency) do
         instance_double(Dependabot::Dependency, name: "dep1", version: "1.0.0", directory: "/other")
+      end
+
+      it "records the skip reason once when the dependency is skipped repeatedly" do
+        2.times { test_instance.send(:skip_dependency?, dependency, group) }
+
+        expect(test_instance.send(:skipped_dependency_reasons)).to eq("dep1" => ["belongs-to-another-directory"])
       end
 
       it "skips the dependency" do

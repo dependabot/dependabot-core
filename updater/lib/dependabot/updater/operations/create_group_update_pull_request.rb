@@ -1,6 +1,7 @@
 # typed: strong
 # frozen_string_literal: true
 
+require "dependabot/error_report_context"
 require "dependabot/updater/group_update_creation"
 require "dependabot/updater/group_dependency_selector"
 require "sorbet-runtime"
@@ -106,28 +107,12 @@ module Dependabot
         def dependency_change
           return @dependency_change if defined?(@dependency_change)
 
-          if job.source.directories.nil?
-            @dependency_change = compile_all_dependency_changes_for(group)
-          else
-            dependency_changes = T.let(
-              T.must(job.source.directories).filter_map do |directory|
-                job.source.directory = directory
-                dependency_snapshot.current_directory = directory
-                compile_all_dependency_changes_for(group)
-              end,
-              T::Array[Dependabot::DependencyChange]
-            )
-
-            # `filter_map` drops directories that produced no change, so the array is empty
-            # when nothing could update across every directory. Return nil like the
-            # single-directory branch above (the caller skips the group) instead of
-            # `T.must`-ing `first` on an empty array, which raised `TypeError: Passed nil`.
-            first_change = dependency_changes.first
-            if first_change && dependency_changes.count > 1
-              first_change.merge_changes!(T.must(dependency_changes[1..-1]))
-            end
-            @dependency_change = T.let(first_change, T.nilable(Dependabot::DependencyChange))
-          end
+          computed_change = if job.source.directories.nil?
+                              compile_all_dependency_changes_for(group)
+                            else
+                              compile_all_dependency_changes_for_directories(group)
+                            end
+          @dependency_change = T.let(computed_change, T.nilable(Dependabot::DependencyChange))
 
           # Apply GroupDependencySelector filtering to ensure only group-eligible dependencies
           if @dependency_change
@@ -158,15 +143,61 @@ module Dependabot
 
           undiagnosed
             .reject { |dep| handled.include?(dep.name.downcase) }
-            .each do |dep|
-              error_handler.handle_dependency_error(
-                error: Dependabot::DependabotError.new(
-                  "Security update failed for #{dep.name} #{dep.version}"
-                ),
-                dependency: dep,
-                dependency_group: group
-              )
-            end
+            .each { |dep| report_undiagnosed_security_update_failure(dep) }
+        end
+
+        sig { params(dep: Dependabot::Dependency).void }
+        def report_undiagnosed_security_update_failure(dep)
+          # Not vulnerable per the job's advisories: report it as a single-dependency update does. A missing
+          # or git SHA version cannot be matched against the advisories, so it is not known to be safe.
+          occurrences = group.dependencies.select { |candidate| candidate.name.casecmp?(dep.name) }
+          versions_checkable = occurrences.all? { |candidate| candidate.version_class.correct?(candidate.version) }
+          if not_vulnerable_dependency_names.include?(dep.name.downcase) && versions_checkable
+            record_security_update_not_needed_error(dep)
+            return
+          end
+
+          # The error is never raised, so give it a backtrace for error reports.
+          error = Dependabot::DependabotError.new("Security update failed for #{dep.name} #{dep.version}")
+          error.set_backtrace(caller)
+          Dependabot::ErrorReportContext.attach(error, undiagnosed_failure_context(dep))
+
+          error_handler.handle_dependency_error(
+            error: error,
+            dependency: dep,
+            dependency_group: group
+          )
+        end
+
+        # Why an undiagnosed security update failed, for the error report. Only values the updater
+        # derives itself are included: no URLs, commands or helper output.
+        sig { params(dep: Dependabot::Dependency).returns(T::Hash[String, Dependabot::ErrorReportContext::Value]) }
+        def undiagnosed_failure_context(dep)
+          name = dep.name.downcase
+          updated_names = (dependency_change&.updated_dependencies || []).map { |updated| updated.name.downcase }
+
+          context = T.let(
+            {
+              "security-update-skip-reasons" => skipped_dependency_reasons.fetch(name, ["not-attempted"]),
+              "security-update-directories" => job.source.directories || [job.source.directory || "/"],
+              "group-updated-dependency-count" => updated_names.uniq.length
+            },
+            T::Hash[String, Dependabot::ErrorReportContext::Value]
+          )
+          context.merge!(advisory_context(dep))
+          if lowest_security_fix_versions.key?(name)
+            context["lowest-security-fix-version"] = lowest_security_fix_versions[name] || "none"
+          end
+          context
+        end
+
+        sig { params(dep: Dependabot::Dependency).returns(T::Hash[String, Dependabot::ErrorReportContext::Value]) }
+        def advisory_context(dep)
+          advisories = job.security_advisories.select { |advisory| advisory.dependency_name.casecmp?(dep.name) }
+          {
+            "advisory-count" => advisories.length,
+            "advisory-has-patched-version" => advisories.any? { |advisory| advisory.patched_versions.any? }
+          }
         end
       end
     end

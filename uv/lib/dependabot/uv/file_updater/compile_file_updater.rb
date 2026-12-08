@@ -14,6 +14,7 @@ require "dependabot/uv/language_version_manager"
 require "dependabot/uv/native_helpers"
 require "dependabot/uv/name_normaliser"
 require "dependabot/uv/authed_url_builder"
+require "dependabot/python/dependency_hashes"
 
 module Dependabot
   module Uv
@@ -202,7 +203,8 @@ module Dependabot
               removed: dep.removed?
             )],
             dependency_files: files,
-            credentials: credentials
+            credentials: credentials,
+            index_urls: @index_urls
           ).updated_dependency_files
         end
         sig do
@@ -293,7 +295,8 @@ module Dependabot
             dependency_name: T.must(dependency).name,
             old_requirement: old_req.requirement_string,
             new_requirement: "==#{T.must(dependency).version}",
-            index_urls: @index_urls
+            index_urls: @index_urls,
+            dependency_file_name: file.name
           ).updated_content
         end
 
@@ -313,7 +316,8 @@ module Dependabot
             dependency_name: T.must(dependency).name,
             old_requirement: old_req.requirement_string,
             new_requirement: T.must(T.must(new_req).requirement_string),
-            index_urls: @index_urls
+            index_urls: @index_urls,
+            dependency_file_name: file.name
           ).updated_content
         end
 
@@ -322,7 +326,17 @@ module Dependabot
           content = replace_header_with_original(updated_content, T.must(file.content))
           content = remove_new_warnings(content, T.must(file.content))
           content = update_hashes_if_required(content, T.must(file.content))
+          content = scrub_index_url_credentials(content)
           replace_absolute_file_paths(content, T.must(file.content))
+        end
+
+        # Index URLs are passed to `uv pip compile` with credentials embedded so
+        # the private index can be fetched, and uv emits those URLs verbatim
+        # into the compiled file when `--emit-index-url` is active. Strip any
+        # userinfo so tokens are never written into the regenerated file.
+        sig { params(content: String).returns(String) }
+        def scrub_index_url_credentials(content)
+          content.gsub(%r{^(--(?:extra-)?index-url[= ]https?://)[^/\s]+@}, "\\1")
         end
 
         sig { params(updated_content: String, original_content: String).returns(String) }
@@ -408,20 +422,29 @@ module Dependabot
           changed_hashes_deps = []
 
           new_matches.each do |mtch|
-            nm = mtch.named_captures["name"]
-            old_match = old_matches.find { |m| m.named_captures["name"] == nm }
+            old_match = matching_old_requirement(old_matches, mtch)
 
             next new_deps << mtch unless old_match
-            next unless old_match.named_captures["hashes"]
 
-            old_count = old_match.named_captures["hashes"].split("--hash").count
-            new_count = mtch.named_captures["hashes"].split("--hash").count
-            changed_hashes_deps << mtch if new_count < old_count
+            old_hashes = old_match.named_captures["hashes"]
+            new_hashes = mtch.named_captures["hashes"]
+            # `uv export` writes an entry without hashes when the package's index publishes none
+            next unless old_hashes && new_hashes
+
+            changed_hashes_deps << mtch if new_hashes.split("--hash").count < old_hashes.split("--hash").count
           end
 
           return [] if changed_hashes_deps.none?
 
           [*new_deps, *changed_hashes_deps]
+        end
+
+        # A package can be listed more than once, for example once per platform when each platform resolves from its
+        # own index, so compare with the entry for the same version before falling back to the first one of that name.
+        sig { params(old_matches: T::Array[MatchData], mtch: MatchData).returns(T.nilable(MatchData)) }
+        def matching_old_requirement(old_matches, mtch)
+          same_name = old_matches.select { |m| m.named_captures["name"] == mtch.named_captures["name"] }
+          same_name.find { |m| m.named_captures["version"] == mtch.named_captures["version"] } || same_name.first
         end
 
         sig { params(name: String, version: String, algorithm: String).returns(T::Array[String]) }
@@ -443,10 +466,8 @@ module Dependabot
               # Skip this index if helper returned nil (can happen with unavailable registries)
               next if helper_result.nil?
 
-              native_helper_hashes = T.cast(
-                helper_result,
-                T::Array[T::Hash[String, String]]
-              ).map { |h| "--hash=#{algorithm}:#{h['hash']}" }
+              native_helper_hashes = Python::DependencyHashes.from_helper_result(helper_result)
+                                                             .map { |hash| "--hash=#{algorithm}:#{hash}" }
 
               hashes.concat(native_helper_hashes)
             rescue SharedHelpers::HelperSubprocessFailed => e

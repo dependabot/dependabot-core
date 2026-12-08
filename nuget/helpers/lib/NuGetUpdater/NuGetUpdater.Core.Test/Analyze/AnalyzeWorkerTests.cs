@@ -1,16 +1,20 @@
+using System.Collections.Immutable;
 using System.Text;
 using System.Text.Json;
 
 using NuGet;
 using NuGet.Common;
 using NuGet.Configuration;
+using NuGet.Frameworks;
 using NuGet.Packaging.Core;
 using NuGet.Protocol;
 using NuGet.Protocol.Core.Types;
 using NuGet.Versioning;
 
 using NuGetUpdater.Core.Analyze;
+using NuGetUpdater.Core.Discover;
 using NuGetUpdater.Core.Run.ApiModel;
+using NuGetUpdater.Core.Test.Update;
 
 using Xunit;
 
@@ -18,6 +22,333 @@ namespace NuGetUpdater.Core.Test.Analyze;
 
 public partial class AnalyzeWorkerTests : AnalyzeWorkerTestBase
 {
+    [Fact]
+    public async Task FindsPeerUpdatesUsingCustomAssetTargetFallback()
+    {
+        var result = await AnalyzeRestoredFrameworkFallbackProjectAsync(
+            projectContent: """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0-windows</TargetFramework>
+                    <DisableImplicitAssetTargetFallback>true</DisableImplicitAssetTargetFallback>
+                    <AssetTargetFallback>net35</AssetTargetFallback>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="Some.Package" Version="1.0.0" />
+                    <PackageReference Include="Other.Package" Version="1.0.0" />
+                  </ItemGroup>
+                </Project>
+                """,
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net35", [("net35", [("Other.Package", "[1.0.0]")])]),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net35",
+                    [("net35", [("Other.Package", "[2.0.0]")]), ("net46", [("Other.Package", "[3.0.0]")])]),
+                MockNuGetPackage.CreateSimplePackage("Other.Package", "1.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Other.Package", "2.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Other.Package", "3.0.0", "net35"),
+            ]);
+
+        Assert.True(result.CanUpdate);
+        Assert.Equal("2.0.0", result.UpdatedVersion);
+        Assert.Equal("2.0.0", Assert.Single(result.UpdatedDependencies, dependency => dependency.Name == "Other.Package").Version);
+    }
+
+    [Fact]
+    public async Task FindsUpdatedVersionUsingRestoredFrameworkFallbacks()
+    {
+        var result = await AnalyzeRestoredFrameworkFallbackProjectAsync(
+            projectContent: """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0-windows</TargetFramework>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="Some.Package" Version="1.0.0" />
+                  </ItemGroup>
+                </Project>
+                """,
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "3.0.0", "net11.0"),
+            ]);
+
+        Assert.True(result.CanUpdate);
+        Assert.False(result.VersionComesFromMultiDependencyProperty);
+        Assert.Equal("2.0.0", result.UpdatedVersion);
+        Assert.Equal("2.0.0", Assert.Single(result.UpdatedDependencies).Version);
+    }
+
+    [Fact]
+    public async Task DoesNotUpdateWhenRestoredFrameworkFallbacksAreDisabled()
+    {
+        var result = await AnalyzeRestoredFrameworkFallbackProjectAsync(
+            projectContent: """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net10.0-windows</TargetFramework>
+                    <DisableImplicitAssetTargetFallback>true</DisableImplicitAssetTargetFallback>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <PackageReference Include="Some.Package" Version="1.0.0" />
+                  </ItemGroup>
+                </Project>
+                """,
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net10.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "3.0.0", "net11.0"),
+            ]);
+
+        Assert.False(result.CanUpdate);
+        Assert.False(result.VersionComesFromMultiDependencyProperty);
+        Assert.Equal("1.0.0", result.UpdatedVersion);
+        Assert.Empty(result.UpdatedDependencies);
+    }
+
+    [Fact]
+    public async Task FindsUpdatedSharedVersionUsingFrameworkFallbacks()
+    {
+        var evaluation = new EvaluationResult(EvaluationResultType.Success, "$(SomePackageVersion)", "1.0.0", "SomePackageVersion", ErrorMessage: null);
+        await TestAnalyzeAsync(
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "3.0.0", "net11.0"),
+                MockNuGetPackage.CreateSimplePackage("Other.Package", "1.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Other.Package", "2.0.0", "net35"),
+            ],
+            discovery: new()
+            {
+                Path = "/",
+                Projects =
+                [
+                    new()
+                    {
+                        FilePath = "project.csproj",
+                        TargetFrameworks = ["net10.0-windows"],
+                        TargetFrameworkFallbacks = ImmutableDictionary<string, TargetFrameworkFallback>.Empty.Add("net10.0-windows", new(["net461"], AssetTargetFallback: true)),
+                        Dependencies =
+                        [
+                            new("Some.Package", "1.0.0", DependencyType.PackageReference, EvaluationResult: evaluation, TargetFrameworks: ["net10.0-windows"]),
+                            new("Other.Package", "1.0.0", DependencyType.PackageReference, EvaluationResult: evaluation, TargetFrameworks: ["net10.0-windows"]),
+                        ],
+                        ImportedFiles = [],
+                        AdditionalFiles = [],
+                    },
+                ],
+            },
+            dependencyInfo: new()
+            {
+                Name = "Some.Package",
+                Version = "1.0.0",
+                IgnoredVersions = [],
+                IsVulnerable = false,
+                Vulnerabilities = [],
+            },
+            expectedResult: new()
+            {
+                UpdatedVersion = "2.0.0",
+                CanUpdate = true,
+                VersionComesFromMultiDependencyProperty = true,
+                UpdatedDependencies =
+                [
+                    new("Some.Package", "2.0.0", DependencyType.PackageReference, TargetFrameworks: ["net10.0-windows"]),
+                    new("Other.Package", "2.0.0", DependencyType.PackageReference, TargetFrameworks: ["net10.0-windows"]),
+                ],
+            });
+    }
+
+    [Fact]
+    public async Task DoesNotUpdateSharedVersionWithoutFrameworkFallbacks()
+    {
+        var evaluation = new EvaluationResult(EvaluationResultType.Success, "$(SomePackageVersion)", "1.0.0", "SomePackageVersion", ErrorMessage: null);
+        await TestAnalyzeAsync(
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net10.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "3.0.0", "net11.0"),
+                MockNuGetPackage.CreateSimplePackage("Other.Package", "1.0.0", "net10.0"),
+                MockNuGetPackage.CreateSimplePackage("Other.Package", "2.0.0", "net35"),
+            ],
+            discovery: new()
+            {
+                Path = "/",
+                Projects =
+                [
+                    new()
+                    {
+                        FilePath = "project.csproj",
+                        TargetFrameworks = ["net10.0-windows"],
+                        Dependencies =
+                        [
+                            new("Some.Package", "1.0.0", DependencyType.PackageReference, EvaluationResult: evaluation, TargetFrameworks: ["net10.0-windows"]),
+                            new("Other.Package", "1.0.0", DependencyType.PackageReference, EvaluationResult: evaluation, TargetFrameworks: ["net10.0-windows"]),
+                        ],
+                        ImportedFiles = [],
+                        AdditionalFiles = [],
+                    },
+                ],
+            },
+            dependencyInfo: new()
+            {
+                Name = "Some.Package",
+                Version = "1.0.0",
+                IgnoredVersions = [],
+                IsVulnerable = false,
+                Vulnerabilities = [],
+            },
+            expectedResult: new()
+            {
+                UpdatedVersion = "1.0.0",
+                CanUpdate = false,
+                VersionComesFromMultiDependencyProperty = true,
+                UpdatedDependencies = [],
+            });
+    }
+
+    [Fact]
+    public async Task DoesNotShareFrameworkFallbacksBetweenProjects()
+    {
+        var project = new ProjectDiscoveryResult
+        {
+            FilePath = "project.csproj",
+            TargetFrameworks = ["net10.0-windows"],
+            TargetFrameworkFallbacks = ImmutableDictionary<string, TargetFrameworkFallback>.Empty.Add("net10.0-windows", new(["net461"], AssetTargetFallback: true)),
+            Dependencies = [new("Some.Package", "1.0.0", DependencyType.PackageReference, TargetFrameworks: ["net10.0-windows"])],
+            ImportedFiles = [],
+            AdditionalFiles = [],
+        };
+        await TestAnalyzeAsync(
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net10.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "3.0.0", "net11.0"),
+            ],
+            discovery: new()
+            {
+                Path = "/",
+                Projects =
+                [
+                    project,
+                    project with
+                    {
+                        FilePath = "strict/strict.csproj",
+                        TargetFrameworkFallbacks = ImmutableDictionary<string, TargetFrameworkFallback>.Empty,
+                    },
+                ],
+            },
+            dependencyInfo: new()
+            {
+                Name = "Some.Package",
+                Version = "1.0.0",
+                IgnoredVersions = [],
+                IsVulnerable = false,
+                Vulnerabilities = [],
+            },
+            expectedResult: new()
+            {
+                UpdatedVersion = "1.0.0",
+                CanUpdate = false,
+                VersionComesFromMultiDependencyProperty = false,
+                UpdatedDependencies = [],
+            });
+    }
+
+    [Fact]
+    public async Task DoesNotShareFrameworkFallbacksWithTransitiveConsumersForSharedVersions()
+    {
+        var evaluation = new EvaluationResult(EvaluationResultType.Success, "$(SomePackageVersion)", "1.0.0", "SomePackageVersion", ErrorMessage: null);
+        var project = new ProjectDiscoveryResult
+        {
+            FilePath = "project.csproj",
+            TargetFrameworks = ["net10.0-windows"],
+            TargetFrameworkFallbacks = ImmutableDictionary<string, TargetFrameworkFallback>.Empty.Add("net10.0-windows", new(["net461"], AssetTargetFallback: true)),
+            Dependencies =
+            [
+                new("Some.Package", "1.0.0", DependencyType.PackageReference, EvaluationResult: evaluation, TargetFrameworks: ["net10.0-windows"]),
+                new("Other.Package", "1.0.0", DependencyType.PackageReference, EvaluationResult: evaluation, TargetFrameworks: ["net10.0-windows"]),
+            ],
+            ImportedFiles = [],
+            AdditionalFiles = [],
+        };
+        await TestAnalyzeAsync(
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net10.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "3.0.0", "net11.0"),
+                MockNuGetPackage.CreateSimplePackage("Other.Package", "1.0.0", "net35"),
+                MockNuGetPackage.CreateSimplePackage("Other.Package", "2.0.0", "net35"),
+            ],
+            discovery: new()
+            {
+                Path = "/",
+                Projects =
+                [
+                    project,
+                    project with
+                    {
+                        FilePath = "strict/strict.csproj",
+                        TargetFrameworkFallbacks = ImmutableDictionary<string, TargetFrameworkFallback>.Empty,
+                        ReferencedProjectPaths = ["../project.csproj"],
+                        Dependencies = [new("Some.Package", "1.0.0", DependencyType.Unknown, TargetFrameworks: ["net10.0-windows"], IsTopLevel: false)],
+                    },
+                ],
+            },
+            dependencyInfo: new()
+            {
+                Name = "Some.Package",
+                Version = "1.0.0",
+                IgnoredVersions = [],
+                IsVulnerable = false,
+                Vulnerabilities = [],
+            },
+            expectedResult: new()
+            {
+                UpdatedVersion = "1.0.0",
+                CanUpdate = false,
+                VersionComesFromMultiDependencyProperty = true,
+                UpdatedDependencies = [],
+            });
+    }
+
+    private static async Task<AnalysisResult> AnalyzeRestoredFrameworkFallbackProjectAsync(string projectContent, MockNuGetPackage[] packages)
+    {
+        using var directory = await TemporaryDirectory.CreateWithContentsAsync(("project.csproj", projectContent));
+        await UpdateWorkerTestBase.MockNuGetPackagesInDirectory(packages, directory.DirectoryPath);
+        var experiments = new ExperimentsManager();
+        var logger = new TestLogger();
+        var discoveryWorker = new DiscoveryWorker("TEST-JOB-ID", experiments, logger);
+        var discovery = await discoveryWorker.RunWithErrorHandlingAsync(directory.DirectoryPath, "/");
+        Assert.True(discovery.Error is null, JsonSerializer.Serialize(discovery.Error, AnalyzeWorker.SerializerOptions));
+        Assert.True(Assert.Single(discovery.Projects).IsSuccess);
+
+        var discoveryPath = Path.Combine(directory.DirectoryPath, "discovery.json");
+        await File.WriteAllTextAsync(discoveryPath, JsonSerializer.Serialize(discovery, AnalyzeWorker.SerializerOptions), TestContext.Current.CancellationToken);
+        var dependencyPath = Path.Combine(directory.DirectoryPath, "dependency.json");
+        await File.WriteAllTextAsync(dependencyPath, JsonSerializer.Serialize(new DependencyInfo
+        {
+            Name = "Some.Package",
+            Version = "1.0.0",
+            IgnoredVersions = [],
+            IsVulnerable = false,
+            Vulnerabilities = [],
+        }, AnalyzeWorker.SerializerOptions), TestContext.Current.CancellationToken);
+        var analyzeWorker = new AnalyzeWorker("TEST-JOB-ID", experiments, logger);
+
+        var result = await analyzeWorker.RunWithErrorHandlingAsync(directory.DirectoryPath, discoveryPath, dependencyPath);
+
+        Assert.Null(result.Error);
+        return result;
+    }
+
     [Fact]
     public async Task FindsUpdatedVersion()
     {
@@ -60,6 +391,109 @@ public partial class AnalyzeWorkerTests : AnalyzeWorkerTestBase
                 VersionComesFromMultiDependencyProperty = false,
                 UpdatedDependencies = [
                     new("Some.Package", "1.1.0", DependencyType.PackageReference, TargetFrameworks: ["net8.0"]),
+                ],
+            }
+        );
+    }
+
+    [Fact]
+    public async Task FindsCompatibleVersionAfterSkippingNewerIncompatibleVersion()
+    {
+        await TestAnalyzeAsync(
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "3.0.0", "net9.0"),
+            ],
+            discovery: new()
+            {
+                Path = "/",
+                Projects = [
+                    new()
+                    {
+                        FilePath = "./project.csproj",
+                        TargetFrameworks = ["net8.0"],
+                        Dependencies = [
+                            new("Some.Package", "1.0.0", DependencyType.PackageReference),
+                        ],
+                        ReferencedProjectPaths = [],
+                        ImportedFiles = [],
+                        AdditionalFiles = [],
+                    },
+                ],
+            },
+            dependencyInfo: new()
+            {
+                Name = "Some.Package",
+                Version = "1.0.0",
+                IgnoredVersions = [],
+                IsVulnerable = false,
+                Vulnerabilities = [],
+            },
+            expectedResult: new()
+            {
+                UpdatedVersion = "2.0.0",
+                CanUpdate = true,
+                VersionComesFromMultiDependencyProperty = false,
+                UpdatedDependencies = [
+                    new("Some.Package", "2.0.0", DependencyType.PackageReference, TargetFrameworks: ["net8.0"]),
+                ],
+            }
+        );
+    }
+
+    [Fact]
+    public async Task FindsLowestCompatibleVersionForSecurityUpdate()
+    {
+        await TestAnalyzeAsync(
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.1.0", "net9.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.2.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.3.0", "net8.0"),
+            ],
+            discovery: new()
+            {
+                Path = "/",
+                Projects = [
+                    new()
+                    {
+                        FilePath = "./project.csproj",
+                        TargetFrameworks = ["net8.0"],
+                        Dependencies = [
+                            new("Some.Package", "1.0.0", DependencyType.PackageReference),
+                        ],
+                        ReferencedProjectPaths = [],
+                        ImportedFiles = [],
+                        AdditionalFiles = [],
+                    },
+                ],
+            },
+            dependencyInfo: new()
+            {
+                Name = "Some.Package",
+                Version = "1.0.0",
+                IgnoredVersions = [],
+                IsVulnerable = true,
+                Vulnerabilities = [
+                    new()
+                    {
+                        DependencyName = "Some.Package",
+                        PackageManager = "nuget",
+                        VulnerableVersions = [Requirement.Parse("= 1.0.0")],
+                        SafeVersions = [Requirement.Parse(">= 1.1.0")],
+                    },
+                ],
+            },
+            expectedResult: new()
+            {
+                UpdatedVersion = "1.2.0",
+                CanUpdate = true,
+                VersionComesFromMultiDependencyProperty = false,
+                UpdatedDependencies = [
+                    new("Some.Package", "1.2.0", DependencyType.PackageReference, TargetFrameworks: ["net8.0"]),
                 ],
             }
         );
@@ -113,6 +547,113 @@ public partial class AnalyzeWorkerTests : AnalyzeWorkerTestBase
                     new("Some.Package", "4.9.2", DependencyType.PackageReference, TargetFrameworks: ["net8.0"]),
                     new("Some.Transitive.Dependency", "4.9.2", DependencyType.Unknown, TargetFrameworks: ["net8.0"]),
                 ],
+            }
+        );
+    }
+
+    [Fact]
+    public async Task FindsLaterUpdatedVersionWhenEarlierVersionHasMissingTransitiveDependency()
+    {
+        await TestAnalyzeAsync(
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.1.0", "net8.0", [(null, [("Missing.Transitive.Dependency", "1.0.0")])]),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.2.0", "net8.0"),
+            ],
+            discovery: new()
+            {
+                Path = "/",
+                Projects = [
+                    new()
+                    {
+                        FilePath = "./project.csproj",
+                        TargetFrameworks = ["net8.0"],
+                        Dependencies = [
+                            new("Some.Package", "1.0.0", DependencyType.PackageReference),
+                        ],
+                        ReferencedProjectPaths = [],
+                        ImportedFiles = [],
+                        AdditionalFiles = [],
+                    },
+                ],
+            },
+            dependencyInfo: new()
+            {
+                Name = "Some.Package",
+                Version = "1.0.0",
+                IgnoredVersions = [],
+                IsVulnerable = true,
+                Vulnerabilities = [
+                    new()
+                    {
+                        DependencyName = "Some.Package",
+                        PackageManager = "nuget",
+                        VulnerableVersions = [Requirement.Parse("= 1.0.0")],
+                        SafeVersions = [Requirement.Parse(">= 1.1.0")],
+                    },
+                ],
+            },
+            expectedResult: new()
+            {
+                UpdatedVersion = "1.2.0",
+                CanUpdate = true,
+                VersionComesFromMultiDependencyProperty = false,
+                UpdatedDependencies = [
+                    new("Some.Package", "1.2.0", DependencyType.PackageReference, TargetFrameworks: ["net8.0"]),
+                ],
+            }
+        );
+    }
+
+    [Fact]
+    public async Task ReturnsUpToDateWhenAllUpdatedVersionsHaveMissingTransitiveDependencies()
+    {
+        await TestAnalyzeAsync(
+            packages:
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.1.0", "net8.0", [(null, [("Missing.Transitive.Dependency", "1.0.0")])]),
+            ],
+            discovery: new()
+            {
+                Path = "/",
+                Projects = [
+                    new()
+                    {
+                        FilePath = "./project.csproj",
+                        TargetFrameworks = ["net8.0"],
+                        Dependencies = [
+                            new("Some.Package", "1.0.0", DependencyType.PackageReference),
+                        ],
+                        ReferencedProjectPaths = [],
+                        ImportedFiles = [],
+                        AdditionalFiles = [],
+                    },
+                ],
+            },
+            dependencyInfo: new()
+            {
+                Name = "Some.Package",
+                Version = "1.0.0",
+                IgnoredVersions = [],
+                IsVulnerable = true,
+                Vulnerabilities = [
+                    new()
+                    {
+                        DependencyName = "Some.Package",
+                        PackageManager = "nuget",
+                        VulnerableVersions = [Requirement.Parse("= 1.0.0")],
+                        SafeVersions = [Requirement.Parse(">= 1.1.0")],
+                    },
+                ],
+            },
+            expectedResult: new()
+            {
+                UpdatedVersion = "1.0.0",
+                CanUpdate = false,
+                VersionComesFromMultiDependencyProperty = false,
+                UpdatedDependencies = [],
             }
         );
     }
@@ -1373,6 +1914,445 @@ public partial class AnalyzeWorkerTests : AnalyzeWorkerTestBase
     }
 
     [Fact]
+    public async Task CandidatePackageIsDownloadedOnceDuringVersionSelection()
+    {
+        var packageDownloadCount = 0;
+        var packageId = "Some.Package.SingleCompatibilityCheck";
+        var packageIdLower = packageId.ToLowerInvariant();
+        var packageBytes = MockNuGetPackage.CreateSimplePackage(packageId, "1.1.0", "net8.0").GetZipStream().ReadAllBytes();
+
+        (int, byte[]) TestHttpHandler(string uriString)
+        {
+            var uri = new Uri(uriString, UriKind.Absolute);
+            var baseUrl = $"{uri.Scheme}://{uri.Host}:{uri.Port}";
+            if (uri.AbsolutePath == $"/download/{packageIdLower}/1.1.0/{packageIdLower}.1.1.0.nupkg")
+            {
+                Interlocked.Increment(ref packageDownloadCount);
+                return (200, packageBytes);
+            }
+
+            return uri.PathAndQuery switch
+            {
+                "/index.json" => (200, Encoding.UTF8.GetBytes($$"""
+                    {
+                        "version": "3.0.0",
+                        "resources": [
+                            {
+                                "@id": "{{baseUrl}}/download",
+                                "@type": "PackageBaseAddress/3.0.0"
+                            },
+                            {
+                                "@id": "{{baseUrl}}/registrations",
+                                "@type": "RegistrationsBaseUrl"
+                            }
+                        ]
+                    }
+                    """)),
+                var path when path == $"/registrations/{packageIdLower}/index.json" => (200, Encoding.UTF8.GetBytes("""
+                    {
+                        "count": 1,
+                        "items": [
+                            {
+                                "lower": "1.0.0",
+                                "upper": "1.1.0",
+                                "items": [
+                                    {
+                                        "catalogEntry": {
+                                            "listed": true,
+                                            "version": "1.0.0"
+                                        }
+                                    },
+                                    {
+                                        "catalogEntry": {
+                                            "listed": true,
+                                            "version": "1.1.0"
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                    """)),
+                var path when path == $"/download/{packageIdLower}/index.json" => (200, Encoding.UTF8.GetBytes("""
+                    {
+                        "versions": [
+                            "1.0.0",
+                            "1.1.0"
+                        ]
+                    }
+                    """)),
+                _ => (404, Encoding.UTF8.GetBytes("{}")),
+            };
+        }
+
+        using var http = TestHttpServer.CreateTestServer(TestHttpHandler);
+        using var tempDir = await TemporaryDirectory.CreateWithContentsAsync(
+            ("NuGet.Config", $"""
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="private_feed" value="{http.BaseUrl.TrimEnd('/')}/index.json" allowInsecureConnections="true" />
+                  </packageSources>
+                </configuration>
+                """)
+        );
+        var dependencyInfo = new DependencyInfo()
+        {
+            Name = packageId,
+            Version = "1.0.0",
+            IsVulnerable = false,
+            IgnoredVersions = [],
+            Vulnerabilities = [],
+        };
+        var logger = new TestLogger();
+        var nugetContext = new NuGetContext(tempDir.DirectoryPath);
+
+        var versionResult = await VersionFinder.GetCandidateVersionsAsync(
+            dependencyInfo,
+            DateTimeOffset.UtcNow,
+            nugetContext,
+            logger,
+            CancellationToken.None);
+        Assert.Equal(0, packageDownloadCount);
+
+        var selectedVersion = await AnalyzeWorker.FindUpdatedVersionAsync(
+            ImmutableHashSet.Create(packageId),
+            dependencyInfo,
+            versionResult,
+            [NuGetFramework.Parse("net8.0")],
+            findLowestVersion: false,
+            DateTimeOffset.UtcNow,
+            nugetContext,
+            logger,
+            candidateValidator: null,
+            CancellationToken.None);
+
+        Assert.Equal(NuGetVersion.Parse("1.1.0"), selectedVersion);
+        Assert.Equal(1, packageDownloadCount);
+    }
+
+    [Fact]
+    public async Task CandidatePackageInJobCacheIsReusedAfterSourceDiscovery()
+    {
+        var packageDownloadCount = 0;
+        var packageId = "Some.Package.CachedCompatibilityCheck";
+        var packageIdLower = packageId.ToLowerInvariant();
+
+        (int, byte[]) TestHttpHandler(string uriString)
+        {
+            var uri = new Uri(uriString, UriKind.Absolute);
+            var baseUrl = $"{uri.Scheme}://{uri.Host}:{uri.Port}";
+            if (uri.AbsolutePath.EndsWith(".nupkg", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref packageDownloadCount);
+                return (404, Array.Empty<byte>());
+            }
+
+            return uri.PathAndQuery switch
+            {
+                "/index.json" => (200, Encoding.UTF8.GetBytes($$"""
+                    {
+                        "version": "3.0.0",
+                        "resources": [
+                            {
+                                "@id": "{{baseUrl}}/download",
+                                "@type": "PackageBaseAddress/3.0.0"
+                            },
+                            {
+                                "@id": "{{baseUrl}}/registrations",
+                                "@type": "RegistrationsBaseUrl"
+                            }
+                        ]
+                    }
+                    """)),
+                var path when path == $"/registrations/{packageIdLower}/index.json" => (200, Encoding.UTF8.GetBytes("""
+                    {
+                        "count": 1,
+                        "items": [
+                            {
+                                "lower": "1.0.0",
+                                "upper": "1.1.0",
+                                "items": [
+                                    {
+                                        "catalogEntry": {
+                                            "listed": true,
+                                            "version": "1.0.0"
+                                        }
+                                    },
+                                    {
+                                        "catalogEntry": {
+                                            "listed": true,
+                                            "version": "1.1.0"
+                                        }
+                                    }
+                                ]
+                            }
+                        ]
+                    }
+                    """)),
+                var path when path == $"/download/{packageIdLower}/index.json" => (200, Encoding.UTF8.GetBytes("""
+                    {
+                        "versions": [
+                            "1.0.0",
+                            "1.1.0"
+                        ]
+                    }
+                    """)),
+                _ => (404, Encoding.UTF8.GetBytes("{}")),
+            };
+        }
+
+        using var http = TestHttpServer.CreateTestServer(TestHttpHandler);
+        using var tempDir = await TemporaryDirectory.CreateWithContentsAsync(
+            ("NuGet.Config", $"""
+                <configuration>
+                  <packageSources>
+                    <clear />
+                    <add key="private_feed" value="{http.BaseUrl.TrimEnd('/')}/index.json" allowInsecureConnections="true" />
+                  </packageSources>
+                </configuration>
+                """)
+        );
+        var dependencyInfo = new DependencyInfo()
+        {
+            Name = packageId,
+            Version = "1.0.0",
+            IsVulnerable = false,
+            IgnoredVersions = [],
+            Vulnerabilities = [],
+        };
+        var logger = new TestLogger();
+        var nugetContext = new NuGetContext(tempDir.DirectoryPath);
+        foreach (var version in new[] { "1.0.0", "1.1.0" })
+        {
+            var package = MockNuGetPackage.CreateSimplePackage(packageId, version, "net8.0");
+            var identity = new PackageIdentity(packageId, NuGetVersion.Parse(version));
+            var packagePath = CompatibilityChecker.GetPackagePath(identity, nugetContext);
+            using var packageStream = package.GetZipStream();
+            using var cacheStream = File.Create(packagePath);
+            packageStream.CopyTo(cacheStream);
+        }
+
+        // Candidate discovery confirms that the version is available from an allowed source.
+        var versionResult = await VersionFinder.GetCandidateVersionsAsync(
+            dependencyInfo,
+            DateTimeOffset.UtcNow,
+            nugetContext,
+            logger,
+            CancellationToken.None);
+        Assert.Contains(NuGetVersion.Parse("1.1.0"), versionResult.GetVersions());
+
+        // Compatibility inspection can then reuse the package archive already downloaded during this job.
+        var selectedVersion = await AnalyzeWorker.FindUpdatedVersionAsync(
+            ImmutableHashSet.Create(packageId),
+            dependencyInfo,
+            versionResult,
+            [NuGetFramework.Parse("net8.0")],
+            findLowestVersion: false,
+            DateTimeOffset.UtcNow,
+            nugetContext,
+            logger,
+            candidateValidator: null,
+            CancellationToken.None);
+
+        Assert.Equal(NuGetVersion.Parse("1.1.0"), selectedVersion);
+        Assert.Equal(0, packageDownloadCount);
+    }
+
+    [Fact]
+    public async Task SharedPropertyVersionRequiresEveryPackageToBeCompatible()
+    {
+        using var tempDir = new TemporaryDirectory();
+        await UpdateWorkerTestBase.MockNuGetPackagesInDirectory(
+            [
+                MockNuGetPackage.CreateSimplePackage("Package.A", "1.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Package.A", "2.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Package.A", "3.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Package.B", "1.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Package.B", "2.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Package.B", "3.0.0", "net9.0"),
+            ],
+            tempDir.DirectoryPath);
+        var source = new PackageSource(Path.Join(tempDir.DirectoryPath, "nuget_feed"));
+        var versionResult = new VersionResult(NuGetVersion.Parse("1.0.0"));
+        versionResult.Add(source, NuGetVersion.Parse("2.0.0"));
+        versionResult.Add(source, NuGetVersion.Parse("3.0.0"));
+        var nugetContext = new NuGetContext(tempDir.DirectoryPath);
+        var dependencyInfo = new DependencyInfo
+        {
+            Name = "Package.A",
+            Version = "1.0.0",
+            IsVulnerable = false,
+            IgnoredVersions = [],
+            Vulnerabilities = [],
+        };
+
+        var selectedVersion = await AnalyzeWorker.FindUpdatedVersionAsync(
+            ImmutableHashSet.Create("Package.A", "Package.B"),
+            dependencyInfo,
+            versionResult,
+            [NuGetFramework.Parse("net8.0")],
+            findLowestVersion: false,
+            DateTimeOffset.UtcNow,
+            nugetContext,
+            new TestLogger(),
+            candidateValidator: null,
+            CancellationToken.None);
+
+        Assert.Equal(NuGetVersion.Parse("2.0.0"), selectedVersion);
+    }
+
+    [Fact]
+    public async Task CurrentIncompatiblePackageStillRequiresCompatiblePrimaryCandidate()
+    {
+        using var tempDir = new TemporaryDirectory();
+        await UpdateWorkerTestBase.MockNuGetPackagesInDirectory(
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net9.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "3.0.0", "net9.0"),
+            ],
+            tempDir.DirectoryPath);
+        var source = new PackageSource(Path.Join(tempDir.DirectoryPath, "nuget_feed"));
+        var versionResult = new VersionResult(NuGetVersion.Parse("1.0.0"));
+        versionResult.Add(source, NuGetVersion.Parse("2.0.0"));
+        versionResult.Add(source, NuGetVersion.Parse("3.0.0"));
+        var nugetContext = new NuGetContext(tempDir.DirectoryPath);
+        var dependencyInfo = new DependencyInfo
+        {
+            Name = "Some.Package",
+            Version = "1.0.0",
+            IsVulnerable = false,
+            IgnoredVersions = [],
+            Vulnerabilities = [],
+        };
+
+        var selectedVersion = await AnalyzeWorker.FindUpdatedVersionAsync(
+            ImmutableHashSet.Create("Some.Package"),
+            dependencyInfo,
+            versionResult,
+            [NuGetFramework.Parse("net8.0")],
+            findLowestVersion: false,
+            DateTimeOffset.UtcNow,
+            nugetContext,
+            new TestLogger(),
+            candidateValidator: null,
+            CancellationToken.None);
+
+        Assert.Equal(NuGetVersion.Parse("2.0.0"), selectedVersion);
+    }
+
+    [Fact]
+    public async Task CachedSiblingPackageMustBeAvailableFromAnAllowedSource()
+    {
+        using var tempDir = new TemporaryDirectory();
+        await UpdateWorkerTestBase.MockNuGetPackagesInDirectory(
+            [
+                MockNuGetPackage.CreateSimplePackage("Package.A", "1.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Package.A", "2.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Package.A", "3.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Package.B", "1.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Package.B", "2.0.0", "net8.0"),
+            ],
+            tempDir.DirectoryPath);
+        var nugetContext = new NuGetContext(tempDir.DirectoryPath);
+        var cachedSibling = MockNuGetPackage.CreateSimplePackage("Package.B", "3.0.0", "net8.0");
+        var cachedSiblingPath = CompatibilityChecker.GetPackagePath(
+            new PackageIdentity("Package.B", NuGetVersion.Parse("3.0.0")),
+            nugetContext);
+        using (var packageStream = cachedSibling.GetZipStream())
+        using (var cacheStream = File.Create(cachedSiblingPath))
+        {
+            packageStream.CopyTo(cacheStream);
+        }
+
+        var source = nugetContext.PackageSources.Single();
+        var versionResult = new VersionResult(NuGetVersion.Parse("1.0.0"));
+        versionResult.Add(source, NuGetVersion.Parse("2.0.0"));
+        versionResult.Add(source, NuGetVersion.Parse("3.0.0"));
+        var dependencyInfo = new DependencyInfo
+        {
+            Name = "Package.A",
+            Version = "1.0.0",
+            IsVulnerable = false,
+            IgnoredVersions = [],
+            Vulnerabilities = [],
+        };
+
+        var selectedVersion = await AnalyzeWorker.FindUpdatedVersionAsync(
+            ImmutableHashSet.Create("Package.A", "Package.B"),
+            dependencyInfo,
+            versionResult,
+            [NuGetFramework.Parse("net8.0")],
+            findLowestVersion: false,
+            DateTimeOffset.UtcNow,
+            nugetContext,
+            new TestLogger(),
+            candidateValidator: null,
+            CancellationToken.None);
+
+        Assert.Equal(NuGetVersion.Parse("2.0.0"), selectedVersion);
+    }
+
+    [Fact]
+    public async Task IncompatibleCandidateDoesNotRequestCooldownMetadata()
+    {
+        using var tempDir = new TemporaryDirectory();
+        await UpdateWorkerTestBase.MockNuGetPackagesInDirectory(
+            [
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "1.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "2.0.0", "net8.0"),
+                MockNuGetPackage.CreateSimplePackage("Some.Package", "3.0.0", "net9.0"),
+            ],
+            tempDir.DirectoryPath);
+        var packageMetadataResource = new SelectivePackageMetadataResource(
+            NuGetVersion.Parse("3.0.0"));
+        var providers = new INuGetResourceProvider[]
+        {
+            new TestResourceProvider<PackageMetadataResource>(packageMetadataResource),
+        }.Concat(Repository.Provider.GetCoreV3().Select(provider => provider.Value));
+        using var nugetContext = new NuGetContext(
+            tempDir.DirectoryPath,
+            sourceRepositoryFactory: source => new SourceRepository(source, providers));
+        var dependencyInfo = new DependencyInfo
+        {
+            Name = "Some.Package",
+            Version = "1.0.0",
+            IsVulnerable = false,
+            IgnoredVersions = [],
+            Vulnerabilities = [],
+            Cooldown = new Cooldown
+            {
+                DefaultDays = 1,
+                Include = ["Some.Package"],
+                Exclude = [],
+            },
+        };
+        var currentTime = DateTimeOffset.UtcNow;
+        var versionResult = await VersionFinder.GetCandidateVersionsAsync(
+            dependencyInfo,
+            currentTime,
+            nugetContext,
+            new TestLogger(),
+            CancellationToken.None);
+
+        var selectedVersion = await AnalyzeWorker.FindUpdatedVersionAsync(
+            ImmutableHashSet.Create("Some.Package"),
+            dependencyInfo,
+            versionResult,
+            [NuGetFramework.Parse("net8.0")],
+            findLowestVersion: false,
+            currentTime,
+            nugetContext,
+            new TestLogger(),
+            candidateValidator: null,
+            CancellationToken.None);
+
+        Assert.Equal(NuGetVersion.Parse("2.0.0"), selectedVersion);
+        Assert.Equal(["2.0.0"], packageMetadataResource.RequestedVersions);
+    }
+
+    [Fact]
     public async Task NuGetSourceDoesNotExist()
     {
         // this test simulates a `NuGet.Config` that points to an internal-only domain that dependabot doesn't have access to
@@ -1535,7 +2515,71 @@ public partial class AnalyzeWorkerTests : AnalyzeWorkerTestBase
         Assert.Equal(expectedUrl.ToString(), infoUrl);
     }
 
-    private static async Task<NuGetContext> CreateNuGetContextAsync(DownloadResource? downloadResource, Uri projectUrl)
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompletedPackageInfoLookupsAreCached(bool hasUrl)
+    {
+        var requestCount = 0;
+        var expectedUrl = hasUrl ? new Uri("https://example.com/package") : null;
+        using var context = await CreateNuGetContextAsync(null, expectedUrl, (_, _) =>
+        {
+            requestCount++;
+            return Task.CompletedTask;
+        });
+
+        var first = await context.GetPackageInfoUrlAsync("Some.Package", "1.0.0", TestContext.Current.CancellationToken);
+        var second = await context.GetPackageInfoUrlAsync("some.package", "1.0.0", TestContext.Current.CancellationToken);
+
+        Assert.Equal(expectedUrl?.ToString(), first);
+        Assert.Equal(first, second);
+        Assert.Equal(1, requestCount);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FailedPackageInfoLookupsAreRetried(bool cancel)
+    {
+        var requestCount = 0;
+        using var cancellationSource = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var expectedUrl = new Uri("https://example.com/package");
+        using var context = await CreateNuGetContextAsync(null, expectedUrl, (_, token) =>
+        {
+            if (++requestCount == 1)
+            {
+                if (cancel)
+                {
+                    cancellationSource.Cancel();
+                    token.ThrowIfCancellationRequested();
+                }
+
+                throw new HttpRequestException("Package metadata is unavailable.");
+            }
+
+            return Task.CompletedTask;
+        });
+        var first = context.GetPackageInfoUrlAsync("Some.Package", "1.0.0", cancellationSource.Token);
+        if (cancel)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => first);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<HttpRequestException>(() => first);
+        }
+
+        var second = await context.GetPackageInfoUrlAsync("Some.Package", "1.0.0", TestContext.Current.CancellationToken);
+        var third = await context.GetPackageInfoUrlAsync("Some.Package", "1.0.0", TestContext.Current.CancellationToken);
+        Assert.Equal(expectedUrl.ToString(), second);
+        Assert.Equal(second, third);
+        Assert.Equal(2, requestCount);
+    }
+
+    private static async Task<NuGetContext> CreateNuGetContextAsync(
+        DownloadResource? downloadResource,
+        Uri? projectUrl,
+        Func<PackageIdentity, CancellationToken, Task>? beforeGetMetadata = null)
     {
         using var tempDir = await TemporaryDirectory.CreateWithContentsAsync(
             ("NuGet.Config", """
@@ -1555,7 +2599,7 @@ public partial class AnalyzeWorkerTests : AnalyzeWorkerTestBase
                 [
                     new TestResourceProvider<MetadataResource>(new TestMetadataResource()),
                     new TestResourceProvider<DownloadResource>(downloadResource),
-                    new TestResourceProvider<PackageMetadataResource>(new TestPackageMetadataResource(projectUrl)),
+                    new TestResourceProvider<PackageMetadataResource>(new TestPackageMetadataResource(projectUrl, beforeGetMetadata)),
                 ]));
     }
 
@@ -1615,7 +2659,9 @@ public partial class AnalyzeWorkerTests : AnalyzeWorkerTestBase
             CancellationToken token) => Task.FromResult(result);
     }
 
-    private sealed class TestPackageMetadataResource(Uri projectUrl) : PackageMetadataResource
+    private sealed class TestPackageMetadataResource(
+        Uri? projectUrl,
+        Func<PackageIdentity, CancellationToken, Task>? beforeGetMetadata = null) : PackageMetadataResource
     {
         public override Task<IEnumerable<IPackageSearchMetadata>> GetMetadataAsync(
             string packageId,
@@ -1625,16 +2671,57 @@ public partial class AnalyzeWorkerTests : AnalyzeWorkerTestBase
             NuGet.Common.ILogger log,
             CancellationToken token) => Task.FromResult<IEnumerable<IPackageSearchMetadata>>([]);
 
+        public override async Task<IPackageSearchMetadata> GetMetadataAsync(
+            PackageIdentity package,
+            SourceCacheContext sourceCacheContext,
+            NuGet.Common.ILogger log,
+            CancellationToken token)
+        {
+            if (beforeGetMetadata is not null)
+            {
+                await beforeGetMetadata(package, token);
+            }
+
+            return new PackageSearchMetadataBuilder.ClonedPackageSearchMetadata
+            {
+                Identity = package,
+                ProjectUrl = projectUrl,
+            };
+        }
+    }
+
+    private sealed class SelectivePackageMetadataResource(NuGetVersion failingVersion) : PackageMetadataResource
+    {
+        private readonly List<string> _requestedVersions = [];
+
+        public ImmutableArray<string> RequestedVersions => [.. _requestedVersions];
+
+        public override Task<IEnumerable<IPackageSearchMetadata>> GetMetadataAsync(
+            string packageId,
+            bool includePrerelease,
+            bool includeUnlisted,
+            SourceCacheContext sourceCacheContext,
+            NuGet.Common.ILogger log,
+            CancellationToken token) => throw new NotImplementedException();
+
         public override Task<IPackageSearchMetadata> GetMetadataAsync(
             PackageIdentity package,
             SourceCacheContext sourceCacheContext,
             NuGet.Common.ILogger log,
-            CancellationToken token) =>
-            Task.FromResult<IPackageSearchMetadata>(
+            CancellationToken token)
+        {
+            _requestedVersions.Add(package.Version.ToString());
+            if (package.Version == failingVersion)
+            {
+                throw new InvalidDataException("Metadata should not be requested for an incompatible candidate.");
+            }
+
+            return Task.FromResult<IPackageSearchMetadata>(
                 new PackageSearchMetadataBuilder.ClonedPackageSearchMetadata
                 {
                     Identity = package,
-                    ProjectUrl = projectUrl,
+                    Published = DateTimeOffset.UtcNow.AddDays(-2),
                 });
+        }
     }
 }

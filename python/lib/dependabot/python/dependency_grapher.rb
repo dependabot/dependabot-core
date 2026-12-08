@@ -12,6 +12,7 @@ require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/pipenv_runner"
+require "dependabot/python/requirement_references"
 require "dependabot/python/shared_file_fetcher"
 require "toml-rb"
 
@@ -19,6 +20,7 @@ module Dependabot
   module Python
     class DependencyGrapher < Dependabot::DependencyGraphers::Base
       require_relative "dependency_grapher/lockfile_generator"
+      require_relative "dependency_grapher/poetry_lock_resolver"
       require_relative "dependency_grapher/requirements_layers"
 
       sig { override.returns(Dependabot::DependencyFile) }
@@ -63,7 +65,20 @@ module Dependabot
           generate_ephemeral_lockfile!
           emit_missing_lockfile_warning! if @ephemeral_lockfile_generated
         end
+
+        # Graphs report what each manifest installs, and pip installs only what a `-c` target pins, not the rest of it.
+        # Checked last, as the package manager is memoised and must see any generated lockfile.
+        file_parser.options[:requirement_roots] = true if supports_layering?
         super
+      end
+
+      # Poetry can lock one package at several versions, each behind its own environment marker, so we report every
+      # locked version instead of the single version per package name that the file parser selects.
+      sig { override.returns(T::Hash[String, Dependabot::DependencyGraphers::ResolvedDependency]) }
+      def resolved_dependencies
+        prepare! unless prepared
+        with_subdependencies = !errored_fetching_subdependencies
+        poetry_lock_resolver&.resolved_dependencies(@dependencies, with_subdependencies:) { |d| build_purl(d) } || super
       end
 
       # Layering is specific to pip / pip-compile for Python.
@@ -174,11 +189,10 @@ module Dependabot
       end
 
       # Resolves the `.txt` files referenced from a requirements file via `-r`/`-c`, returning their names
-      # relative to the repo (matching the fetched DependencyFile names) so we can retain them. Delegates to
-      # RequirementsLayers.referenced_paths so grouping and the bystander filter resolve references identically.
+      # relative to the repo (matching the fetched DependencyFile names) so we can retain them.
       sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
       def referenced_txt_names(file)
-        RequirementsLayers.referenced_paths(file).select { |path| path.end_with?(".txt") }
+        RequirementReferences.paths(file).select { |path| path.end_with?(".txt") }
       end
 
       sig { returns(T::Boolean) }
@@ -209,6 +223,20 @@ module Dependabot
         !parsed.dig("tool", "poetry").nil?
       rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
         false
+      end
+
+      # A lockfile or manifest that we cannot read degrades the graph to the parsed versions instead of failing the
+      # job. These are the errors that the readers raise for invalid TOML and for invalid structure.
+      sig { returns(T.nilable(PoetryLockResolver)) }
+      def poetry_lock_resolver
+        return unless python_package_manager == PoetryPackageManager::NAME
+
+        PoetryLockResolver.for_project(lockfile: poetry_lock, manifest: pyproject_toml)
+      rescue Dependabot::DependencyFileNotParseable, TypeError => e
+        errored_fetching_subdependencies!
+        @subdependency_error = e
+        Dependabot.logger.error("Error reading poetry.lock for locked versions: #{e.message}")
+        nil
       end
 
       sig { returns(String) }
@@ -282,29 +310,9 @@ module Dependabot
 
       sig { returns(T::Hash[String, T::Array[String]]) }
       def fetch_package_relationships
-        case python_package_manager
-        when PoetryPackageManager::NAME
-          poetry_lock ? fetch_poetry_lock_relationships : {}
-        when PipenvPackageManager::NAME
-          pipfile_lock ? fetch_pipfile_lock_relationships : {}
-        else
-          {}
-        end
-      end
+        return {} unless python_package_manager == PipenvPackageManager::NAME && pipfile_lock
 
-      sig { returns(T::Hash[String, T::Array[String]]) }
-      def fetch_poetry_lock_relationships
-        TomlRB.parse(T.must(poetry_lock).content).fetch("package", []).each_with_object({}) do |pkg, rels|
-          next unless pkg.is_a?(Hash) && pkg["name"].is_a?(String)
-
-          parent = NameNormaliser.normalise(pkg["name"])
-          deps = pkg["dependencies"]
-          deps = {} unless deps.is_a?(Hash)
-          children = deps.keys.map { |name| NameNormaliser.normalise(name) }
-          rels[parent] = children
-        end
-      rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
-        raise Dependabot::DependencyFileNotParseable, T.must(poetry_lock).name
+        fetch_pipfile_lock_relationships
       end
 
       sig { returns(T::Hash[String, T::Array[String]]) }
@@ -404,7 +412,7 @@ module Dependabot
       def language_version_manager
         @language_version_manager ||= T.let(
           LanguageVersionManager.new(
-            python_requirement_parser: python_requirement_parser
+            python_requirement_parser: python_requirement_parser, highest_for_major_version: true
           ),
           T.nilable(LanguageVersionManager)
         )

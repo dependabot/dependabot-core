@@ -1,4 +1,4 @@
-# typed: false
+# typed: true
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -183,7 +183,7 @@ RSpec.describe Dependabot::Docker::FileParser do
       end
     end
 
-    context "with a FROM line written by a nutcase" do
+    context "with a mixed-case FROM instruction" do
       let(:dockerfile_fixture_name) { "case" }
 
       describe "the first dependency" do
@@ -1338,6 +1338,16 @@ RSpec.describe Dependabot::Docker::FileParser do
       let(:helmfile_fixture_name) { "no-tag.yaml" }
 
       its(:length) { is_expected.to eq(0) }
+    end
+
+    context "with templated tags" do
+      let(:helmfile_fixture_name) { "templated-tags.yaml" }
+
+      it "ignores tags that require Helm template rendering" do
+        expect(dependencies.map { |dependency| [dependency.name, dependency.version] }).to eq(
+          [["busybox", "1.36.1"]]
+        )
+      end
     end
 
     context "with no registry" do
