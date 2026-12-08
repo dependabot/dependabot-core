@@ -1,0 +1,7 @@
+{
+  "name": "dependabot/test-project",
+  "require": {
+    "monolog/monolog": "1.0.1",
+    "symfony/polyfill-mbstring": []
+  }
+}

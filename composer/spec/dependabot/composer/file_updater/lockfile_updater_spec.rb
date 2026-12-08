@@ -64,6 +64,48 @@ RSpec.describe Dependabot::Composer::FileUpdater::LockfileUpdater do
       JSON.parse(raw).to_json
     end
 
+    context "when a manifest requirement is not a string" do
+      let(:project_name) { "non_string_requirement_with_lockfile" }
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess) do |**options|
+          case options.fetch(:function)
+          when "get_content_hash"
+            "updated-content-hash"
+          when "update"
+            { "composer.lock" => files.find { |file| file.name == "composer.lock" }.content }
+          else
+            raise "Unexpected helper function: #{options.fetch(:function)}"
+          end
+        end
+      end
+
+      it "skips the requirement when locking git dependencies" do
+        expect(updated_lockfile_content).to include('"content-hash":"updated-content-hash"')
+      end
+    end
+
+    context "when a lockfile dependency section is null" do
+      let(:project_name) { "null_dependency_section_with_dev_requirement" }
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess) do |**options|
+          case options.fetch(:function)
+          when "get_content_hash"
+            "updated-content-hash"
+          when "update"
+            { "composer.lock" => files.find { |file| file.name == "composer.lock" }.content }
+          else
+            raise "Unexpected helper function: #{options.fetch(:function)}"
+          end
+        end
+      end
+
+      it "treats the section as empty when locking git dependencies" do
+        expect(updated_lockfile_content).to include('"content-hash":"updated-content-hash"')
+      end
+    end
+
     it "has details of the updated item" do
       expect(updated_lockfile_content).to include("\"version\":\"1.22.1\"")
     end
