@@ -1615,6 +1615,235 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
+    context "when the selected release is older than a floating version ref" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:ignored_versions) { [">= 3"] }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "2.7.0",
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "actions/checkout@v3" },
+            source: {
+              type: "git",
+              url: "https://github.com/actions/checkout",
+              ref: "v3",
+              branch: nil
+            }
+          }, {
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "actions/checkout@ee0669bd1cc54295c223e0bb666b733df41de1c5" },
+            source: {
+              type: "git",
+              url: "https://github.com/actions/checkout",
+              ref: "ee0669bd1cc54295c223e0bb666b733df41de1c5",
+              branch: nil
+            }
+          }]
+        )
+      end
+
+      it "keeps the floating ref instead of downgrading it" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
+      end
+
+      it "keeps a SHA pinned to a newer release" do
+        dependency.requirements.last[:source][:ref] = "8e5e7e5ab8b370d6c329ec480221332ada57f0ab"
+
+        expect(updated_requirements.last.dig(:source, :ref))
+          .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+      end
+    end
+
+    context "when a security fix would downgrade another requirement" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:security_advisories) do
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dependency_name,
+            package_manager: "github_actions",
+            vulnerable_versions: [
+              Dependabot::GithubActions::Requirement.new("< 2.7.0"),
+              Dependabot::GithubActions::Requirement.new(">= 3.5.2")
+            ]
+          )
+        ]
+      end
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "2.1.0",
+          package_manager: "github_actions",
+          requirements: %w(v2.1.0 v3.5.2).map do |ref|
+            {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              metadata: { declaration_string: "actions/checkout@#{ref}" },
+              source: {
+                type: "git",
+                url: "https://github.com/actions/checkout",
+                ref: ref,
+                branch: nil
+              }
+            }
+          end
+        )
+      end
+
+      it "raises a mapped update error instead of downgrading the newer ref" do
+        expect { updated_requirements }.to raise_error(Dependabot::UpdateNotPossible)
+      end
+    end
+
+    context "when full version tags sharing a commit would result in a downgrade" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "6.0.3",
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "actions/checkout@v7.0.1" },
+            source: {
+              type: "git",
+              url: "https://github.com/actions/checkout",
+              ref: "v7.0.1",
+              branch: nil
+            }
+          }]
+        )
+      end
+      let(:release) do
+        Dependabot::GitTagDetails.new(
+          tag: "v6.1.0",
+          version: Dependabot::GithubActions::Version.new("6.1.0"),
+          commit_sha: "same-commit"
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false
+        )
+      end
+      let(:git_helper) do
+        instance_double(
+          Dependabot::GithubActions::Helpers::Githelper,
+          git_commit_checker_for: source_checker
+        )
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          lowest_security_fix_release: nil,
+          latest_version_tag_respecting_cooldown: release
+        )
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
+          git_helper: git_helper,
+          latest_version_finder: finder
+        )
+      end
+
+      it "compares the release tags' versions instead of their shared commit" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v7.0.1")
+      end
+    end
+
+    context "when a floating tag resolves to an unprefixed release tag" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "6.0.3",
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "actions/checkout@v7" },
+            source: {
+              type: "git",
+              url: "https://github.com/actions/checkout",
+              ref: "v7",
+              branch: nil
+            }
+          }]
+        )
+      end
+      let(:release) do
+        Dependabot::GitTagDetails.new(
+          tag: "v6",
+          version: Dependabot::GithubActions::Version.new("6"),
+          commit_sha: "target-commit"
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false,
+          most_specific_tag_equivalent_to_pinned_ref: "v7.0.1"
+        )
+      end
+      let(:git_helper) do
+        instance_double(
+          Dependabot::GithubActions::Helpers::Githelper,
+          git_commit_checker_for: source_checker
+        )
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          lowest_security_fix_release: nil,
+          latest_version_tag_respecting_cooldown: release
+        )
+      end
+      let(:release_tags) do
+        [
+          Dependabot::GitRef.new(
+            name: "6.1.0",
+            commit_sha: "target-commit",
+            ref_sha: "target-commit",
+            ref_type: Dependabot::RefType::Tag
+          )
+        ]
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
+          git_helper: git_helper,
+          latest_version_finder: finder,
+          git_metadata_fetcher: instance_double(
+            Dependabot::GitMetadataFetcher,
+            refs_for_upload_pack: release_tags
+          )
+        )
+      end
+
+      it "keeps the higher version branch instead of downgrading it" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v7")
+      end
+    end
+
     context "with multiple requirement sources pinned to different SHAs" do
       let(:dependency_name) { "actions/checkout" }
       let(:upload_pack_fixture) { "checkout" }
