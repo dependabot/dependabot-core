@@ -325,7 +325,7 @@ module Dependabot
         return unless vulnerable? && (new_tag = finder.lowest_security_fix_release)
 
         if ref_downgrade_guard.downgrade?(source_checker, current_ref, new_tag.details)
-          raise Dependabot::DependabotError, "No security fix is available without downgrading #{current_ref}"
+          raise Dependabot::UpdateNotPossible, [dependency.name]
         end
 
         ref_for_release(new_tag.details, current_ref: current_ref, source_checker: source_checker)

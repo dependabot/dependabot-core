@@ -890,7 +890,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             package_manager: "github_actions",
             vulnerable_versions: [
               Dependabot::GithubActions::Requirement.new("< 2.0.0"),
-              Dependabot::GithubActions::Requirement.new(">= 2.0.0, < 3.1.0")
+              Dependabot::GithubActions::Requirement.new(">= 3.0.0, < 3.1.0")
             ]
           )
         ]
@@ -916,7 +916,12 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
 
       it "rejects a security fix that would leave another ref vulnerable" do
-        expect { updated_requirements }.to raise_error(Dependabot::DependabotError, /security fix/)
+        advisory = security_advisories.first
+        expect(advisory.vulnerable?(Dependabot::GithubActions::Version.new("2.0.0"))).to be(false)
+        expect(advisory.vulnerable?(Dependabot::GithubActions::Version.new("3.0.0"))).to be(true)
+        expect { updated_requirements }.to raise_error(Dependabot::UpdateNotPossible) do |error|
+          expect(error.dependencies).to eq([dependency_name])
+        end
       end
     end
 
@@ -958,14 +963,42 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       it "keeps the floating tag when its resolved release is newer" do
         expect(updated_requirements.first.dig(:source, :ref)).to eq("v7")
       end
+
+      context "when the floating ref is a version-named branch" do
+        let(:version_tags) do
+          [
+            Dependabot::GitRef.new(name: "v7", commit_sha: "1" * 40, ref_type: Dependabot::RefType::Head),
+            Dependabot::GitRef.new(name: "v7.0.1", commit_sha: "1" * 40, ref_type: Dependabot::RefType::Tag),
+            Dependabot::GitRef.new(name: "v7.0.0", commit_sha: "2" * 40, ref_type: Dependabot::RefType::Tag)
+          ]
+        end
+
+        it "does not downgrade the branch's release" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v7")
+        end
+      end
+
+      context "when the fixed target shares a commit with the newer release" do
+        let(:reference) { "v7.0.1" }
+        let(:version_tags) do
+          %w(v7.0.0 v7.0.1).map do |tag|
+            Dependabot::GitRef.new(name: tag, commit_sha: "2" * 40, ref_type: Dependabot::RefType::Tag)
+          end
+        end
+
+        it "does not replace the newer release with the older fixed tag" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v7.0.1")
+        end
+      end
     end
 
     context "when a SHA's version tag differs only by a v prefix" do
       let(:reference) { "a" * 40 }
+      let(:target_tag) { "v6.1.0" }
       let(:version_tags) do
         [
           ["7.0.1", reference],
-          ["v6.1.0", "2" * 40]
+          [target_tag, "2" * 40]
         ].map do |tag, sha|
           Dependabot::GitRef.new(
             name: tag,
@@ -996,12 +1029,12 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         allow(checker.send(:latest_version_finder))
           .to receive_messages(
             latest_version_tag: Dependabot::GitTagDetails.new(
-              tag: "v6.1.0",
+              tag: target_tag,
               version: Dependabot::GithubActions::Version.new("6.1.0"),
               commit_sha: "2" * 40
             ),
             latest_version_tag_respecting_cooldown: Dependabot::GitTagDetails.new(
-              tag: "v6.1.0",
+              tag: target_tag,
               version: Dependabot::GithubActions::Version.new("6.1.0"),
               commit_sha: "2" * 40
             )
@@ -1010,6 +1043,14 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
       it "keeps the SHA when its matching tag version is newer" do
         expect(updated_requirements.first.dig(:source, :ref)).to eq(reference)
+      end
+
+      context "when the target is a floating tag" do
+        let(:target_tag) { "v6" }
+
+        it "keeps the newer SHA despite the difference in prefix and precision" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq(reference)
+        end
       end
     end
 

@@ -5,7 +5,7 @@ require "dependabot/github_actions/update_checker"
 
 module Dependabot
   module GithubActions
-    class UpdateChecker
+    class UpdateChecker < Dependabot::UpdateCheckers::Base
       class RefDowngradeGuard
         extend T::Sig
 
@@ -34,7 +34,9 @@ module Dependabot
           return false unless current_version_ref && @version_class.correct?(current_version_ref)
 
           target_commit_sha = target_tag.commit_sha
-          target_version_ref = version_tag_for_sha(target_commit_sha, target_tag.tag) if target_commit_sha
+          if target_commit_sha && floating_tag?(target_tag.tag)
+            target_version_ref = version_tag_for_sha(target_commit_sha, target_tag.tag)
+          end
           target_version_ref ||= target_tag.tag
           return false unless @version_class.correct?(target_version_ref)
 
@@ -54,7 +56,8 @@ module Dependabot
           ref_sha = if source_checker.pinned_ref_looks_like_commit_sha?
                       ref
                     elsif source_checker.pinned_ref_looks_like_version?
-                      @git_metadata_fetcher.tags_for_upload_pack.find { |tag| tag.name == ref }&.commit_sha
+                      tag = @git_metadata_fetcher.tags_for_upload_pack.find { |tag| tag.name == ref }
+                      tag&.commit_sha || @git_metadata_fetcher.head_commit_for_ref(ref)
                     end
           return unless ref_sha
 
@@ -75,15 +78,14 @@ module Dependabot
           tag_prefix = tag.gsub(Dependabot::GitCommitChecker::VERSION_REGEX, "")
           other_prefix = other_tag.gsub(Dependabot::GitCommitChecker::VERSION_REGEX, "")
           return true if tag_prefix == other_prefix
-          return false unless semver_tag?(tag) && semver_tag?(other_tag)
 
           normalize_v_prefix(tag_prefix) == normalize_v_prefix(other_prefix)
         end
 
         sig { params(tag: String).returns(T::Boolean) }
-        def semver_tag?(tag)
+        def floating_tag?(tag)
           version = tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)&.[](:version)
-          !!(version && version.split(".").length >= 3)
+          !!(version && version.split(".").length < 3)
         end
 
         sig { params(prefix: String).returns(String) }
