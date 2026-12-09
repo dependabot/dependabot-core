@@ -1800,6 +1800,42 @@ RSpec.describe Dependabot::Uv::FileParser do
       it "skips the package sourced from another workspace" do
         expect(dependencies.map(&:name)).to eq(["requests"])
       end
+
+      context "when the project is locked" do
+        let(:files) { [pyproject, uv_lock] }
+        let(:uv_lock) do
+          Dependabot::DependencyFile.new(
+            name: "uv.lock",
+            content: <<~TOML
+              version = 1
+              requires-python = ">=3.12"
+
+              [[package]]
+              name = "requests"
+              version = "2.32.3"
+              source = { registry = "https://pypi.org/simple" }
+
+              [[package]]
+              name = "service"
+              version = "0.1.0"
+              source = { virtual = "." }
+              dependencies = [
+                  { name = "requests" },
+                  { name = "shared-lib", marker = "sys_platform == 'linux'" },
+              ]
+
+              [[package]]
+              name = "shared-lib"
+              version = "1.0.0"
+              source = { editable = "../shared/packages/shared-lib" }
+            TOML
+          )
+        end
+
+        it "does not report the package from the other workspace's checkout" do
+          expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([%w(requests 2.32.3)])
+        end
+      end
     end
   end
 

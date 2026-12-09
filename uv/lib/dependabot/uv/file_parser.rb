@@ -201,12 +201,12 @@ module Dependabot
 
         uv_lock_files.each do |file|
           document = LockfileDocument.from_file(file)
-          # The project's own packages are not dependencies to update.
-          project_names = document.project_names.map { |project_name| normalised_name(project_name) }
+          # Packages built from a checkout have no index release to update to.
+          local_names = document.local_package_names.map { |local_name| normalised_name(local_name) }
 
           document.each_dependency do |package|
             name = normalised_name(package.name)
-            next if project_names.include?(name)
+            next if local_names.include?(name)
 
             dependency_set << Dependency.new(
               name: name,
