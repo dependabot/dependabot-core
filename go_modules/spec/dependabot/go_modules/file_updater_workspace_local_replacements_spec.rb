@@ -139,4 +139,32 @@ RSpec.describe Dependabot::GoModules::FileUpdater do
       end
     end
   end
+
+  context "when only one member replaces the updated dependency" do
+    let(:project_name) { "workspace_no_root_mod" }
+    let(:files) do
+      project_dependency_files(project_name).filter_map do |file|
+        next unless file.name.match?(/go\.(mod|sum|work|work\.sum)$/)
+
+        content = file.content
+        if file.name == "api/go.mod"
+          content = content.gsub("rsc.io/quote v1.5.2", "rsc.io/quote v1.5.1")
+          content += "\nreplace rsc.io/quote v1.5.1 => ../../quote\n"
+        elsif file.name == "worker/go.mod"
+          content += "\nrequire rsc.io/quote v1.5.1\n"
+        end
+        Dependabot::DependencyFile.new(name: file.name, content: content, directory: "/")
+      end
+    end
+
+    it "keeps the update in the member that uses the registry" do
+      updated = updater.updated_dependency_files.to_h { |file| [file.name, file.content] }
+      api = updated.fetch("api/go.mod") { File.read(File.join(repo_contents_path, "api/go.mod")) }
+
+      expect(updated.fetch("worker/go.mod")).to include("rsc.io/quote v1.5.2")
+      expect(updated.fetch("worker/go.mod")).not_to include("rsc.io/quote v1.5.1")
+      expect(api).to include("rsc.io/quote v1.5.1", "replace rsc.io/quote v1.5.1 => ../../quote")
+      expect_original_replacements
+    end
+  end
 end

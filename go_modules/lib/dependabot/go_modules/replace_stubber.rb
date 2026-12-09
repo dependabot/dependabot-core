@@ -226,11 +226,16 @@ module Dependabot
 
       sig { params(original_modules: T::Hash[String, String], bindings: T::Array[ReplacementBinding]).void }
       def restore_replaced_requirements(original_modules, bindings)
-        return if bindings.empty?
-
-        replaced_modules =
-          bindings.map { |binding| { "Path" => binding.old.path, "Version" => binding.old.version || "" } }
+        # A member's own replacements protect only its requirements; a member that resolves the same module
+        # from the registry keeps its update. Workfile replacements apply to every member.
+        workfile_bindings = bindings.select { |binding| binding.kind == "work" }
         original_modules.each do |path, original|
+          member_bindings = bindings.select { |binding| binding.manifest == path } + workfile_bindings
+          next if member_bindings.empty?
+
+          replaced_modules = member_bindings.map do |binding|
+            { "Path" => binding.old.path, "Version" => binding.old.version || "" }
+          end
           content = SharedHelpers.run_helper_subprocess(
             command: NativeHelpers.helper_path,
             function: "restoreReplacedRequirements",
