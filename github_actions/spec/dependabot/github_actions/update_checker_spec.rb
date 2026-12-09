@@ -2263,6 +2263,16 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.3.0")
         end
       end
+
+      context "when a floating current ref shares a commit with a differently prefixed tag" do
+        let(:current_ref) { "v1" }
+        let(:release_tag) { "v1.5.0" }
+        let(:shared_tags) { %w(v1.1.0 tool/v1.9.0) }
+
+        it "resolves the current ref using tags with its own prefix" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.5.0")
+        end
+      end
     end
 
     context "with multiple requirement sources pinned to different SHAs" do

@@ -39,8 +39,9 @@ module Dependabot
           next unless ref.commit_sha == release.commit_sha && version_ref_prefix(ref.name) == prefix
 
           tag_version = parsed_version_for_ref(ref.name)
+          release_segments = version.release.segments
           tag_version if tag_version && full_version_ref?(tag_version.to_s) &&
-                         tag_version.segments.first == version.segments.first
+                         tag_version.release.segments.first(release_segments.length) == release_segments
         end
         matching_versions.max || version
       end
