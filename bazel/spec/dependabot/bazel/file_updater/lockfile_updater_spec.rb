@@ -138,7 +138,7 @@ RSpec.describe Dependabot::Bazel::FileUpdater::LockfileUpdater do
           Dependabot::SharedHelpers::HelperSubprocessFailed.new(
             message: <<~ERROR,
               ERROR: module libprotobuf-mutator@1.4 not found in registries:
-              * file:///dependabot_tmp_dir/tools/thirdparty/registry/modules/libprotobuf-mutator/1.4/MODULE.bazel: not found
+              * file:///dependabot_tmp_dir/tools/third_party/registry/modules/libprotobuf-mutator/1.4/MODULE.bazel: not found
               * https://bcr.bazel.build/modules/libprotobuf-mutator/1.4/MODULE.bazel: not found
             ERROR
             error_context: {}
