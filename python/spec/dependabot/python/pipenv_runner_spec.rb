@@ -7,6 +7,9 @@ require "dependabot/dependency"
 require "dependabot/dependency_file"
 require "dependabot/python/pipenv_runner"
 require "dependabot/python/language_version_manager"
+require "fileutils"
+require "open3"
+require "tmpdir"
 
 RSpec.describe Dependabot::Python::PipenvRunner do
   let(:runner) do
@@ -407,6 +410,132 @@ RSpec.describe Dependabot::Python::PipenvRunner do
 
       it "returns nil" do
         expect(runner.run_upgrade_and_fetch_version(">=2.19.0")).to be_nil
+      end
+    end
+  end
+
+  describe "custom-index resolution integration" do
+    def build_wheel(directory, package_name, package_version)
+      wheel_directory = File.join(directory, "internal", "packages")
+      build_directory = File.join(directory, "build")
+      FileUtils.mkdir_p(wheel_directory)
+      FileUtils.mkdir_p(build_directory)
+      File.write(
+        File.join(build_directory, "setup.py"),
+        "from setuptools import setup\n" \
+        "setup(name=\"#{package_name}\", version=\"#{package_version}\", " \
+        "py_modules=[\"dependabot_local_index_probe\"])\n"
+      )
+      File.write(File.join(build_directory, "dependabot_local_index_probe.py"), "__version__ = \"1.0.0\"\n")
+
+      _stdout, stderr, status = Open3.capture3(
+        "pyenv",
+        "exec",
+        "python",
+        "-m",
+        "pip",
+        "wheel",
+        "--no-deps",
+        "--no-build-isolation",
+        "--wheel-dir",
+        wheel_directory,
+        build_directory
+      )
+      expect(status).to be_success, stderr
+
+      Dir.glob(File.join(wheel_directory, "*.whl")).fetch(0)
+    end
+
+    def configure_local_indexes(directory, package_name, wheel_path)
+      package_root = File.join(directory, "internal")
+      default_index = File.join(directory, "default", "simple", package_name)
+      internal_index = File.join(package_root, "simple", package_name)
+      FileUtils.mkdir_p(default_index)
+      FileUtils.mkdir_p(internal_index)
+      File.write(File.join(default_index, "index.html"), "<html></html>")
+      File.write(
+        File.join(internal_index, "index.html"),
+        "<a href=\"../../packages/#{File.basename(wheel_path)}\">#{File.basename(wheel_path)}</a>"
+      )
+
+      [
+        "file://#{File.join(directory, 'default', 'simple')}",
+        "file://#{File.join(package_root, 'simple')}"
+      ]
+    end
+
+    it "locks a package available only from a non-default source" do
+      package_name = "dependabot-local-index-probe"
+      package_version = "1.0.0"
+      updated_lockfile_content = nil
+      local_language_version_manager = instance_double(
+        Dependabot::Python::LanguageVersionManager,
+        python_major_minor: "3.15.2",
+        install_required_python: nil
+      )
+
+      Dir.mktmpdir("pipenv-local-index") do |directory|
+        wheel_path = build_wheel(directory, package_name, package_version)
+        default_source_url, internal_source_url = configure_local_indexes(directory, package_name, wheel_path)
+
+        pipfile = <<~PIPFILE
+          [[source]]
+          url = "#{default_source_url}"
+          verify_ssl = true
+          name = "pypi"
+
+          [[source]]
+          url = "#{internal_source_url}"
+          verify_ssl = true
+          name = "internal"
+
+          [packages]
+          #{package_name} = {version = "*", index = "internal"}
+
+          [requires]
+          python_version = "3.15"
+        PIPFILE
+        source_metadata = [
+          { "name" => "pypi", "url" => default_source_url, "verify_ssl" => true },
+          { "name" => "internal", "url" => internal_source_url, "verify_ssl" => true }
+        ]
+        files = [
+          Dependabot::DependencyFile.new(name: "Pipfile", content: pipfile),
+          Dependabot::DependencyFile.new(
+            name: "Pipfile.lock",
+            content: JSON.generate(
+              "_meta" => { "sources" => source_metadata },
+              "default" => { package_name => { "version" => "==0.9.0", "index" => "internal" } },
+              "develop" => {}
+            )
+          )
+        ]
+        local_dependency = Dependabot::Dependency.new(
+          name: package_name,
+          version: "0.9.0",
+          requirements: [{ file: "Pipfile", requirement: "*", groups: ["default"], source: nil }],
+          package_manager: "pip"
+        )
+        local_runner = described_class.new(
+          dependency: local_dependency,
+          lockfile: files.last,
+          language_version_manager: local_language_version_manager,
+          dependency_files: files
+        )
+
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+        allow(File).to receive(:read).and_wrap_original do |read, path, *args|
+          content = read.call(path, *args)
+          updated_lockfile_content = content if path == "Pipfile.lock"
+          content
+        end
+
+        Dependabot::SharedHelpers.in_a_temporary_directory("/") do
+          files.each { |file| File.write(file.name, file.content) }
+          expect(local_runner.run_upgrade_and_fetch_version("==#{package_version}")).to eq(package_version)
+          locked_package = JSON.parse(updated_lockfile_content).dig("default", package_name)
+          expect(locked_package).to include("version" => "==#{package_version}", "index" => "internal")
+        end
       end
     end
   end
