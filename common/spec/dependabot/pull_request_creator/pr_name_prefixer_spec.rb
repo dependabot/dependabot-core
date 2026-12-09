@@ -102,6 +102,17 @@ RSpec.describe Dependabot::PullRequestCreator::PrNamePrefixer do
 
       it { is_expected.to be true }
     end
+
+    context "when recent commits have lowercase subjects and capitalized trailers" do
+      before do
+        stub_request(:get, watched_repo_url + "/commits?per_page=100")
+          .to_return(status: 200,
+                     body: fixture("github", "commits_angular_lowercase_with_trailers.json"),
+                     headers: json_header)
+      end
+
+      it { is_expected.to be false }
+    end
   end
 
   describe "#pr_name_prefix" do
