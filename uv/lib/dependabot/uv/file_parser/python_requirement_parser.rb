@@ -28,7 +28,7 @@ module Dependabot
         sig { returns(T::Array[String]) }
         def user_specified_requirements
           python_version = python_version_file_version
-          numeric_python_version = python_version if python_version&.match?(/\A\d/)
+          numeric_python_version = python_version if python_version&.match?(/\A\d+(?:\.\d+)*\z/)
 
           [
             numeric_python_version,

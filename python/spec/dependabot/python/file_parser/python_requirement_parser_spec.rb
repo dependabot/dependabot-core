@@ -160,6 +160,27 @@ RSpec.describe Dependabot::Python::FileParser::PythonRequirementParser do
       it { is_expected.to eq([">=3.11", "pypy3.10-7.3.15"]) }
     end
 
+    context "when .python-version contains a digit-leading pyenv version and pyproject has a version requirement" do
+      let(:files) do
+        [
+          Dependabot::DependencyFile.new(name: ".python-version", content: "3.13.1t\n"),
+          Dependabot::DependencyFile.new(
+            name: "pyproject.toml",
+            content: "[project]\nrequires-python = \">=3.11\"\n"
+          )
+        ]
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command)
+          .with("pyenv install --list", env: {}, stderr_to_stdout: true)
+          .and_return("  3.13.1t\n")
+      end
+
+      it { is_expected.to eq([">=3.11", "3.13.1t"]) }
+    end
+
     context "with a setup.py file" do
       let(:files) { [setup_py] }
       let(:setup_py) do
