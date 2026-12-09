@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using NuGet.Versioning;
 
 using NuGetUpdater.Core.Analyze;
+using NuGetUpdater.Core.Utilities;
 
 namespace NuGetUpdater.Core.Run.ApiModel;
 
@@ -221,9 +222,10 @@ public sealed record Job
                  originalDirectoriesForThisDirectory.Contains(NormalizeDirectory(d.Directory))));
     }
 
+    // `/`, `/.` and `src/../` all name the repository root, so `.` and `..` segments are resolved before comparing
     private static string NormalizeDirectory(string directory)
     {
-        var normalized = directory.Replace('\\', '/').TrimEnd('/');
+        var normalized = directory.Replace('\\', '/').NormalizeUnixPathParts();
         if (!normalized.StartsWith('/'))
         {
             normalized = $"/{normalized}";
