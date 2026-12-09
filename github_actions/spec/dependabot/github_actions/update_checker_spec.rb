@@ -1742,6 +1742,30 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           expect(updated_requirements.map { |req| req.dig(:source, :ref) })
             .to eq(%w(v2.7.0 v3.6.0))
         end
+
+        context "when the newer ref is a floating tag" do
+          let(:security_advisories) do
+            [
+              Dependabot::SecurityAdvisory.new(
+                dependency_name: dependency_name,
+                package_manager: "github_actions",
+                vulnerable_versions: [
+                  Dependabot::GithubActions::Requirement.new("< 2.7.0"),
+                  Dependabot::GithubActions::Requirement.new(">= 3.1.0, < 3.6.0")
+                ]
+              )
+            ]
+          end
+
+          before do
+            dependency.requirements.last[:source][:ref] = "v3"
+          end
+
+          it "finds a fix above the release the tag points at" do
+            expect(updated_requirements.map { |req| req.dig(:source, :ref) })
+              .to eq(%w(v2.7.0 v3.6.0))
+          end
+        end
       end
 
       context "when the newer ref is safe" do

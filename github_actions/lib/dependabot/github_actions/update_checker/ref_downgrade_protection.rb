@@ -123,7 +123,8 @@ module Dependabot
       end
 
       # The lowest non-vulnerable release above this source's own version, so a ref
-      # on a newer release line isn't moved back to the dependency-wide fix.
+      # on a newer release line isn't moved back to the dependency-wide fix. A floating
+      # ref is searched at its own precision first, then from the release it points at.
       sig do
         params(
           source_checker: Dependabot::GitCommitChecker,
@@ -138,8 +139,11 @@ module Dependabot
         return unless current_version
 
         ref_version = version_class.correct?(current_ref) ? current_ref : current_version
-        fix = build_latest_version_finder(per_source_dependency(git_source, ref_version)).lowest_security_fix_release
-        fix unless fix.nil? || release_downgrades_ref?(source_checker, current_ref, fix.details)
+        [ref_version, current_version].uniq.each do |floor|
+          fix = build_latest_version_finder(per_source_dependency(git_source, floor)).lowest_security_fix_release
+          return fix unless fix.nil? || release_downgrades_ref?(source_checker, current_ref, fix.details)
+        end
+        nil
       end
 
       sig do
