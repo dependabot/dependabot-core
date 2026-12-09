@@ -2172,6 +2172,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       let(:current_ref) { "v6.1.1" }
       let(:release_tag) { "v6.1.0" }
       let(:shared_tags) { %w(v6.1.0 v6.1.1) }
+      let(:shared_branches) { [] }
 
       let(:dependency) do
         Dependabot::Dependency.new(
@@ -2215,14 +2216,17 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         )
       end
       let(:shared_refs) do
-        shared_tags.map do |tag|
-          Dependabot::GitRef.new(
-            name: tag,
-            commit_sha: "shared-commit",
-            ref_sha: "shared-commit",
-            ref_type: Dependabot::RefType::Tag
-          )
-        end
+        { Dependabot::RefType::Tag => shared_tags, Dependabot::RefType::Head => shared_branches }
+          .flat_map do |ref_type, names|
+            names.map do |name|
+              Dependabot::GitRef.new(
+                name: name,
+                commit_sha: "shared-commit",
+                ref_sha: "shared-commit",
+                ref_type: ref_type
+              )
+            end
+          end
       end
 
       before do
@@ -2250,6 +2254,17 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         let(:shared_tags) { %w(v1.1.0 tool/v1.9.0) }
 
         it "resolves the release using tags with its own prefix" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.5.0")
+        end
+      end
+
+      context "when a floating release shares a commit with a version-named branch" do
+        let(:current_ref) { "v1.5.0" }
+        let(:release_tag) { "v1" }
+        let(:shared_tags) { %w(v1 v1.1.0) }
+        let(:shared_branches) { %w(v1.9.0) }
+
+        it "resolves the release using tags only" do
           expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.5.0")
         end
       end

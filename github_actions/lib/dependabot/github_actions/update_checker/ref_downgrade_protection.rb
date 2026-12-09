@@ -36,7 +36,8 @@ module Dependabot
 
         prefix = version_ref_prefix(release.tag)
         matching_versions = git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
-          next unless ref.commit_sha == release.commit_sha && version_ref_prefix(ref.name) == prefix
+          next unless ref.ref_type == Dependabot::RefType::Tag && ref.commit_sha == release.commit_sha
+          next unless version_ref_prefix(ref.name) == prefix
 
           tag_version = parsed_version_for_ref(ref.name)
           release_segments = version.release.segments
