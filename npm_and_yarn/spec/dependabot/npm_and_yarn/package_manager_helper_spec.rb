@@ -940,7 +940,7 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
                         message: install_error_message, error_context: {}
                       ))
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-            .with("npm -v", fingerprint: "npm -v").and_return("11.0.0")
+            .with("npm -v", fingerprint: "npm -v", stderr_to_stdout: false).and_return("11.0.0")
 
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
             "corepack prepare npm@11.0.0 --activate",

@@ -56,6 +56,11 @@ module Dependabot
         end
       end
 
+      class RegistryConfiguration < T::ImmutableStruct
+        const :urls, T::Array[String]
+        const :packagist_enabled, T::Boolean
+      end
+
       sig { params(file: Dependabot::DependencyFile).returns(ManifestDocument) }
       def self.from_file(file)
         new(data: T.cast(JSON.parse(T.must(file.content)), Object), context: file.path)
@@ -126,6 +131,35 @@ module Dependabot
 
           Repository.new(type: type, url: details["url"], context: context)
         end
+      end
+
+      sig { returns(RegistryConfiguration) }
+      def registry_configuration
+        value = @data.fetch("repositories", [])
+        entries =
+          case value
+          when Array then value
+          when Hash then [] # Registry lookups historically ignore named repository maps.
+          else raise TypeError, "#{@context} repositories must be an array or an object"
+          end
+
+        urls = T.let([], T::Array[String])
+        packagist_enabled = T.let(true, T::Boolean)
+        entries.each_with_index do |raw_entry, index|
+          entry = T.cast(raw_entry, Object)
+          next unless entry.is_a?(Hash)
+
+          context = "#{@context} repositories[#{index}]"
+          details = DocumentValueParser.object_hash(entry, context)
+          packagist_enabled = false if details["packagist.org"] == false
+          next unless details["type"] == "composer"
+
+          url = details["url"]
+          next if url.nil? || url == false
+
+          urls << DocumentValueParser.string(url, "#{context} url")
+        end
+        RegistryConfiguration.new(urls: urls, packagist_enabled: packagist_enabled)
       end
 
       private
