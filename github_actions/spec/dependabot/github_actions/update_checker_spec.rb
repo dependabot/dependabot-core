@@ -2327,6 +2327,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
     context "when an untagged SHA ends in a date-like sequence" do
       let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
       let(:current_sha) { "abcdef0123456789abcdef012345678920240115" }
       let(:new_sha) { "8e5e7e5ab8b370d6c329ec480221332ada57f0ab" }
 
@@ -2353,18 +2354,9 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
       let(:release) do
         Dependabot::GitTagDetails.new(
-          tag: "v2.0.0",
-          version: Dependabot::GithubActions::Version.new("2.0.0"),
+          tag: "v3.5.2",
+          version: Dependabot::GithubActions::Version.new("3.5.2"),
           commit_sha: new_sha
-        )
-      end
-      let(:source_checker) do
-        instance_double(
-          Dependabot::GitCommitChecker,
-          pinned_ref_looks_like_version?: false,
-          pinned_ref_looks_like_commit_sha?: true,
-          local_tag_for_pinned_sha: nil,
-          head_commit_for_local_branch: nil
         )
       end
       let(:finder) do
@@ -2378,17 +2370,10 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
 
       before do
-        allow(checker).to receive_messages(
-          git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
-          git_helper: instance_double(
-            Dependabot::GithubActions::Helpers::Githelper,
-            git_commit_checker_for: source_checker
-          ),
-          latest_version_finder: finder
-        )
+        allow(checker).to receive(:latest_version_finder).and_return(finder)
       end
 
-      it "treats the SHA as unversioned" do
+      it "updates the SHA to the latest commit instead of a release tag" do
         expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq([new_sha, new_sha])
       end
     end

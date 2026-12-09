@@ -316,13 +316,19 @@ module Dependabot
           return ref_for_release(security_fix.details, current_ref: current_ref)
         end
 
-        return unless source_checker.pinned_ref_looks_like_version?
+        return unless pinned_to_version_ref?(source_checker)
 
         latest_tag = finder.latest_version_tag_respecting_cooldown
         return unless latest_tag
         return current_ref if release_downgrades_ref?(source_checker, current_ref, latest_tag)
 
         ref_for_release(latest_tag, current_ref: current_ref)
+      end
+
+      # A SHA ending in eight date-like digits also matches the version pattern.
+      sig { params(source_checker: Dependabot::GitCommitChecker).returns(T::Boolean) }
+      def pinned_to_version_ref?(source_checker)
+        source_checker.pinned_ref_looks_like_version? && !source_checker.pinned_ref_looks_like_commit_sha?
       end
 
       sig { returns(T::Boolean) }
