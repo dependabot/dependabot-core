@@ -202,7 +202,8 @@ module Dependabot
 
       # The source to read changelogs, release notes and commits from. Package
       # metadata can name a private repository that this job's credentials can
-      # read, so its content is only used when the repository is public.
+      # read, so its content is only used when the repository is public on
+      # github.com. Other hosts can't be shown to be publicly readable.
       sig { returns(T.nilable(Dependabot::Source)) }
       def content_source
         return @content_source if defined?(@content_source)
@@ -216,7 +217,7 @@ module Dependabot
 
       sig { params(candidate: Dependabot::Source).returns(T::Boolean) }
       def public_repository?(candidate)
-        return true unless candidate.provider == "github"
+        return false unless candidate.provider == "github" && candidate.hostname == "github.com"
 
         Dependabot::Clients::GithubWithRetries
           .for_source(source: candidate, credentials: credentials)

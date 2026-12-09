@@ -1044,14 +1044,16 @@ RSpec.describe Dependabot::NpmAndYarn::MetadataFinder do
         version: "2.0.0",
         previous_version: "1.0.0",
         requirements: [
-          { file: "package.json", requirement: "^2.0", groups: [], source: nil }
+          { file: "package.json", requirement: "^2.0", groups: [], source: requirement_source }
         ],
         previous_requirements: [
-          { file: "package.json", requirement: "^1.0", groups: [], source: nil }
+          { file: "package.json", requirement: "^1.0", groups: [], source: requirement_source }
         ],
         package_manager: "npm_and_yarn"
       )
     end
+    let(:requirement_source) { nil }
+    let(:registry_repository_url) { "https://github.com/example-org/example-package" }
     let(:repo_api_url) { "https://api.github.com/repos/example-org/example-package" }
     let(:repository_is_private) { true }
     let(:upgrade_guide_api_url) { "#{repo_api_url}/contents/UPGRADE.md?ref=main" }
@@ -1062,7 +1064,7 @@ RSpec.describe Dependabot::NpmAndYarn::MetadataFinder do
         body: {
           name: "etag",
           version: "2.0.0",
-          repository: { type: "git", url: "https://github.com/example-org/example-package" }
+          repository: { type: "git", url: registry_repository_url }
         }.to_json
       )
       stub_request(:get, repo_api_url).to_return(
@@ -1115,6 +1117,42 @@ RSpec.describe Dependabot::NpmAndYarn::MetadataFinder do
       it "doesn't read the upgrade guide" do
         expect(finder.upgrade_guide_text).to be_nil
         expect(WebMock).not_to have_requested(:get, "#{repo_api_url}/contents/")
+      end
+    end
+
+    context "when the dependency has an explicit registry source" do
+      let(:requirement_source) { { type: "registry", url: "https://registry.npmjs.org" } }
+
+      it "doesn't read the upgrade guide" do
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(WebMock).not_to have_requested(:get, "#{repo_api_url}/contents/")
+      end
+    end
+
+    context "when the dependency has a git source in the manifest" do
+      let(:requirement_source) do
+        {
+          type: "git",
+          url: "https://github.com/example-org/example-package",
+          branch: nil,
+          ref: "main"
+        }
+      end
+
+      it "reads the upgrade guide without checking visibility" do
+        expect(finder.upgrade_guide_text).to eq("UPGRADE-GUIDE-MARKER")
+        expect(WebMock).not_to have_requested(:get, repo_api_url)
+      end
+    end
+
+    context "when the registry names a repository outside github.com" do
+      let(:registry_repository_url) { "https://gitlab.com/example-org/example-package" }
+
+      it "doesn't read content from the repository" do
+        expect(finder.source_url).to eq(registry_repository_url)
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(finder.releases_text).to be_nil
+        expect(WebMock).not_to have_requested(:any, /gitlab\.com/)
       end
     end
   end
