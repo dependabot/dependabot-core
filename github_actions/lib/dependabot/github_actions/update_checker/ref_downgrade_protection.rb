@@ -34,17 +34,7 @@ module Dependabot
         return version if full_version_ref?(version.to_s)
         return version unless release.commit_sha
 
-        prefix = version_ref_prefix(release.tag)
-        matching_versions = git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
-          next unless ref.ref_type == Dependabot::RefType::Tag && ref.commit_sha == release.commit_sha
-          next unless version_ref_prefix(ref.name) == prefix
-
-          tag_version = parsed_version_for_ref(ref.name)
-          release_segments = version.release.segments
-          tag_version if tag_version && full_version_ref?(tag_version.to_s) &&
-                         tag_version.release.segments.first(release_segments.length) == release_segments
-        end
-        matching_versions.max || version
+        tagged_line_version(release.tag, release.commit_sha, version) || version
       end
 
       sig { params(source_checker: Dependabot::GitCommitChecker, current_ref: String).returns(T.nilable(String)) }
@@ -70,13 +60,25 @@ module Dependabot
       end
       def current_line_version(source_checker, current_ref, version)
         commit_sha = source_checker.head_commit_for_local_branch(current_ref)
-        prefix = version_ref_prefix(current_ref)
-        matching_versions = git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
+        (tagged_line_version(current_ref, commit_sha, version) || version).to_s
+      end
+
+      # The highest full version tag that shares a floating ref's commit, prefix and
+      # release line, e.g. v1.4.2 for a `v1` tag on the same commit.
+      sig do
+        params(
+          ref_name: String,
+          commit_sha: T.nilable(String),
+          version: Dependabot::Version
+        ).returns(T.nilable(Dependabot::Version))
+      end
+      def tagged_line_version(ref_name, commit_sha, version)
+        prefix = version_ref_prefix(ref_name)
+        git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
           next unless ref.ref_type == Dependabot::RefType::Tag && version_ref_prefix(ref.name) == prefix
 
-          current_line_tag_version(ref, commit_sha, version)
-        end
-        (matching_versions.max || version).to_s
+          line_tag_version(ref, commit_sha, version)
+        end.max
       end
 
       sig do
@@ -86,7 +88,7 @@ module Dependabot
           version: Dependabot::Version
         ).returns(T.nilable(Dependabot::Version))
       end
-      def current_line_tag_version(ref, commit_sha, version)
+      def line_tag_version(ref, commit_sha, version)
         return unless ref.commit_sha == commit_sha
 
         tag_version = parsed_version_for_ref(ref.name)
