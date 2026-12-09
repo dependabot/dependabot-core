@@ -201,8 +201,9 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                         // The snapshot covers the files that exist now, including any that discovery or an earlier
                         // update created, so that a skipped dependency's edits to them are undone too. The directory's
                         // tracker keeps the files from before discovery, so files created since then stay out of the
-                        // pull request.
-                        var currentFiles = ModifiedFilesTracker.GetInitiallyExistingFiles(repoContentsPath);
+                        // pull request. Only the files this directory's discovery lists are checked again, because
+                        // those are the only ones the tracker follows.
+                        var currentFiles = ModifiedFilesTracker.AddExistingDiscoveredFiles(repoContentsPath, discoveryResult, initialFiles);
                         newMemberTracker = new ModifiedFilesTracker(originalRepoContentsPath, currentFiles, logger);
                         await newMemberTracker.StartTrackingAsync(discoveryResult);
                         newMemberNonProjectFiles = await ReadProjectNonProjectFilesAsync(repoContentsPath.FullName, relevantDependenciesToUpdate.Select(d => d.ProjectPath));
@@ -256,9 +257,29 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                     }
                 }
 
+                var skipReason = memberFailed ? "it could not be updated" : null;
+                if (!memberFailed && isNewMember)
+                {
+                    // The update can also change other dependencies, for example by pinning a transitive one. If
+                    // another group's open pull request already updates one of those here, both pull requests would
+                    // change it, so the joining dependency is left out, as it is when it's in that pull request itself.
+                    var dependenciesInOtherGroupPullRequests = memberUpdateOperations
+                        .Select(o => o.DependencyName)
+                        .Where(n => !n.Equals(dependencyName, StringComparison.OrdinalIgnoreCase))
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .Where(n => job.IsDependencyInOtherGroupPullRequest(n, directory, group.Name))
+                        .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                        .ToArray();
+                    if (dependenciesInOtherGroupPullRequests.Length > 0)
+                    {
+                        skipReason = $"its update also changes {string.Join(", ", dependenciesInOtherGroupPullRequests)}, which another group's pull request updates";
+                        memberFailed = true;
+                    }
+                }
+
                 if (memberFailed)
                 {
-                    logger.Info($"Dependency {dependencyName} skipped for group {group.Name} in {directory} because it could not be updated.");
+                    logger.Info($"Dependency {dependencyName} skipped for group {group.Name} in {directory} because {skipReason}.");
                     if (newMemberTracker is not null)
                     {
                         await newMemberTracker.StopTrackingAsync(restoreOriginalContents: true);
@@ -280,16 +301,28 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
             // The updater returns no operations both when it can't update a dependency (for example when it can't
             // resolve a conflict) and when the dependency is already at its target version. Another dependency's
             // update can move an existing member there without reporting it, for example an unpinned transitive
-            // dependency, so discovery is run again to tell the two apart.
-            if (existingMembersWithNoUpdates.Count > 0)
+            // dependency, so discovery is run again to tell the two apart. A member that an update reports, for
+            // example in another project that shares the file it's set in, doesn't need the check.
+            var reportedDependencyNames = updatedDependenciesWithDirectories
+                .Select(d => d.Name)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var unreportedExistingMembers = existingMembersWithNoUpdates
+                .Where(m => !reportedDependencyNames.Contains(m.Name))
+                .ToArray();
+            if (unreportedExistingMembers.Length > 0)
             {
                 var currentDiscoveryResult = await discoveryWorker.RunAsync(repoContentsPath.FullName, directory);
-                foreach (var (name, projectPath, targetVersion) in existingMembersWithNoUpdates)
+                logger.ReportDiscovery(currentDiscoveryResult);
+                if (currentDiscoveryResult.Error is not null)
                 {
-                    var currentVersionString = currentDiscoveryResult.Error is null
-                        ? currentDiscoveryResult.GetProjectDiscoveryFromPath(projectPath)?.Dependencies
-                            .FirstOrDefault(d => d.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Version
-                        : null;
+                    await apiHandler.RecordUpdateJobError(currentDiscoveryResult.Error, logger);
+                    return;
+                }
+
+                foreach (var (name, projectPath, targetVersion) in unreportedExistingMembers)
+                {
+                    var currentVersionString = currentDiscoveryResult.GetProjectDiscoveryFromPath(projectPath)?.Dependencies
+                        .FirstOrDefault(d => d.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Version;
                     if (NuGetVersion.TryParse(currentVersionString, out var currentVersion) && currentVersion >= targetVersion)
                     {
                         logger.Info($"Dependency {name} in {projectPath} is already at {currentVersion} after the other updates.");
@@ -308,7 +341,8 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
 
         // A dependency already in the pull request that the updater was asked to update, that no update reports, and
         // that isn't at its target version wasn't updated. Leave the pull request in place, as after an updater error,
-        // rather than replace it with one that drops that dependency.
+        // rather than replace it with one that drops that dependency. The failure is reported, since new pull requests
+        // for the group wait for this one.
         var updatedDependencyNames = updatedDependenciesWithDirectories
             .Select(d => d.Name)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -320,6 +354,7 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
         if (job.UpdatingAPullRequest && existingMembersNotUpdated.Length > 0)
         {
             logger.Warn($"Leaving the pull request for group {group.Name} unchanged because these dependencies could not be updated: {string.Join(", ", existingMembersNotUpdated)}.");
+            await apiHandler.RecordUpdateJobError(new UpdateNotPossible(existingMembersNotUpdated), logger);
             return;
         }
 

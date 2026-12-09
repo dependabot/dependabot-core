@@ -86,6 +86,32 @@ public class JobTests
     }
 
     [Theory]
+    [InlineData("/.", "/")]
+    [InlineData(".", "/")]
+    [InlineData("/src/..", "/")]
+    [InlineData("/src/./", "/src")]
+    [InlineData("src\\Project\\..", "/src")]
+    public void GroupPullRequestDirectoriesMatchEquivalentSpellings(string existingDirectory, string jobDirectory)
+    {
+        var job = new Job()
+        {
+            Source = new JobSource() { Provider = "github", Repo = "some/repo" },
+            ExistingGroupPullRequests = [
+                new GroupPullRequest()
+                {
+                    DependencyGroupName = "some-group",
+                    Dependencies = [
+                        new PullRequestDependency() { DependencyName = "Some.Package", DependencyVersion = NuGetVersion.Parse("1.0.0"), Directory = existingDirectory }
+                    ],
+                }
+            ],
+        };
+
+        Assert.NotNull(job.GetExistingGroupPullRequestForGroup("some-group", [jobDirectory]));
+        Assert.True(job.IsDependencyInOtherGroupPullRequest("Some.Package", jobDirectory, "other-group"));
+    }
+
+    [Theory]
     [InlineData(null, "/src/Project", true)]
     [InlineData("", "/src/Project", true)]
     [InlineData("/", "/src/Project", false)]
