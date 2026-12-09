@@ -91,6 +91,8 @@ public class JobTests
     [InlineData("/src/..", "/")]
     [InlineData("/src/./", "/src")]
     [InlineData("src\\Project\\..", "/src")]
+    [InlineData("/src", "/Src")] // directories are matched case-insensitively, as discovery matches them
+    [InlineData("/SRC/./", "/src")]
     public void GroupPullRequestDirectoriesMatchEquivalentSpellings(string existingDirectory, string jobDirectory)
     {
         var job = new Job()
@@ -109,6 +111,28 @@ public class JobTests
 
         Assert.NotNull(job.GetExistingGroupPullRequestForGroup("some-group", [jobDirectory]));
         Assert.True(job.IsDependencyInOtherGroupPullRequest("Some.Package", jobDirectory, "other-group"));
+    }
+
+    [Fact]
+    public void OtherGroupPullRequestUnderAResolvedDirectoryMatchesCaseInsensitively()
+    {
+        // the other group's pull request recorded /src/client, which root-directory resolution replaced with /Src
+        var job = new Job()
+        {
+            Source = new JobSource() { Provider = "github", Repo = "some/repo" },
+            ExistingGroupPullRequests = [
+                new GroupPullRequest()
+                {
+                    DependencyGroupName = "some-group",
+                    Dependencies = [
+                        new PullRequestDependency() { DependencyName = "Some.Package", DependencyVersion = NuGetVersion.Parse("1.0.0"), Directory = "/src/client" }
+                    ],
+                }
+            ],
+            RootDirectoriesByOriginalDirectory = ImmutableDictionary<string, ImmutableArray<string>>.Empty.Add("/Src/Client", ["/Src"]),
+        };
+
+        Assert.True(job.IsDependencyInOtherGroupPullRequest("Some.Package", "/src", "other-group"));
     }
 
     [Theory]

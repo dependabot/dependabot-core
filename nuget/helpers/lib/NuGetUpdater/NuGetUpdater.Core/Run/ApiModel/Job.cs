@@ -181,7 +181,7 @@ public sealed record Job
     {
         var normalizedJobDirectories = jobDirectories
             .Select(NormalizeDirectory)
-            .ToHashSet(StringComparer.Ordinal);
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         return ExistingGroupPullRequests.FirstOrDefault(pr =>
         {
             // group names are case-sensitive, so `Backend` and `backend` are separate groups
@@ -210,19 +210,20 @@ public sealed record Job
     {
         var normalizedDirectory = NormalizeDirectory(directory);
         var originalDirectoriesForThisDirectory = RootDirectoriesByOriginalDirectory
-            .Where(kvp => kvp.Value.Any(root => NormalizeDirectory(root) == normalizedDirectory))
+            .Where(kvp => kvp.Value.Any(root => NormalizeDirectory(root).Equals(normalizedDirectory, StringComparison.OrdinalIgnoreCase)))
             .Select(kvp => NormalizeDirectory(kvp.Key))
-            .ToHashSet(StringComparer.Ordinal);
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
         return ExistingGroupPullRequests
             .Where(pr => !pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.Ordinal))
             .SelectMany(pr => pr.Dependencies)
             .Any(d => d.DependencyName.Equals(dependencyName, StringComparison.OrdinalIgnoreCase) &&
                 (d.Directory is null ||
-                 NormalizeDirectory(d.Directory) == normalizedDirectory ||
+                 NormalizeDirectory(d.Directory).Equals(normalizedDirectory, StringComparison.OrdinalIgnoreCase) ||
                  originalDirectoriesForThisDirectory.Contains(NormalizeDirectory(d.Directory))));
     }
 
-    // `/`, `/.` and `src/../` all name the repository root, so `.` and `..` segments are resolved before comparing
+    // `/`, `/.` and `src/../` all name the repository root, so `.` and `..` segments are resolved before comparing.
+    // Directories are compared case-insensitively, as `GetAllDirectories` and discovery match them.
     private static string NormalizeDirectory(string directory)
     {
         var normalized = directory.Replace('\\', '/').NormalizeUnixPathParts();

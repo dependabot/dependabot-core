@@ -127,7 +127,14 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
             var tracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
             await tracker.StartTrackingAsync(discoveryResult);
             var existingMembersWithNoUpdates = new List<(string Name, string ProjectPath, NuGetVersion TargetVersion)>();
-            foreach (var dependencyGroupToUpdate in groupedUpdateOperationsToPerform)
+            // Dependencies already in the pull request are updated before any that would join it. A joining
+            // dependency's edits stay on disk once it succeeds, so updating it first could leave a shared dependency
+            // at a version that makes an existing member's update fail, which would stop the whole refresh. Updated
+            // after them, a joining dependency that fails is left out and its edits undone instead. The order within
+            // each set is unchanged.
+            var orderedGroupedUpdateOperations = groupedUpdateOperationsToPerform
+                .OrderBy(g => jobDependencies.Contains(g.Key) ? 0 : 1);
+            foreach (var dependencyGroupToUpdate in orderedGroupedUpdateOperations)
             {
                 var dependencyName = dependencyGroupToUpdate.Key;
                 var relevantDependenciesToUpdate = dependencyGroupToUpdate.Value
