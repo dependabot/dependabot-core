@@ -129,6 +129,7 @@ module Dependabot
             workspace_member_file?(file)
           end
         end
+        public :workspace_member_pyproject_files
 
         # Only pyprojects declared under `[tool.uv.workspace].members` in the root
         # manifest are true workspace members whose requirements should be updated.

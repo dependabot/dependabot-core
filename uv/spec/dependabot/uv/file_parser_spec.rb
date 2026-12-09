@@ -1877,6 +1877,29 @@ RSpec.describe Dependabot::Uv::FileParser do
       end
     end
 
+    context "with a workspace source limited to an extra" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = "../shared", extra = "dev" }
+          TOML
+        )
+      end
+
+      it "reports the requirement resolved from the index outside that extra" do
+        expect(dependencies.map { |dep| [dep.name, dep.requirements.map { |req| req[:requirement] }] })
+          .to eq([["shared-lib", [">=1.0"]]])
+      end
+    end
+
     context "with a source list mixing a workspace and an index" do
       let(:files) { [pyproject] }
       let(:pyproject) do
@@ -1941,6 +1964,67 @@ RSpec.describe Dependabot::Uv::FileParser do
           expect(dependencies.map(&:name)).to eq(["shared-lib"])
           expect(dependencies.first.requirements.map { |req| req[:requirement] }).to include(">=1.0")
         end
+      end
+    end
+
+    context "when a support manifest outside the workspace sources a lockfile dependency" do
+      let(:files) { [pyproject, unrelated_pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+          TOML
+        )
+      end
+      let(:unrelated_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "tools/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "tools"
+            version = "0.1.0"
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true }
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.12"
+
+            [[package]]
+            name = "shared-lib"
+            version = "1.2.0"
+            source = { editable = "../shared-lib" }
+          TOML
+        )
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+          .with(hash_including(function: "parse_pep621_pep735_dependencies"))
+          .and_return([{
+            "name" => "shared-lib",
+            "version" => nil,
+            "markers" => nil,
+            "file" => "pyproject.toml",
+            "requirement" => ">=1.0",
+            "extras" => [],
+            "requirement_type" => nil
+          }])
+      end
+
+      it "does not let the unrelated manifest hide the lockfile version" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["shared-lib", "1.2.0"]])
       end
     end
 

@@ -226,7 +226,7 @@ module Dependabot
 
       sig { returns(T::Array[String]) }
       def workspace_sourced_names
-        manifests = dependency_files.select { |f| f.name.end_with?("pyproject.toml") }
+        manifests = [pyproject, *pyproject_files_parser.workspace_member_pyproject_files].compact
         path_names = manifests.flat_map { |f| SourcesTable.path_names_for(f) }.map { |n| normalised_name(n) }
         manifests.flat_map { |f| SourcesTable.workspace_names_for(f) }
                  .map { |n| normalised_name(n) }
@@ -236,11 +236,16 @@ module Dependabot
       sig { returns(DependencySet) }
       def pyproject_file_dependencies
         @pyproject_file_dependencies ||= T.let(
-          PyprojectFilesParser.new(
-            dependency_files:
-                                                      dependency_files
-          ).dependency_set,
+          pyproject_files_parser.dependency_set,
           T.nilable(DependencySet)
+        )
+      end
+
+      sig { returns(FileParser::PyprojectFilesParser) }
+      def pyproject_files_parser
+        @pyproject_files_parser ||= T.let(
+          PyprojectFilesParser.new(dependency_files: dependency_files),
+          T.nilable(PyprojectFilesParser)
         )
       end
 
