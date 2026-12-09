@@ -149,6 +149,36 @@ RSpec.describe Dependabot::Bazel::FileUpdater::LockfileUpdater do
           .to raise_error(Dependabot::DependencyFileNotResolvable, /Dependency not found in Bazel Central Registry/)
       end
 
+      [
+        "sh: 1: bazel: not found",
+        "/bin/sh: 1: bazelisk: not found",
+        "bash: line 1: bazelisk: command not found"
+      ].each do |message|
+        it "reports missing Bazel for #{message.inspect}" do
+          allow(lockfile_updater).to receive(:generate_lockfile_content).and_raise(
+            Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+              message: message,
+              error_context: {}
+            )
+          )
+
+          expect { lockfile_updater.updated_lockfile }
+            .to raise_error(Dependabot::DependencyFileNotResolvable, /Bazel binary not available/)
+        end
+      end
+
+      it "does not report missing Bazel for an unrelated missing command" do
+        allow(lockfile_updater).to receive(:generate_lockfile_content).and_raise(
+          Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+            message: "git: command not found",
+            error_context: {}
+          )
+        )
+
+        expect { lockfile_updater.updated_lockfile }
+          .to raise_error(Dependabot::DependencyFileNotResolvable, /Error generating lockfile: git: command not found/)
+      end
+
       it "handles network errors gracefully" do
         allow(lockfile_updater).to receive(:generate_lockfile_content).and_raise(
           Dependabot::SharedHelpers::HelperSubprocessFailed.new(
