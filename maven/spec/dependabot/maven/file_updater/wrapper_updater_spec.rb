@@ -374,6 +374,12 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
             "pom.xml",
             <<~XML
               <project xmlns="http://maven.apache.org/POM/4.0.0">
+                <repositories>
+                  <repository>
+                    <id>project-dependencies</id>
+                    <url>file:///project/artifacts</url>
+                  </repository>
+                </repositories>
                 <pluginRepositories>
                   <pluginRepository>
                     <id>central</id>
@@ -398,11 +404,144 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
             Nokogiri::XML(captured_pom).xpath(
               "//*[local-name()='pluginRepositories']/*[local-name()='pluginRepository']/*[local-name()='url']"
             ).map(&:text)
+          repository_urls =
+            Nokogiri::XML(captured_pom).xpath(
+              "//*[local-name()='repositories']/*[local-name()='repository']/*[local-name()='url']"
+            ).map(&:text)
           expect(plugin_repository_urls).to eq(
             ["file:///project/plugins", "https://repo.example.test/maven/releases"]
           )
+          expect(repository_urls).to eq(
+            ["file:///project/artifacts", "https://repo.example.test/maven/releases"]
+          )
           expect(updated_files.map(&:name)).not_to include("pom.xml")
           expect(buildfile.content).not_to include("dependabot-resolved-registry")
+        end
+
+        context "when the project disables releases for the same plugin repository URL" do
+          let(:buildfile) do
+            make_file(
+              "pom.xml",
+              <<~XML
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <pluginRepositories>
+                    <pluginRepository>
+                      <id>snapshots-only</id>
+                      <url>https://repo.example.test/maven/releases</url>
+                      <releases><enabled>false</enabled></releases>
+                    </pluginRepository>
+                  </pluginRepositories>
+                </project>
+              XML
+            )
+          end
+          let(:dependency_files) { super() + [buildfile] }
+
+          it "adds a release-enabled fallback for the resolved registry" do
+            captured_pom = nil
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+              captured_pom = File.read("pom.xml")
+            end
+            updater.update_files(buildfile)
+
+            repositories =
+              Nokogiri::XML(captured_pom).xpath(
+                "//*[local-name()='pluginRepositories']/*[local-name()='pluginRepository']"
+              )
+            expect(repositories.size).to eq(2)
+            expect(repositories.last.at_xpath("./*[local-name()='url']").text)
+              .to eq("https://repo.example.test/maven/releases")
+          end
+        end
+
+        context "when the generated repository ID is already in use" do
+          let(:buildfile) do
+            make_file(
+              "pom.xml",
+              <<~XML
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <pluginRepositories>
+                    <pluginRepository>
+                      <id>dependabot-resolved-registry</id>
+                      <url>file:///project/first</url>
+                    </pluginRepository>
+                    <pluginRepository>
+                      <id>dependabot-resolved-registry-2</id>
+                      <url>file:///project/second</url>
+                    </pluginRepository>
+                  </pluginRepositories>
+                </project>
+              XML
+            )
+          end
+          let(:dependency_files) { super() + [buildfile] }
+
+          it "keeps existing IDs and assigns the next available suffix to the fallback" do
+            captured_pom = nil
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+              captured_pom = File.read("pom.xml")
+            end
+            updater.update_files(buildfile)
+
+            repositories =
+              Nokogiri::XML(captured_pom).xpath(
+                "//*[local-name()='pluginRepositories']/*[local-name()='pluginRepository']"
+              )
+            expect(repositories.map { |node| node.at_xpath("./*[local-name()='id']").text })
+              .to eq(%w(dependabot-resolved-registry dependabot-resolved-registry-2 dependabot-resolved-registry-3))
+            expect(repositories.map { |node| node.at_xpath("./*[local-name()='url']").text })
+              .to eq(["file:///project/first", "file:///project/second", "https://repo.example.test/maven/releases"])
+          end
+        end
+
+        context "when the generated repository ID is used by a profile" do
+          let(:buildfile) do
+            make_file(
+              "pom.xml",
+              <<~XML
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <profiles>
+                    <profile>
+                      <id>custom</id>
+                      <pluginRepositories>
+                        <pluginRepository>
+                          <id>dependabot-resolved-registry</id>
+                          <url>file:///project/first</url>
+                        </pluginRepository>
+                        <pluginRepository>
+                          <id>dependabot-resolved-registry-2</id>
+                          <url>file:///project/second</url>
+                        </pluginRepository>
+                        <pluginRepository>
+                          <id>dependabot-resolved-registry-3</id>
+                          <url>file:///project/third</url>
+                        </pluginRepository>
+                      </pluginRepositories>
+                    </profile>
+                  </profiles>
+                </project>
+              XML
+            )
+          end
+          let(:dependency_files) { super() + [buildfile] }
+
+          it "avoids IDs already used by profile repositories" do
+            captured_pom = nil
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+              captured_pom = File.read("pom.xml")
+            end
+            updater.update_files(buildfile)
+
+            urls_and_ids =
+              Nokogiri::XML(captured_pom).xpath(
+                "//*[local-name()='pluginRepositories']/*[local-name()='pluginRepository']"
+              ).map do |node|
+                [node.at_xpath("./*[local-name()='id']").text, node.at_xpath("./*[local-name()='url']").text]
+              end
+            expect(urls_and_ids).to include(
+              ["dependabot-resolved-registry-4", "https://repo.example.test/maven/releases"]
+            )
+          end
         end
 
         it "does not set MVNW_REPOURL" do

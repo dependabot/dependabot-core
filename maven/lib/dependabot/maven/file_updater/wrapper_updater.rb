@@ -313,9 +313,9 @@ module Dependabot
         # The registry that actually served the release we're updating to. `source_url` on the
         # resolved requirement is `release.url` from version resolution
         # (base_version_finder: `{ version: release.version, source_url: release.url }`), so it is
-        # the one place `mvn` is guaranteed to find this version. It is added after the project
-        # plugin repositories as a fallback. Nil only when no version resolved, leaving Maven's
-        # configured repositories unchanged.
+        # the one place `mvn` is guaranteed to find this version. It is added as an extra repository
+        # to the wrapper's build POM. Nil only when no version resolved, leaving Maven's configured
+        # repositories unchanged.
         #
         # A trailing slash is stripped so Maven appends the artifact path to a canonical base
         # (`base/org/...`, not `base//org/...`) and registries don't 301-redirect every request.
