@@ -2167,6 +2167,84 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
+    context "when version tags share a commit" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:current_ref) { "v6.1.1" }
+      let(:release_tag) { "v6.1.0" }
+      let(:shared_tags) { %w(v6.1.0 v6.1.1) }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: current_ref.delete_prefix("v"),
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "#{dependency_name}@#{current_ref}" },
+            source: {
+              type: "git",
+              url: "https://github.com/#{dependency_name}",
+              ref: current_ref,
+              branch: nil
+            }
+          }]
+        )
+      end
+      let(:release) do
+        Dependabot::GitTagDetails.new(
+          tag: release_tag,
+          version: Dependabot::GithubActions::Version.new(release_tag.delete_prefix("v")),
+          commit_sha: "shared-commit"
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false,
+          head_commit_for_local_branch: "shared-commit"
+        )
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          lowest_security_fix_release: nil,
+          latest_version_tag_respecting_cooldown: release
+        )
+      end
+      let(:shared_refs) do
+        shared_tags.map do |tag|
+          Dependabot::GitRef.new(
+            name: tag,
+            commit_sha: "shared-commit",
+            ref_sha: "shared-commit",
+            ref_type: Dependabot::RefType::Tag
+          )
+        end
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
+          git_helper: instance_double(
+            Dependabot::GithubActions::Helpers::Githelper,
+            git_commit_checker_for: source_checker
+          ),
+          latest_version_finder: finder,
+          git_metadata_fetcher: instance_double(
+            Dependabot::GitMetadataFetcher,
+            refs_for_upload_pack: shared_refs
+          )
+        )
+      end
+
+      it "compares a full version release by its own tag" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v6.1.1")
+      end
+    end
+
     context "with multiple requirement sources pinned to different SHAs" do
       let(:dependency_name) { "actions/checkout" }
       let(:upload_pack_fixture) { "checkout" }
