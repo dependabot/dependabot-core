@@ -75,9 +75,10 @@ module Dependabot
 
         sig { returns(T::Array[GitTagWithDetail]) }
         def fetch_tag_and_release_date_from_provider
-          return [] unless dependency_source_details
+          identifier = registry_identifier
+          return [] if identifier.nil?
 
-          url = RELEASE_URL_FOR_PROVIDER + dependency_source_details&.fetch(:module_identifier) + "/index.json"
+          url = RELEASE_URL_FOR_PROVIDER + identifier + "/index.json"
           Dependabot.logger.info("Fetching provider release details from URL: #{url}")
           result_lines = T.let([], T::Array[GitTagWithDetail])
           # Fetch the releases from the provider API
@@ -86,25 +87,20 @@ module Dependabot
           return result_lines unless response.status == 200
 
           # Parse the JSON response
-          releases = JSON.parse(response.body).fetch("versions", [])
+          releases = registry_versions(response.body)
           # Check if releases is an array and not empty
           return result_lines unless releases.is_a?(Array) && !releases.empty?
 
-          # Extract version names and release dates into result_lines
-          releases.each do |release|
-            result_lines << GitTagWithDetail.new(
-              tag: release["id"],
-              release_date: release["published"]
-            )
-          end
+          result_lines = registry_release_tags(releases, "OpenTofu provider registry")
           # Sort the result lines by tag in descending order
           result_lines.sort_by(&:tag).reverse
         end
         sig { returns(T::Array[GitTagWithDetail]) }
         def fetch_tag_and_release_date_from_module
-          return [] unless dependency_source_details
+          identifier = registry_identifier
+          return [] if identifier.nil?
 
-          url = RELEASE_URL_FOR_MODULE + dependency_source_details&.fetch(:module_identifier) + "/index.json"
+          url = RELEASE_URL_FOR_MODULE + identifier + "/index.json"
           Dependabot.logger.info("Fetching provider release details from URL: #{url}")
           result_lines = T.let([], T::Array[GitTagWithDetail])
           # Fetch the releases from the provider API
@@ -113,24 +109,79 @@ module Dependabot
           return result_lines unless response.status == 200
 
           # Parse the JSON response
-          releases = JSON.parse(response.body).fetch("versions", [])
+          releases = registry_versions(response.body)
 
-          # Extract version names and release dates into result_lines
-          releases.each do |release|
-            result_lines << GitTagWithDetail.new(
-              tag: release["id"],
-              release_date: release["published"]
-            )
-          end
+          result_lines = registry_release_tags(releases, "OpenTofu module registry")
           # Sort the result lines by tag in descending order
           result_lines.sort_by(&:tag).reverse
         end
 
-        sig { returns(T.nilable(T::Hash[T.any(String, Symbol), T.untyped])) }
+        sig { returns(T.nilable(Dependency::ObjectHash)) }
         def dependency_source_details
           return nil unless @dependency.source_details
 
           @dependency.source_details(allowed_types: ELIGIBLE_SOURCE_TYPES)
+        end
+
+        private
+
+        ObjectHash = T.type_alias { T::Hash[String, Object] }
+        private_constant :ObjectHash
+
+        sig { returns(T.nilable(String)) }
+        def registry_identifier
+          details = dependency_source_details
+          return if details.nil?
+
+          string_value(details.fetch(:module_identifier), "OpenTofu registry source module_identifier")
+        end
+
+        sig { params(body: String).returns(Object) }
+        def registry_versions(body)
+          fields = object_hash(T.cast(JSON.parse(body), Object), "OpenTofu registry response")
+          fields.fetch("versions", [])
+        end
+
+        sig { params(value: Object, context: String).returns(T::Array[GitTagWithDetail]) }
+        def registry_release_tags(value, context)
+          return [] if value == {}
+
+          raise TypeError, "#{context} versions must be an array" unless value.is_a?(Array)
+
+          value.each_with_index.map do |entry, index|
+            location = "#{context} versions[#{index}]"
+            fields = object_hash(T.cast(entry, Object), location)
+            GitTagWithDetail.new(
+              tag: string_value(fields["id"], "#{location}.id"),
+              release_date: optional_string_value(fields["published"], "#{location}.published")
+            )
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(ObjectHash) }
+        def object_hash(value, context)
+          raise TypeError, "#{context} must be an object" unless value.is_a?(Hash)
+
+          value.to_h do |raw_key, raw_value|
+            key = T.cast(raw_key, Object)
+            raise TypeError, "#{context} keys must be strings" unless key.is_a?(String)
+
+            [key, T.cast(raw_value, Object)]
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(String) }
+        def string_value(value, context)
+          return value if value.is_a?(String)
+
+          raise TypeError, "#{context} must be a string"
+        end
+
+        sig { params(value: Object, context: String).returns(T.nilable(String)) }
+        def optional_string_value(value, context)
+          return if value.nil?
+
+          string_value(value, context)
         end
       end
     end
