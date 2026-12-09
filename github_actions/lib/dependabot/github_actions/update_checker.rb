@@ -24,7 +24,7 @@ module Dependabot
 
       require_relative "update_checker/latest_version_finder"
       require_relative "update_checker/ref_downgrade_protection"
-      include UpdateCheckerRefDowngradeProtection
+      include RefDowngradeProtection
 
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_version

@@ -3,165 +3,167 @@
 
 module Dependabot
   module GithubActions
-    module UpdateCheckerRefDowngradeProtection
-      extend T::Helpers
-      extend T::Sig
+    class UpdateChecker
+      module RefDowngradeProtection
+        extend T::Helpers
+        extend T::Sig
 
-      requires_ancestor { Dependabot::GithubActions::UpdateChecker }
+        requires_ancestor { Dependabot::GithubActions::UpdateChecker }
 
-      private
+        private
 
-      sig do
-        params(
-          source_checker: Dependabot::GitCommitChecker,
-          current_ref: T.nilable(String),
-          release: Dependabot::GitTagDetails
-        ).returns(T::Boolean)
-      end
-      def release_downgrades_ref?(source_checker, current_ref, release)
-        return false unless current_ref && release.version
+        sig do
+          params(
+            source_checker: Dependabot::GitCommitChecker,
+            current_ref: T.nilable(String),
+            release: Dependabot::GitTagDetails
+          ).returns(T::Boolean)
+        end
+        def release_downgrades_ref?(source_checker, current_ref, release)
+          return false unless current_ref && release.version
 
-        target_version = release_version_for_downgrade(release)
-        current_version = current_version_for_downgrade(source_checker, current_ref)
-        return false unless current_version && version_class.correct?(current_version)
+          target_version = release_version_for_downgrade(release)
+          current_version = current_version_for_downgrade(source_checker, current_ref)
+          return false unless current_version && version_class.correct?(current_version)
 
-        version_class.new(current_version) > target_version
-      end
-
-      sig { params(release: Dependabot::GitTagDetails).returns(Dependabot::Version) }
-      def release_version_for_downgrade(release)
-        version = version_class.new(T.must(release.version).to_s)
-        return version if full_version_ref?(version.to_s)
-        return version unless release.commit_sha
-
-        tagged_line_version(release.tag, release.commit_sha, version) || version
-      end
-
-      sig { params(source_checker: Dependabot::GitCommitChecker, current_ref: String).returns(T.nilable(String)) }
-      def current_version_for_downgrade(source_checker, current_ref)
-        if source_checker.pinned_ref_looks_like_commit_sha?
-          tag = source_checker.local_tag_for_pinned_sha
-          return tag && parsed_version_for_ref(tag)&.to_s
+          version_class.new(current_version) > target_version
         end
 
-        version = parsed_version_for_ref(current_ref)
-        return unless version
-        return version.to_s if full_version_ref?(version.to_s)
+        sig { params(release: Dependabot::GitTagDetails).returns(Dependabot::Version) }
+        def release_version_for_downgrade(release)
+          version = version_class.new(T.must(release.version).to_s)
+          return version if full_version_ref?(version.to_s)
+          return version unless release.commit_sha
 
-        current_line_version(source_checker, current_ref, version)
-      end
-
-      sig do
-        params(
-          source_checker: Dependabot::GitCommitChecker,
-          current_ref: String,
-          version: Dependabot::Version
-        ).returns(String)
-      end
-      def current_line_version(source_checker, current_ref, version)
-        commit_sha = source_checker.head_commit_for_local_branch(current_ref)
-        (tagged_line_version(current_ref, commit_sha, version) || version).to_s
-      end
-
-      # The highest full version tag that shares a floating ref's commit, prefix and
-      # release line, e.g. v1.4.2 for a `v1` tag on the same commit.
-      sig do
-        params(
-          ref_name: String,
-          commit_sha: T.nilable(String),
-          version: Dependabot::Version
-        ).returns(T.nilable(Dependabot::Version))
-      end
-      def tagged_line_version(ref_name, commit_sha, version)
-        prefix = version_ref_prefix(ref_name)
-        git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
-          next unless ref.ref_type == Dependabot::RefType::Tag && version_ref_prefix(ref.name) == prefix
-
-          line_tag_version(ref, commit_sha, version)
-        end.max
-      end
-
-      sig do
-        params(
-          ref: Dependabot::GitRef,
-          commit_sha: T.nilable(String),
-          version: Dependabot::Version
-        ).returns(T.nilable(Dependabot::Version))
-      end
-      def line_tag_version(ref, commit_sha, version)
-        return unless ref.commit_sha == commit_sha
-
-        tag_version = parsed_version_for_ref(ref.name)
-        return unless tag_version && full_version_ref?(tag_version.to_s)
-
-        release_segments = version.release.segments
-        return unless tag_version.release.segments.first(release_segments.length) == release_segments
-
-        tag_version
-      end
-
-      # The part of a version ref before its version, ignoring a trailing `v` so that
-      # `v1` and `1.0.0` share a prefix while `tool/v1.9.0` does not.
-      sig { params(ref: String).returns(String) }
-      def version_ref_prefix(ref)
-        return "" unless ref.match?(Dependabot::GitCommitChecker::VERSION_REGEX)
-
-        ref.sub(Dependabot::GitCommitChecker::VERSION_REGEX, "").sub(/v\z/i, "")
-      end
-
-      sig { params(ref: String).returns(T::Boolean) }
-      def full_version_ref?(ref)
-        version = parsed_version_for_ref(ref)
-        !!(version && version.release.segments.length >= 3)
-      end
-
-      sig { params(ref: String).returns(T.nilable(Dependabot::Version)) }
-      def parsed_version_for_ref(ref)
-        version = ref.match(Dependabot::GitCommitChecker::VERSION_REGEX)&.named_captures&.fetch("version", nil)
-        version ||= ref if !Dependabot::GithubActions::Version.path_based?(ref) && version_class.correct?(ref)
-        return unless version && version_class.correct?(version)
-
-        version_class.new(version)
-      end
-
-      # The lowest non-vulnerable release above this source's own version, so a ref
-      # on a newer release line isn't moved back to the dependency-wide fix. A floating
-      # ref is searched at its own precision first, then from the release it points at.
-      sig do
-        params(
-          source_checker: Dependabot::GitCommitChecker,
-          git_source: T.nilable(Dependabot::GithubActions::UpdateChecker::GitSource)
-        ).returns(T.nilable(Dependabot::GithubActions::Package::ReleaseCandidate))
-      end
-      def ref_security_fix_release(source_checker, git_source)
-        current_ref = git_source&.fetch(:ref, nil)
-        return unless git_source && current_ref
-
-        current_version = current_version_for_downgrade(source_checker, current_ref)
-        return unless current_version
-
-        ref_version = version_class.correct?(current_ref) ? current_ref : current_version
-        [ref_version, current_version].uniq.each do |floor|
-          fix = build_latest_version_finder(per_source_dependency(git_source, floor)).lowest_security_fix_release
-          return fix unless fix.nil? || release_downgrades_ref?(source_checker, current_ref, fix.details)
+          tagged_line_version(release.tag, release.commit_sha, version) || version
         end
-        nil
-      end
 
-      sig do
-        params(
-          source_checker: Dependabot::GitCommitChecker,
-          current_ref: T.nilable(String)
-        ).returns(T::Boolean)
-      end
-      def source_ref_vulnerable?(source_checker, current_ref)
-        return true unless current_ref
+        sig { params(source_checker: Dependabot::GitCommitChecker, current_ref: String).returns(T.nilable(String)) }
+        def current_version_for_downgrade(source_checker, current_ref)
+          if source_checker.pinned_ref_looks_like_commit_sha?
+            tag = source_checker.local_tag_for_pinned_sha
+            return tag && parsed_version_for_ref(tag)&.to_s
+          end
 
-        current_version = current_version_for_downgrade(source_checker, current_ref)
-        return true unless current_version && version_class.correct?(current_version)
+          version = parsed_version_for_ref(current_ref)
+          return unless version
+          return version.to_s if full_version_ref?(version.to_s)
 
-        security_advisories.any? do |advisory|
-          advisory.vulnerable?(version_class.new(current_version))
+          current_line_version(source_checker, current_ref, version)
+        end
+
+        sig do
+          params(
+            source_checker: Dependabot::GitCommitChecker,
+            current_ref: String,
+            version: Dependabot::Version
+          ).returns(String)
+        end
+        def current_line_version(source_checker, current_ref, version)
+          commit_sha = source_checker.head_commit_for_local_branch(current_ref)
+          (tagged_line_version(current_ref, commit_sha, version) || version).to_s
+        end
+
+        # The highest full version tag that shares a floating ref's commit, prefix and
+        # release line, e.g. v1.4.2 for a `v1` tag on the same commit.
+        sig do
+          params(
+            ref_name: String,
+            commit_sha: T.nilable(String),
+            version: Dependabot::Version
+          ).returns(T.nilable(Dependabot::Version))
+        end
+        def tagged_line_version(ref_name, commit_sha, version)
+          prefix = version_ref_prefix(ref_name)
+          git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
+            next unless ref.ref_type == Dependabot::RefType::Tag && version_ref_prefix(ref.name) == prefix
+
+            line_tag_version(ref, commit_sha, version)
+          end.max
+        end
+
+        sig do
+          params(
+            ref: Dependabot::GitRef,
+            commit_sha: T.nilable(String),
+            version: Dependabot::Version
+          ).returns(T.nilable(Dependabot::Version))
+        end
+        def line_tag_version(ref, commit_sha, version)
+          return unless ref.commit_sha == commit_sha
+
+          tag_version = parsed_version_for_ref(ref.name)
+          return unless tag_version && full_version_ref?(tag_version.to_s)
+
+          release_segments = version.release.segments
+          return unless tag_version.release.segments.first(release_segments.length) == release_segments
+
+          tag_version
+        end
+
+        # The part of a version ref before its version, ignoring a trailing `v` so that
+        # `v1` and `1.0.0` share a prefix while `tool/v1.9.0` does not.
+        sig { params(ref: String).returns(String) }
+        def version_ref_prefix(ref)
+          return "" unless ref.match?(Dependabot::GitCommitChecker::VERSION_REGEX)
+
+          ref.sub(Dependabot::GitCommitChecker::VERSION_REGEX, "").sub(/v\z/i, "")
+        end
+
+        sig { params(ref: String).returns(T::Boolean) }
+        def full_version_ref?(ref)
+          version = parsed_version_for_ref(ref)
+          !!(version && version.release.segments.length >= 3)
+        end
+
+        sig { params(ref: String).returns(T.nilable(Dependabot::Version)) }
+        def parsed_version_for_ref(ref)
+          version = ref.match(Dependabot::GitCommitChecker::VERSION_REGEX)&.named_captures&.fetch("version", nil)
+          version ||= ref if !Dependabot::GithubActions::Version.path_based?(ref) && version_class.correct?(ref)
+          return unless version && version_class.correct?(version)
+
+          version_class.new(version)
+        end
+
+        # The lowest non-vulnerable release above this source's own version, so a ref
+        # on a newer release line isn't moved back to the dependency-wide fix. A floating
+        # ref is searched at its own precision first, then from the release it points at.
+        sig do
+          params(
+            source_checker: Dependabot::GitCommitChecker,
+            git_source: T.nilable(Dependabot::GithubActions::UpdateChecker::GitSource)
+          ).returns(T.nilable(Dependabot::GithubActions::Package::ReleaseCandidate))
+        end
+        def ref_security_fix_release(source_checker, git_source)
+          current_ref = git_source&.fetch(:ref, nil)
+          return unless git_source && current_ref
+
+          current_version = current_version_for_downgrade(source_checker, current_ref)
+          return unless current_version
+
+          ref_version = version_class.correct?(current_ref) ? current_ref : current_version
+          [ref_version, current_version].uniq.each do |floor|
+            fix = build_latest_version_finder(per_source_dependency(git_source, floor)).lowest_security_fix_release
+            return fix unless fix.nil? || release_downgrades_ref?(source_checker, current_ref, fix.details)
+          end
+          nil
+        end
+
+        sig do
+          params(
+            source_checker: Dependabot::GitCommitChecker,
+            current_ref: T.nilable(String)
+          ).returns(T::Boolean)
+        end
+        def source_ref_vulnerable?(source_checker, current_ref)
+          return true unless current_ref
+
+          current_version = current_version_for_downgrade(source_checker, current_ref)
+          return true unless current_version && version_class.correct?(current_version)
+
+          security_advisories.any? do |advisory|
+            advisory.vulnerable?(version_class.new(current_version))
+          end
         end
       end
     end
