@@ -69,7 +69,10 @@ module Dependabot
       end
       def current_line_version(source_checker, current_ref, version)
         commit_sha = source_checker.head_commit_for_local_branch(current_ref)
+        prefix = version_ref_prefix(current_ref)
         matching_versions = git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
+          next unless version_ref_prefix(ref.name) == prefix
+
           current_line_tag_version(ref, commit_sha, version)
         end
         (matching_versions.max || version).to_s
