@@ -2243,6 +2243,26 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       it "compares a full version release by its own tag" do
         expect(updated_requirements.first.dig(:source, :ref)).to eq("v6.1.1")
       end
+
+      context "when a floating release shares a commit with a differently prefixed tag" do
+        let(:current_ref) { "v1.5.0" }
+        let(:release_tag) { "v1" }
+        let(:shared_tags) { %w(v1.1.0 tool/v1.9.0) }
+
+        it "resolves the release using tags with its own prefix" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.5.0")
+        end
+      end
+
+      context "when a floating minor release shares a commit with a newer minor tag" do
+        let(:current_ref) { "v1.3.0" }
+        let(:release_tag) { "v1.2" }
+        let(:shared_tags) { %w(v1.2.4 v1.4.0) }
+
+        it "resolves the release using tags on its minor line" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.3.0")
+        end
+      end
     end
 
     context "with multiple requirement sources pinned to different SHAs" do

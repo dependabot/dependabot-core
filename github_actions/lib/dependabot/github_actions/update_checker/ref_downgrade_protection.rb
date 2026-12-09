@@ -34,8 +34,9 @@ module Dependabot
         return version if full_version_ref?(version.to_s)
         return version unless release.commit_sha
 
+        prefix = version_ref_prefix(release.tag)
         matching_versions = git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
-          next unless ref.commit_sha == release.commit_sha
+          next unless ref.commit_sha == release.commit_sha && version_ref_prefix(ref.name) == prefix
 
           tag_version = parsed_version_for_ref(ref.name)
           tag_version if tag_version && full_version_ref?(tag_version.to_s) &&
@@ -90,6 +91,15 @@ module Dependabot
         return unless tag_version.release.segments.first(release_segments.length) == release_segments
 
         tag_version
+      end
+
+      # The part of a version ref before its version, ignoring a trailing `v` so that
+      # `v1` and `1.0.0` share a prefix while `tool/v1.9.0` does not.
+      sig { params(ref: String).returns(String) }
+      def version_ref_prefix(ref)
+        return "" unless ref.match?(Dependabot::GitCommitChecker::VERSION_REGEX)
+
+        ref.sub(Dependabot::GitCommitChecker::VERSION_REGEX, "").sub(/v\z/i, "")
       end
 
       sig { params(ref: String).returns(T::Boolean) }
