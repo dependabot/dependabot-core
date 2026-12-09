@@ -415,6 +415,20 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
             )
           )
         end
+
+        it "passes the registry's Corepack environment to the pinned pnpm version probe" do
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_return("8.15.9\n")
+
+          expect(described_class.pnpm_version!).to eq(Dependabot::NpmAndYarn::Version.new("8.15.9"))
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm -v",
+            fingerprint: "pnpm -v",
+            env: hash_including(
+              "COREPACK_NPM_REGISTRY" => "https://registry.example.com",
+              "COREPACK_INTEGRITY_KEYS" => integrity_keys
+            )
+          )
+        end
       end
     end
 
