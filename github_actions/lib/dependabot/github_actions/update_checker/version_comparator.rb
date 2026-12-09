@@ -28,9 +28,22 @@ module Dependabot
           current_ref ||= source_checker.dependency_source_details&.ref
           return false unless current_ref
 
+          date_tag_downgrade = compare_date_tags(release.tag, current_ref)
+          return date_tag_downgrade unless date_tag_downgrade.nil?
+
           current_version = version_for_current_ref(current_ref, release.tag, source_checker)
           return false unless current_version
 
+          release_version_downgrade?(release, current_version)
+        end
+
+        sig do
+          params(
+            release: Dependabot::GitTagDetails,
+            current_version: Gem::Version
+          ).returns(T::Boolean)
+        end
+        def release_version_downgrade?(release, current_version)
           target_version = version_for_tag(
             release.tag,
             release.commit_sha,
@@ -38,7 +51,10 @@ module Dependabot
           )
           return true if unresolved_alias_downgrade?(release.tag, release.commit_sha, target_version, current_version)
 
-          target_version ||= release.version unless parsed_tag_version(release.tag)
+          if target_version.nil? && !parsed_tag_version(release.tag) && !date_tag_version(release.tag)
+            target_version = release.version
+          end
+
           !!(target_version && target_version < current_version)
         end
 
@@ -49,6 +65,9 @@ module Dependabot
         def downgrade_commit?(commit, reference_tag, source_checker)
           current_ref = source_checker.dependency_source_details&.ref
           return false unless current_ref
+
+          date_tag_downgrade = compare_date_tagged_commits(commit, current_ref, reference_tag)
+          return date_tag_downgrade unless date_tag_downgrade.nil?
 
           current_version = version_for_current_ref(current_ref, reference_tag, source_checker)
           return false unless current_version
@@ -299,6 +318,61 @@ module Dependabot
           return unless Dependabot::GithubActions::Version.correct?(version)
 
           Dependabot::GithubActions::Version.new(version)
+        end
+
+        sig { params(release_tag: String, current_ref: String).returns(T.nilable(T::Boolean)) }
+        def compare_date_tags(release_tag, current_ref)
+          release_date = date_tag_version(release_tag)
+          current_date = date_tag_version(current_ref)
+          return unless release_date && current_date
+          return unless comparable_tag_prefix(release_tag) == comparable_tag_prefix(current_ref)
+
+          release_date < current_date
+        end
+
+        sig do
+          params(
+            candidate_commit: String,
+            current_ref: String,
+            reference_tag: String
+          ).returns(T.nilable(T::Boolean))
+        end
+        def compare_date_tagged_commits(candidate_commit, current_ref, reference_tag)
+          return unless date_tag_version(reference_tag)
+
+          candidate_sha = full_commit_for(candidate_commit)
+          current_sha = full_commit_for(current_ref)
+          return unless candidate_sha && current_sha
+
+          candidate_date = latest_date_tag_version_for_commit(candidate_sha, reference_tag)
+          current_date = latest_date_tag_version_for_commit(current_sha, reference_tag)
+          return unless candidate_date && current_date
+
+          candidate_date < current_date
+        end
+
+        sig { params(commit: String, reference_tag: String).returns(T.nilable(String)) }
+        def latest_date_tag_version_for_commit(commit, reference_tag)
+          versions = git_metadata_fetcher.tags_for_upload_pack.filter_map do |tag|
+            tag_name = tag_name_for_ref(tag.name, reference_tag)
+            next unless tag.commit_sha == commit &&
+                        comparable_tag_prefix(tag_name) == comparable_tag_prefix(reference_tag)
+
+            date_tag_version(tag_name)
+          end
+          versions.max
+        end
+
+        sig { params(tag: String).returns(T.nilable(String)) }
+        def comparable_tag_prefix(tag)
+          tag_prefix(tag)&.delete_prefix("tags/")
+        end
+
+        sig { params(tag: String).returns(T.nilable(String)) }
+        def date_tag_version(tag)
+          version_match = tag.match(MAJOR_VERSION_TAG_REGEX) || tag.match(Dependabot::GitCommitChecker::VERSION_REGEX)
+          version = version_match&.[](:version)
+          version if version&.match?(DATE_TAG_VERSION_REGEX)
         end
 
         sig { params(tag: String).returns(T.nilable(String)) }

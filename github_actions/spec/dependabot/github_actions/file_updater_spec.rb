@@ -8,6 +8,7 @@ require "dependabot/dependency"
 require "dependabot/dependency_file"
 require "dependabot/source"
 require "dependabot/github_actions/file_updater"
+require "dependabot/github_actions/update_checker"
 require "dependabot/github_actions/version"
 require "yaml"
 require_common_spec "file_updaters/shared_examples_for_file_updaters"
@@ -91,6 +92,126 @@ RSpec.describe Dependabot::GithubActions::FileUpdater do
 
   describe "#updated_dependency_files" do
     subject(:updated_files) { updater.updated_dependency_files }
+
+    context "when the selected date tag is older than a workflow's current date tag" do
+      let(:date_refs) { %w(20230101 20250101) }
+      let(:target_ref) { "20240101" }
+      let(:target_commit) { "a" * 40 }
+      let(:pin_to_sha) { false }
+      let(:workflow_file_body) do
+        <<~WORKFLOW
+          on: [push]
+          jobs:
+            test:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/setup-node@#{date_refs.first}
+                - uses: actions/setup-node@#{date_refs.last}
+        WORKFLOW
+      end
+      let(:date_requirements) do
+        date_refs.map do |ref|
+          {
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            source: {
+              type: "git",
+              url: "https://github.com/actions/setup-node",
+              ref: ref,
+              branch: nil
+            },
+            metadata: { declaration_string: "actions/setup-node@#{ref}" }
+          }
+        end
+      end
+      let(:checker_dependency) do
+        Dependabot::Dependency.new(
+          name: "actions/setup-node",
+          version: "20230101",
+          package_manager: "github_actions",
+          requirements: date_requirements
+        )
+      end
+      let(:release) do
+        Dependabot::GitTagDetails.new(
+          tag: target_ref,
+          version: Dependabot::GithubActions::Version.new(target_ref),
+          commit_sha: target_commit
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          git_dependency?: true,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false,
+          ref_looks_like_commit_sha?: false
+        )
+      end
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: []
+        )
+      end
+      let(:git_helper) do
+        double(git_commit_checker: source_checker, git_commit_checker_for: source_checker)
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          latest_version_tag_respecting_cooldown: release
+        )
+      end
+      let(:checker) do
+        Dependabot::GithubActions::UpdateChecker.new(
+          dependency: checker_dependency,
+          dependency_files: [],
+          credentials: [],
+          security_advisories: [],
+          ignored_versions: [">= 20250101"],
+          raise_on_ignored: false,
+          update_cooldown: nil,
+          options: { github_actions_pin_to_sha: pin_to_sha }
+        )
+      end
+      let(:checked_requirements) { checker.updated_requirements }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "actions/setup-node",
+          version: target_ref,
+          previous_version: "20230101",
+          package_manager: "github_actions",
+          previous_requirements: date_requirements,
+          requirements: checked_requirements
+        )
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_helper: git_helper,
+          git_metadata_fetcher: git_metadata_fetcher,
+          latest_version_finder: finder
+        )
+        allow(Dependabot::GitCommitChecker).to receive(:new).and_return(source_checker)
+      end
+
+      it "updates to the next allowed date tag without downgrading the newer ref" do
+        expect(updated_files.first.content).to include("actions/setup-node@20240101")
+        expect(updated_files.first.content).to include("actions/setup-node@20250101")
+      end
+
+      context "when SHA pinning is enabled" do
+        let(:date_refs) { %w(20240101 20250101) }
+        let(:pin_to_sha) { true }
+
+        it "does not pin the newer date ref to the older tag's commit" do
+          expect(updated_files.first.content).to include("actions/setup-node@#{target_commit}")
+          expect(updated_files.first.content).to include("actions/setup-node@20250101")
+        end
+      end
+    end
 
     it "returns DependencyFile objects" do
       updated_files.each { |f| expect(f).to be_a(Dependabot::DependencyFile) }

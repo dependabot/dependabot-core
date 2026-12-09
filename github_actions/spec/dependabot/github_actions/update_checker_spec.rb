@@ -979,6 +979,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           refs_for_upload_pack: [],
           tags_for_upload_pack: [
             Dependabot::GitRef.new(name: "20240101", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "20250101", commit_sha: target_commit),
             Dependabot::GitRef.new(name: "v1.1.0", commit_sha: target_commit)
           ]
         )
@@ -989,12 +990,31 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           dependency_source_details: double(ref: "20240101"),
           ref_looks_like_commit_sha?: true,
           pinned_ref_looks_like_commit_sha?: false,
-          pinned_ref_looks_like_version?: true
+          pinned_ref_looks_like_version?: true,
+          head_commit_for_local_branch: nil
         )
       end
 
       it "does not compare the date as a version when pinning to the selected release" do
         release = Dependabot::GitTagDetails.new(tag: "v1.1.0", commit_sha: target_commit)
+
+        expect(comparator.downgrade?(release, "20240101", source_checker)).to be(false)
+      end
+
+      it "rejects an older date tag" do
+        release = Dependabot::GitTagDetails.new(tag: "20240101", commit_sha: current_commit)
+
+        expect(comparator.downgrade?(release, "20250101", source_checker)).to be(true)
+      end
+
+      it "rejects an older date tag with a tags/ prefix" do
+        release = Dependabot::GitTagDetails.new(tag: "20240101", commit_sha: current_commit)
+
+        expect(comparator.downgrade?(release, "tags/20250101", source_checker)).to be(true)
+      end
+
+      it "allows a newer date tag" do
+        release = Dependabot::GitTagDetails.new(tag: "20250101", commit_sha: target_commit)
 
         expect(comparator.downgrade?(release, "20240101", source_checker)).to be(false)
       end
@@ -1007,6 +1027,69 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         expect(comparator.ref_update_relevance("20240101", target_commit, source_checker, finder, true))
           .to be(true)
+      end
+    end
+
+    context "when a date tag is compared with a semantic-version ref" do
+      let(:current_commit) { "a" * 40 }
+      let(:target_commit) { "b" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "v20240101.0.0", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "20230101", commit_sha: target_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: "v20240101.0.0"),
+          pinned_ref_looks_like_commit_sha?: false,
+          pinned_ref_looks_like_version?: true
+        )
+      end
+
+      it "does not compare date and semantic versions" do
+        release = Dependabot::GitTagDetails.new(
+          tag: "20230101",
+          version: Gem::Version.new("20230101"),
+          commit_sha: target_commit
+        )
+
+        expect(comparator.downgrade?(release, "v20240101.0.0", source_checker)).to be(false)
+      end
+    end
+
+    context "when comparing commits associated with date tags" do
+      let(:current_commit) { "a" * 40 }
+      let(:target_commit) { "b" * 40 }
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          refs_for_upload_pack: [],
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "20250101", commit_sha: current_commit),
+            Dependabot::GitRef.new(name: "20240101", commit_sha: target_commit)
+          ]
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          dependency_source_details: double(ref: current_commit),
+          ref_looks_like_commit_sha?: true,
+          pinned_ref_looks_like_commit_sha?: true
+        )
+      end
+
+      it "rejects an older date-tagged commit" do
+        expect(comparator.downgrade_commit?(target_commit, "20250101", source_checker)).to be(true)
+      end
+
+      it "does not compare a date-tagged commit against a semantic-version tag" do
+        expect(comparator.downgrade_commit?(target_commit, "v1.1.0", source_checker)).to be(false)
       end
     end
 
@@ -1302,6 +1385,83 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
   describe "#updated_requirements" do
     subject(:updated_requirements) { checker.updated_requirements }
+
+    context "when the latest allowed date tag is older than another requirement" do
+      let(:ignored_versions) { [">= 20250101"] }
+      let(:options) { { github_actions_pin_to_sha: pin_to_sha } }
+      let(:pin_to_sha) { false }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "20240101",
+          package_manager: "github_actions",
+          requirements: %w(20240101 20250101).map do |ref|
+            {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              source: dependency_source.merge(ref: ref),
+              metadata: { declaration_string: "#{dependency_name}@#{ref}" }
+            }
+          end
+        )
+      end
+      let(:release) do
+        Dependabot::GitTagDetails.new(
+          tag: "20240101",
+          version: Dependabot::GithubActions::Version.new("20240101"),
+          commit_sha: "a" * 40
+        )
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          latest_version_tag_respecting_cooldown: release
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          git_dependency?: true,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false
+        )
+      end
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: [
+            Dependabot::GitRef.new(name: "20240101", commit_sha: "a" * 40),
+            Dependabot::GitRef.new(name: "20250101", commit_sha: "b" * 40)
+          ]
+        )
+      end
+      let(:git_helper) do
+        double(git_commit_checker: source_checker, git_commit_checker_for: source_checker)
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_helper: git_helper,
+          git_metadata_fetcher: git_metadata_fetcher,
+          latest_version_finder: finder
+        )
+      end
+
+      it "keeps the newer date requirement instead of downgrading it" do
+        expect(updated_requirements.map { |req| req.source_string("ref") })
+          .to eq(%w(20240101 20250101))
+      end
+
+      context "when SHA pinning is enabled" do
+        let(:pin_to_sha) { true }
+
+        it "does not pin a newer date requirement to an older commit" do
+          expect(updated_requirements.map { |req| req.source_string("ref") })
+            .to eq(["a" * 40, "20250101"])
+        end
+      end
+    end
 
     context "when a dependency with a branch reference" do
       let(:reference) { "master" }
