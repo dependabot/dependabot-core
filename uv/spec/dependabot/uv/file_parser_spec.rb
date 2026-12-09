@@ -1854,6 +1854,29 @@ RSpec.describe Dependabot::Uv::FileParser do
       end
     end
 
+    context "with a workspace source limited to a dependency group" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = "../shared", group = "dev" }
+          TOML
+        )
+      end
+
+      it "reports the requirement resolved from the index outside that group" do
+        expect(dependencies.map { |dep| [dep.name, dep.requirements.map { |req| req[:requirement] }] })
+          .to eq([["shared-lib", [">=1.0"]]])
+      end
+    end
+
     context "with a source list mixing a workspace and an index" do
       let(:files) { [pyproject] }
       let(:pyproject) do

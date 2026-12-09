@@ -20,6 +20,8 @@ module Dependabot
       # the feature off without a word.
       HEADER = /^[ \t]*\[tool\.uv\.sources\][ \t]*(?:\#[^\r\n]*)?\r?$/
       NEXT_TABLE = /^[ \t]*\[/
+      # Keys that limit a source to some environments, extras or dependency groups.
+      SELECTOR_KEYS = %w(marker extra group).freeze
 
       # What the rewrite anchors on: the key verbatim at the start of its line, and the tag it is
       # expected to carry. Both sides use this, so what the parser accepts is exactly what can be
@@ -68,8 +70,8 @@ module Dependabot
 
       # The names sourced only from a workspace, either this one (`workspace = true`) or another one
       # given by path. uv builds those from a checkout, never from an index. Where an index is also
-      # named, or every workspace entry has a marker, uv resolves from an index under some markers,
-      # so there is still a release to update to and the name is left alone.
+      # named, or every workspace entry is limited to a marker, extra or group, uv resolves from an
+      # index elsewhere, so there is still a release to update to and the name is left alone.
       sig { params(sources: T::Hash[String, Object]).returns(T::Array[String]) }
       def self.workspace_names(sources)
         sources.filter_map do |name, config|
@@ -79,7 +81,7 @@ module Dependabot
           next unless hashes.length == entries.length
           next unless hashes.all? { |entry| workspace_source?(T.cast(entry["workspace"], Object)) }
 
-          name if hashes.any? { |entry| !entry.key?("marker") }
+          name if hashes.any? { |entry| SELECTOR_KEYS.none? { |key| entry.key?(key) } }
         end
       end
 
