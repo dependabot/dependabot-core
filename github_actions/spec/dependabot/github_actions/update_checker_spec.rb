@@ -1814,6 +1814,64 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
+    context "when a floating ref needs a newer security fix than the dependency-wide one" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:security_advisories) do
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dependency_name,
+            package_manager: "github_actions",
+            vulnerable_versions: [
+              Dependabot::GithubActions::Requirement.new(">= 3.5.0, < 3.7.0"),
+              Dependabot::GithubActions::Requirement.new(">= 4.0.0, < 4.1.0")
+            ]
+          )
+        ]
+      end
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "3",
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "actions/checkout@v3" },
+            source: {
+              type: "git",
+              url: "https://github.com/actions/checkout",
+              ref: "v3",
+              branch: nil
+            }
+          }]
+        )
+      end
+
+      before do
+        body = fixture("git", "upload_packs", upload_pack_fixture)
+               .sub(
+                 /0000\z/,
+                 "003e#{'c' * 40} refs/tags/v3.6.0\n003e#{'d' * 40} refs/tags/v3.7.0\n" \
+                 "003a#{'e' * 40} refs/tags/v4\n0000"
+               )
+        stub_request(:get, service_pack_url).to_return(
+          status: 200,
+          body: body,
+          headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+        )
+      end
+
+      # `v4` is vulnerable too, and `v3` points at the vulnerable v3.5.2, so the
+      # dependency-wide v3.0.1 would be a downgrade.
+      it "reports the fix the ref actually moves to" do
+        expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(%w(v3.7.0))
+        expect(checker.lowest_security_fix_version.to_s).to eq("3.7.0")
+        expect(checker.updated_dependencies(requirements_to_unlock: :own).first.version).to eq("3.7.0")
+      end
+    end
+
     context "when a floating minor ref is newer than the selected release" do
       let(:dependency_name) { "actions/checkout" }
       let(:current_ref) { "v1.1" }

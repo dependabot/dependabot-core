@@ -59,7 +59,7 @@ module Dependabot
       sig { override.returns(T.nilable(Dependabot::Version)) }
       def lowest_security_fix_version
         @lowest_security_fix_version ||= T.let(
-          T.must(latest_version_finder).lowest_security_fix_release&.version,
+          applied_security_fix_version || T.must(latest_version_finder).lowest_security_fix_release&.version,
           T.nilable(Dependabot::Version)
         )
       end
@@ -313,6 +313,7 @@ module Dependabot
             raise Dependabot::UpdateNotPossible, [dependency.name] unless security_fix
           end
 
+          applied_security_fixes << security_fix.version
           return ref_for_release(security_fix.details, current_ref: current_ref)
         end
 
@@ -323,6 +324,25 @@ module Dependabot
         return current_ref if release_downgrades_ref?(source_checker, current_ref, latest_tag)
 
         ref_for_release(latest_tag, current_ref: current_ref)
+      end
+
+      # A ref that would be downgraded by the dependency-wide fix moves to its own, newer
+      # fix instead, so report the lowest fix the refs actually move to, as the refs'
+      # combined version would be.
+      sig { returns(T.nilable(Dependabot::Version)) }
+      def applied_security_fix_version
+        return unless vulnerable?
+
+        applied_security_fixes.clear
+        updated_requirements
+        applied_security_fixes.min
+      rescue Dependabot::UpdateNotPossible
+        nil
+      end
+
+      sig { returns(T::Array[Dependabot::Version]) }
+      def applied_security_fixes
+        @applied_security_fixes ||= T.let([], T.nilable(T::Array[Dependabot::Version]))
       end
 
       # A SHA ending in eight date-like digits also matches the version pattern.
