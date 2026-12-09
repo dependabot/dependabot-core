@@ -201,12 +201,12 @@ module Dependabot
 
         uv_lock_files.each do |file|
           document = LockfileDocument.from_file(file)
-          # Workspace members are the project's own packages, not dependencies to update.
-          workspace_members = document.workspace_members.map { |member| normalised_name(member) }
+          # The project's own packages are not dependencies to update.
+          project_names = document.project_names.map { |project_name| normalised_name(project_name) }
 
           document.each_dependency do |package|
             name = normalised_name(package.name)
-            next if workspace_members.include?(name)
+            next if project_names.include?(name)
 
             dependency_set << Dependency.new(
               name: name,

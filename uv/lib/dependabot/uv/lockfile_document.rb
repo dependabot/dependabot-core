@@ -12,6 +12,8 @@ module Dependabot
       extend T::Sig
 
       LOCAL_SOURCE_KEYS = %w(virtual editable directory).freeze
+      # The sources uv records for the project it locks from the lockfile's own directory.
+      PROJECT_SOURCE_KEYS = %w(virtual editable).freeze
 
       class GraphPackage < T::ImmutableStruct
         const :name, T.nilable(String)
@@ -47,6 +49,27 @@ module Dependabot
         return [] unless members.is_a?(Array)
 
         members.filter_map { |member| string_or_nil(T.cast(member, Object)) }
+      end
+
+      # The packages that make up the project itself rather than its dependencies. uv lists the
+      # members of a multi-package workspace under `[manifest]`; a lone project has no such list and
+      # is locked from its own directory instead.
+      sig { returns(T::Array[String]) }
+      def project_names
+        members = workspace_members
+        return members unless members.empty?
+        # Matches each_dependency, which yields nothing for an object-shaped package section.
+        return [] if @data["package"].is_a?(Hash)
+
+        package_entries.filter_map do |entry|
+          next unless entry.is_a?(Hash)
+
+          package = object_hash(entry)
+          source = package["source"]
+          next unless source.is_a?(Hash) && PROJECT_SOURCE_KEYS.any? { |key| T.cast(source[key], Object) == "." }
+
+          string_or_nil(package["name"])
+        end
       end
 
       sig { returns(T::Array[GraphPackage]) }

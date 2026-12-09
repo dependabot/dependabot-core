@@ -6,6 +6,7 @@ require "toml-rb"
 
 require "dependabot/dependency_file"
 require "dependabot/python/file_parser/pyproject_document"
+require "dependabot/uv/name_normaliser"
 
 module Dependabot
   module Uv
@@ -50,34 +51,54 @@ module Dependabot
       end
 
       # The names whose source leaves nothing for the parser to update: git and url sources it can't
-      # resolve, and other members of the same workspace.
-      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
-      def self.skipped_names(file)
-        Dependabot::Python::FileParser::PyprojectDocument.from_file(file).unresolvable_uv_source_names +
-          workspace_names(file)
+      # resolve, and packages built from a workspace. A member also takes the workspace sources of
+      # the root manifest for any name it doesn't source itself.
+      sig do
+        params(file: Dependabot::DependencyFile, root: T.nilable(Dependabot::DependencyFile)).returns(T::Array[String])
+      end
+      def self.skipped_names(file, root: nil)
+        names = Dependabot::Python::FileParser::PyprojectDocument.from_file(file).unresolvable_uv_source_names
+        own_sources = sources(file)
+        names += workspace_names(own_sources)
+        return names if root.nil? || root.name == file.name
+
+        own_keys = own_sources.keys.map { |name| NameNormaliser.normalise(name) }
+        names + workspace_names(sources(root)).reject { |name| own_keys.include?(NameNormaliser.normalise(name)) }
       end
 
-      # The names a manifest sources from another member of its workspace (`{ workspace = true }`).
-      # uv builds those from this repository, never from an index.
-      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
-      def self.workspace_names(file)
-        sources = T.let(T.cast(TomlRB.parse(T.must(file.content)), Object), Object)
-        %w(tool uv sources).each do |key|
-          return [] unless sources.is_a?(Hash)
-
-          sources = T.cast(sources[key], Object)
-        end
-        return [] unless sources.is_a?(Hash)
-
-        sources.filter_map do |raw_name, raw_config|
-          name = T.cast(raw_name, Object)
-          config = T.cast(raw_config, Object)
+      # The names sourced from a workspace, either this one (`workspace = true`) or another one given
+      # by path. uv builds those from a checkout, never from an index.
+      sig { params(sources: T::Hash[String, Object]).returns(T::Array[String]) }
+      def self.workspace_names(sources)
+        sources.filter_map do |name, config|
           # uv accepts either a single source or a list of them, each with its own markers.
           entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
-          next unless name.is_a?(String)
-
-          name if entries.any? { |entry| entry.is_a?(Hash) && T.cast(entry["workspace"], Object) == true }
+          name if entries.any? { |entry| entry.is_a?(Hash) && workspace_source?(T.cast(entry["workspace"], Object)) }
         end
+      end
+
+      sig { params(value: Object).returns(T::Boolean) }
+      def self.workspace_source?(value)
+        value == true || (value.is_a?(String) && !value.empty?)
+      end
+
+      # The manifest's [tool.uv.sources] table, keyed by name as written.
+      sig { params(file: Dependabot::DependencyFile).returns(T::Hash[String, Object]) }
+      def self.sources(file)
+        table = T.let(T.cast(TomlRB.parse(T.must(file.content)), Object), Object)
+        %w(tool uv sources).each do |key|
+          return {} unless table.is_a?(Hash)
+
+          table = T.cast(table[key], Object)
+        end
+        return {} unless table.is_a?(Hash)
+
+        result = T.let({}, T::Hash[String, Object])
+        table.each do |raw_name, config|
+          name = T.cast(raw_name, Object)
+          result[name] = T.cast(config, Object) if name.is_a?(String)
+        end
+        result
       end
 
       # The entries of `sources` this file can rewrite. Reporting a moved ref for one it cannot reach

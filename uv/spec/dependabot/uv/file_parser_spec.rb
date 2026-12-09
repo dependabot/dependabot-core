@@ -1244,7 +1244,11 @@ RSpec.describe Dependabot::Uv::FileParser do
         )
       end
 
-      its(:length) { is_expected.to eq(8) }
+      its(:length) { is_expected.to eq(7) }
+
+      it "does not report the project itself, which uv locks without a members list" do
+        expect(dependencies.map(&:name)).not_to include("dependabot-uv")
+      end
 
       describe "top level dependencies" do
         subject(:dependencies) { parser.parse.select(&:top_level?) }
@@ -1696,6 +1700,105 @@ RSpec.describe Dependabot::Uv::FileParser do
             source: nil
           }]]]
         )
+      end
+    end
+
+    context "with workspace members that depend on each other" do
+      let(:files) { [pyproject, member_a_pyproject, member_b_pyproject, member_c_pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "workspace-root"
+            version = "0.1.0"
+            dependencies = []
+
+            [tool.uv.sources]
+            pkg-b = { workspace = true }
+
+            [tool.uv.workspace]
+            members = ["packages/*"]
+          TOML
+        )
+      end
+      let(:member_a_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "packages/a/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "pkg-a"
+            version = "0.1.0"
+            dependencies = ["pkg-b", "requests>=2.31.0"]
+          TOML
+        )
+      end
+      let(:member_b_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "packages/b/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "pkg-b"
+            version = "0.1.0"
+            dependencies = ["click>=8.1.0"]
+          TOML
+        )
+      end
+      let(:member_c_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "packages/c/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "pkg-c"
+            version = "0.1.0"
+            dependencies = ["pkg-b>=1.0"]
+
+            [tool.uv.sources]
+            pkg-b = { index = "internal" }
+
+            [[tool.uv.index]]
+            name = "internal"
+            url = "https://example.com/simple"
+          TOML
+        )
+      end
+
+      it "skips a member that another member gets from the root's workspace source" do
+        expect(dependencies.map(&:name)).to contain_exactly("click", "pkg-b", "requests")
+        expect(dependencies.find { |dep| dep.name == "pkg-b" }.requirements.map { |req| req[:file] })
+          .to eq(["packages/c/pyproject.toml"])
+      end
+    end
+
+    context "with a workspace source given as a list of entries" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib", "requests>=2.31.0"]
+
+            [tool.uv.sources]
+            shared-lib = [
+              { workspace = "../shared", marker = "sys_platform == 'linux'" },
+              { index = "internal", marker = "sys_platform != 'linux'" },
+            ]
+
+            [[tool.uv.index]]
+            name = "internal"
+            url = "https://example.com/simple"
+          TOML
+        )
+      end
+
+      it "skips the package sourced from another workspace" do
+        expect(dependencies.map(&:name)).to eq(["requests"])
       end
     end
   end

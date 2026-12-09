@@ -90,7 +90,7 @@ module Dependabot
           # undesirable. Leave PDM alone until properly supported
           return dependencies if using_pdm?
 
-          skipped_sources = SourcesTable.skipped_names(pyproject_file).map { |name| normalise(name) }
+          skipped_sources = SourcesTable.skipped_names(pyproject_file, root: pyproject).map { |name| normalise(name) }
           git_tag_sources = SourcesTable.writable_for(pyproject_file)
 
           parse_pep621_pep735_dependencies(pyproject_file).each do |dep|
