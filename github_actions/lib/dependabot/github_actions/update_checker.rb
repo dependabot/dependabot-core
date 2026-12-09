@@ -23,6 +23,8 @@ module Dependabot
       GitSource = T.type_alias { T::Hash[Symbol, String] }
 
       require_relative "update_checker/latest_version_finder"
+      require_relative "update_checker/ref_downgrade_protection"
+      include UpdateCheckerRefDowngradeProtection
 
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_version
@@ -300,6 +302,8 @@ module Dependabot
       def release_ref_for_update(source_checker, finder, current_ref)
         if vulnerable? && (security_fix = finder.lowest_security_fix_release)
           if release_downgrades_ref?(source_checker, current_ref, security_fix.details)
+            return current_ref unless source_ref_vulnerable?(source_checker, current_ref)
+
             raise Dependabot::UpdateNotPossible, [dependency.name]
           end
 
@@ -313,59 +317,6 @@ module Dependabot
         return current_ref if release_downgrades_ref?(source_checker, current_ref, latest_tag)
 
         ref_for_release(latest_tag, current_ref: current_ref)
-      end
-
-      sig do
-        params(
-          source_checker: Dependabot::GitCommitChecker,
-          current_ref: T.nilable(String),
-          release: Dependabot::GitTagDetails
-        ).returns(T::Boolean)
-      end
-      def release_downgrades_ref?(source_checker, current_ref, release)
-        return false unless current_ref && release.version
-
-        target_version = release_version_for_downgrade(release)
-        if source_checker.pinned_ref_looks_like_version? && !full_version_ref?(current_ref)
-          current_major = version_class.new(current_ref).segments.first
-          return false if current_major == target_version.segments.first
-        end
-
-        current_version = current_version_for_downgrade(source_checker, current_ref)
-        return false unless current_version && version_class.correct?(current_version)
-
-        version_class.new(current_version) > target_version
-      end
-
-      sig { params(release: Dependabot::GitTagDetails).returns(Dependabot::Version) }
-      def release_version_for_downgrade(release)
-        version = version_class.new(T.must(release.version).to_s)
-        return version if full_version_ref?(release.tag)
-        return version unless release.commit_sha
-
-        major = version_class.new(release.tag).segments.first
-        matching_versions = git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
-          next unless ref.commit_sha == release.commit_sha
-          next unless full_version_ref?(ref.name)
-
-          tag_version = version_class.new(ref.name)
-          tag_version if tag_version.segments.first == major
-        end
-        matching_versions.max || version
-      end
-
-      sig { params(source_checker: Dependabot::GitCommitChecker, current_ref: String).returns(T.nilable(String)) }
-      def current_version_for_downgrade(source_checker, current_ref)
-        return source_checker.local_tag_for_pinned_sha if source_checker.pinned_ref_looks_like_commit_sha?
-        return current_ref if full_version_ref?(current_ref)
-
-        source_checker.most_specific_tag_equivalent_to_pinned_ref || current_ref
-      end
-
-      sig { params(ref: String).returns(T::Boolean) }
-      def full_version_ref?(ref)
-        version_class.correct?(ref) &&
-          Dependabot::GithubActions::Version.remove_leading_v(ref).to_s.split(".").length >= 3
       end
 
       sig { returns(T::Boolean) }

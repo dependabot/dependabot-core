@@ -1700,8 +1700,280 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         )
       end
 
-      it "raises a mapped update error instead of downgrading the newer ref" do
+      it "raises a mapped update error instead of downgrading the newer vulnerable ref" do
         expect { updated_requirements }.to raise_error(Dependabot::UpdateNotPossible)
+      end
+
+      context "when the newer ref is safe" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "github_actions",
+              vulnerable_versions: [
+                Dependabot::GithubActions::Requirement.new("< 2.7.0")
+              ]
+            )
+          ]
+        end
+
+        it "updates the vulnerable ref while preserving the safe ref" do
+          expect(updated_requirements.map { |req| req.dig(:source, :ref) })
+            .to eq(%w(v2.7.0 v3.5.2))
+        end
+      end
+    end
+
+    context "when a floating minor ref is newer than the selected release" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:current_ref) { "v1.1" }
+      let(:selected_tag) { "v1.0.4" }
+      let(:selected_version) { "1.0.4" }
+      let(:current_tags) { ["v1.1.0"] }
+      let(:current_tag) { "v1.1.0" }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "1.0.1",
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "#{dependency_name}@#{current_ref}" },
+            source: {
+              type: "git",
+              url: "https://github.com/#{dependency_name}",
+              ref: current_ref,
+              branch: nil
+            }
+          }]
+        )
+      end
+      let(:release) do
+        Dependabot::GitTagDetails.new(
+          tag: selected_tag,
+          version: Dependabot::GithubActions::Version.new(selected_version),
+          commit_sha: "selected-commit"
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false,
+          most_specific_tag_equivalent_to_pinned_ref: current_tag,
+          head_commit_for_local_branch: "current-commit"
+        )
+      end
+      let(:git_helper) do
+        instance_double(
+          Dependabot::GithubActions::Helpers::Githelper,
+          git_commit_checker_for: source_checker
+        )
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          lowest_security_fix_release: nil,
+          latest_version_tag_respecting_cooldown: release
+        )
+      end
+      let(:release_tags) do
+        current_tags.map do |tag|
+          Dependabot::GitRef.new(
+            name: tag,
+            commit_sha: "current-commit",
+            ref_sha: "current-commit",
+            ref_type: Dependabot::RefType::Tag
+          )
+        end
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
+          git_helper: git_helper,
+          latest_version_finder: finder,
+          git_metadata_fetcher: instance_double(
+            Dependabot::GitMetadataFetcher,
+            refs_for_upload_pack: release_tags
+          )
+        )
+      end
+
+      it "keeps the minor ref when the selected release is older" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.1")
+      end
+
+      context "when the selected ref is the major tag" do
+        let(:current_ref) { "v3.1" }
+        let(:selected_tag) { "v3" }
+        let(:selected_version) { "3" }
+        let(:current_tags) { ["v3.1.0"] }
+        let(:current_tag) { "v3.1.0" }
+
+        it "does not move the floating minor ref back to its major tag" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v3.1")
+        end
+      end
+    end
+
+    context "when a version ref has a nonstandard prefix" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:current_ref) { "release-1.0.0" }
+      let(:selected_tag) { "v1.1.0" }
+      let(:selected_version) { "1.1.0" }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "1.0.0",
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "#{dependency_name}@#{current_ref}" },
+            source: {
+              type: "git",
+              url: "https://github.com/#{dependency_name}",
+              ref: current_ref,
+              branch: nil
+            }
+          }]
+        )
+      end
+      let(:release) do
+        Dependabot::GitTagDetails.new(
+          tag: selected_tag,
+          version: Dependabot::GithubActions::Version.new(selected_version),
+          commit_sha: "selected-commit"
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false,
+          most_specific_tag_equivalent_to_pinned_ref: current_ref,
+          head_commit_for_local_branch: "current-commit"
+        )
+      end
+      let(:git_helper) do
+        instance_double(
+          Dependabot::GithubActions::Helpers::Githelper,
+          git_commit_checker_for: source_checker
+        )
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          lowest_security_fix_release: nil,
+          latest_version_tag_respecting_cooldown: release
+        )
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
+          git_helper: git_helper,
+          latest_version_finder: finder
+        )
+      end
+
+      it "parses the current ref using GitCommitChecker's version rules" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.1.0")
+      end
+
+      context "when the selected release has a nonstandard prefix" do
+        let(:current_ref) { "v1.0.0" }
+        let(:selected_tag) { "release-1.1.0" }
+
+        it "uses the release's parsed version for comparison" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("release-1.1.0")
+        end
+      end
+    end
+
+    context "when a floating ref shares a commit with tags from different majors" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:current_ref) { "v1" }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "1",
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "#{dependency_name}@#{current_ref}" },
+            source: {
+              type: "git",
+              url: "https://github.com/#{dependency_name}",
+              ref: current_ref,
+              branch: nil
+            }
+          }]
+        )
+      end
+      let(:release) do
+        Dependabot::GitTagDetails.new(
+          tag: "v2.0.0",
+          version: Dependabot::GithubActions::Version.new("2.0.0"),
+          commit_sha: "target-commit"
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false,
+          most_specific_tag_equivalent_to_pinned_ref: "v3.0.0",
+          head_commit_for_local_branch: "current-commit"
+        )
+      end
+      let(:git_helper) do
+        instance_double(
+          Dependabot::GithubActions::Helpers::Githelper,
+          git_commit_checker_for: source_checker
+        )
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          lowest_security_fix_release: nil,
+          latest_version_tag_respecting_cooldown: release
+        )
+      end
+      let(:release_tags) do
+        %w(v1.1.0 v3.0.0).map do |tag|
+          Dependabot::GitRef.new(
+            name: tag,
+            commit_sha: "current-commit",
+            ref_sha: "current-commit",
+            ref_type: Dependabot::RefType::Tag
+          )
+        end
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
+          git_helper: git_helper,
+          latest_version_finder: finder,
+          git_metadata_fetcher: instance_double(
+            Dependabot::GitMetadataFetcher,
+            refs_for_upload_pack: release_tags
+          )
+        )
+      end
+
+      it "compares the current floating ref only with tags on its release line" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v2.0.0")
       end
     end
 
@@ -1800,7 +2072,8 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           Dependabot::GitCommitChecker,
           pinned_ref_looks_like_version?: true,
           pinned_ref_looks_like_commit_sha?: false,
-          most_specific_tag_equivalent_to_pinned_ref: "v7.0.1"
+          most_specific_tag_equivalent_to_pinned_ref: "v7.0.1",
+          head_commit_for_local_branch: "current-commit"
         )
       end
       let(:git_helper) do
