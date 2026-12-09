@@ -1787,12 +1787,8 @@ RSpec.describe Dependabot::Uv::FileParser do
             [tool.uv.sources]
             shared-lib = [
               { workspace = "../shared", marker = "sys_platform == 'linux'" },
-              { index = "internal", marker = "sys_platform != 'linux'" },
+              { workspace = "../shared-legacy", marker = "sys_platform != 'linux'" },
             ]
-
-            [[tool.uv.index]]
-            name = "internal"
-            url = "https://example.com/simple"
           TOML
         )
       end
@@ -1836,48 +1832,131 @@ RSpec.describe Dependabot::Uv::FileParser do
           expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([%w(requests 2.32.3)])
         end
       end
+    end
 
-      context "when one package is locked from both a checkout and an index" do
-        let(:files) { [pyproject, uv_lock] }
-        let(:uv_lock) do
-          Dependabot::DependencyFile.new(
-            name: "uv.lock",
-            content: <<~TOML
-              version = 1
-              requires-python = ">=3.12"
-              resolution-markers = [
-                  "sys_platform == 'linux'",
-                  "sys_platform != 'linux'",
-              ]
+    context "with a source list mixing a workspace and an index" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
 
-              [[package]]
-              name = "service"
-              version = "0.1.0"
-              source = { virtual = "." }
-              dependencies = [
-                  { name = "shared-lib", version = "1.0.0", source = { editable = "../shared/packages/shared-lib" }, marker = "sys_platform == 'linux'" },
-                  { name = "shared-lib", version = "1.2.0", source = { registry = "https://example.com/simple" }, marker = "sys_platform != 'linux'" },
-              ]
+            [tool.uv.sources]
+            shared-lib = [
+              { workspace = true, marker = "sys_platform == 'linux'" },
+              { index = "internal", marker = "sys_platform != 'linux'" },
+            ]
 
-              [[package]]
-              name = "shared-lib"
-              version = "1.0.0"
-              source = { editable = "../shared/packages/shared-lib" }
-              resolution-markers = ["sys_platform == 'linux'"]
+            [[tool.uv.index]]
+            name = "internal"
+            url = "https://example.com/simple"
+          TOML
+        )
+      end
 
-              [[package]]
-              name = "shared-lib"
-              version = "1.2.0"
-              source = { registry = "https://example.com/simple" }
-              resolution-markers = ["sys_platform != 'linux'"]
-            TOML
-          )
-        end
+      it "still reports the requirement resolved from the index" do
+        expect(dependencies.map { |dep| [dep.name, dep.requirements.map { |req| req[:requirement] }] })
+          .to eq([["shared-lib", [">=1.0"]]])
+      end
+    end
 
-        it "keeps the version locked from the index" do
-          expect(dependencies.map { |dep| [dep.name, dep.version] })
-            .to contain_exactly(["requests", nil], ["shared-lib", "1.2.0"])
-        end
+    context "with a locked path dependency alongside a workspace" do
+      let(:files) { [pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["local-lib>=0.1", "shared-lib"]
+
+            [tool.uv.sources]
+            local-lib = { path = "../local-lib", editable = true }
+            shared-lib = { workspace = "../shared" }
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.12"
+
+            [[package]]
+            name = "local-lib"
+            version = "0.1.0"
+            source = { editable = "../local-lib" }
+
+            [[package]]
+            name = "service"
+            version = "0.1.0"
+            source = { virtual = "." }
+            dependencies = [
+                { name = "local-lib" },
+                { name = "shared-lib" },
+            ]
+
+            [[package]]
+            name = "shared-lib"
+            version = "1.0.0"
+            source = { editable = "../shared/packages/shared-lib" }
+          TOML
+        )
+      end
+
+      it "reports the path dependency with its lock version and requirement" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["local-lib", "0.1.0"]])
+        expect(dependencies.first.requirements.map { |req| req[:requirement] }).to include(">=0.1")
+      end
+    end
+
+    context "with a side manifest that repeats a key" do
+      let(:files) { [pyproject, side_pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["requests>=2.31.0"]
+          TOML
+        )
+      end
+      let(:side_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "tools/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "tools"
+            name = "tools"
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.12"
+
+            [[package]]
+            name = "requests"
+            version = "2.32.3"
+            source = { registry = "https://pypi.org/simple" }
+          TOML
+        )
+      end
+
+      it "still reads the lockfile" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([%w(requests 2.32.3)])
       end
     end
   end

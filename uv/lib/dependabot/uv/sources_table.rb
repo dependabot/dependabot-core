@@ -66,14 +66,17 @@ module Dependabot
         names + workspace_names(sources(root)).reject { |name| own_keys.include?(NameNormaliser.normalise(name)) }
       end
 
-      # The names sourced from a workspace, either this one (`workspace = true`) or another one given
-      # by path. uv builds those from a checkout, never from an index.
+      # The names sourced only from a workspace, either this one (`workspace = true`) or another one
+      # given by path. uv builds those from a checkout, never from an index. A list that also names
+      # an index under other markers still has a release to update to, so it is left alone.
       sig { params(sources: T::Hash[String, Object]).returns(T::Array[String]) }
       def self.workspace_names(sources)
         sources.filter_map do |name, config|
           # uv accepts either a single source or a list of them, each with its own markers.
           entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
-          name if entries.any? { |entry| entry.is_a?(Hash) && workspace_source?(T.cast(entry["workspace"], Object)) }
+          next if entries.empty?
+
+          name if entries.all? { |entry| entry.is_a?(Hash) && workspace_source?(T.cast(entry["workspace"], Object)) }
         end
       end
 
@@ -82,7 +85,7 @@ module Dependabot
       sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
       def self.workspace_names_for(file)
         workspace_names(sources(file))
-      rescue TomlRB::ParseError
+      rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
         []
       end
 
