@@ -277,7 +277,7 @@ module Dependabot
         finder = onboarded ? latest_version_finder_for(git_source) : T.must(latest_version_finder)
         source_git_commit_checker = git_helper.git_commit_checker_for(git_source)
 
-        release_ref = release_ref_for_update(source_git_commit_checker, finder, current_ref)
+        release_ref = release_ref_for_update(source_git_commit_checker, finder, git_source)
         return release_ref if release_ref
 
         # Return the pinned git commit if one is available
@@ -300,15 +300,17 @@ module Dependabot
         params(
           source_checker: Dependabot::GitCommitChecker,
           finder: LatestVersionFinder,
-          current_ref: T.nilable(String)
+          git_source: T.nilable(GitSource)
         ).returns(T.nilable(String))
       end
-      def release_ref_for_update(source_checker, finder, current_ref)
+      def release_ref_for_update(source_checker, finder, git_source)
+        current_ref = git_source&.fetch(:ref, nil)
         if vulnerable? && (security_fix = finder.lowest_security_fix_release)
           if release_downgrades_ref?(source_checker, current_ref, security_fix.details)
             return current_ref unless source_ref_vulnerable?(source_checker, current_ref)
 
-            raise Dependabot::UpdateNotPossible, [dependency.name]
+            security_fix = ref_security_fix_release(source_checker, git_source)
+            raise Dependabot::UpdateNotPossible, [dependency.name] unless security_fix
           end
 
           return ref_for_release(security_fix.details, current_ref: current_ref)

@@ -1714,6 +1714,36 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect { updated_requirements }.to raise_error(Dependabot::UpdateNotPossible)
       end
 
+      context "when each vulnerable ref has its own fix" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "github_actions",
+              vulnerable_versions: [
+                Dependabot::GithubActions::Requirement.new("< 2.7.0"),
+                Dependabot::GithubActions::Requirement.new(">= 3.5.2, < 3.6.0")
+              ]
+            )
+          ]
+        end
+
+        before do
+          body = fixture("git", "upload_packs", upload_pack_fixture)
+                 .sub(/0000\z/, "003e#{'c' * 40} refs/tags/v3.6.0\n0000")
+          stub_request(:get, service_pack_url).to_return(
+            status: 200,
+            body: body,
+            headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+          )
+        end
+
+        it "updates each ref to its lowest safe release" do
+          expect(updated_requirements.map { |req| req.dig(:source, :ref) })
+            .to eq(%w(v2.7.0 v3.6.0))
+        end
+      end
+
       context "when the newer ref is safe" do
         let(:security_advisories) do
           [
