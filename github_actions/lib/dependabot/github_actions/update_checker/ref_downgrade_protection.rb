@@ -1,9 +1,15 @@
 # typed: strong
 # frozen_string_literal: true
 
+require "sorbet-runtime"
+
+require "dependabot/update_checkers/base"
+
+# The update checker includes this module in its class body, so requiring the checker
+# here would be circular. Declaring the same superclass lets either file load first.
 module Dependabot
   module GithubActions
-    class UpdateChecker
+    class UpdateChecker < Dependabot::UpdateCheckers::Base
       module RefDowngradeProtection
         extend T::Helpers
         extend T::Sig
