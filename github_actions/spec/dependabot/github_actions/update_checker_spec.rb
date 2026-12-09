@@ -850,6 +850,169 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
   describe "#updated_requirements" do
     subject(:updated_requirements) { checker.updated_requirements }
 
+    context "when security fixes differ across mixed current versions" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:version_tags) do
+        [
+          ["v1.0.0", "1" * 40],
+          ["v2.0.0", "2" * 40],
+          ["v3.0.0", "3" * 40],
+          ["v3.1.0", "4" * 40]
+        ].map do |tag, sha|
+          Dependabot::GitRef.new(
+            name: tag,
+            commit_sha: sha,
+            ref_sha: sha,
+            ref_type: Dependabot::RefType::Tag
+          )
+        end
+      end
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "1.0.0",
+          requirements: %w(v1.0.0 v3.0.0).map do |ref|
+            {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              source: { type: "git", url: "https://github.com/#{dependency_name}", ref: ref, branch: nil },
+              metadata: { declaration_string: "#{dependency_name}@#{ref}" }
+            }
+          end,
+          package_manager: "github_actions"
+        )
+      end
+      let(:security_advisories) do
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dependency_name,
+            package_manager: "github_actions",
+            vulnerable_versions: [
+              Dependabot::GithubActions::Requirement.new("< 2.0.0"),
+              Dependabot::GithubActions::Requirement.new(">= 2.0.0, < 3.1.0")
+            ]
+          )
+        ]
+      end
+
+      before do
+        allow(Dependabot::GitMetadataFetcher).to receive(:new).and_wrap_original do |original, **args|
+          original.call(**args).tap do |fetcher|
+            allow(fetcher).to receive_messages(upload_pack: "stub", refs_for_upload_pack: version_tags)
+          end
+        end
+        allow(checker.send(:latest_version_finder))
+          .to receive(:lowest_security_fix_release)
+          .and_return(
+            Dependabot::GithubActions::Package::ReleaseCandidate.from_details(
+              Dependabot::GitTagDetails.new(
+                tag: "v2.0.0",
+                version: Dependabot::GithubActions::Version.new("2.0.0"),
+                commit_sha: "2" * 40
+              )
+            )
+          )
+      end
+
+      it "rejects a security fix that would leave another ref vulnerable" do
+        expect { updated_requirements }.to raise_error(Dependabot::DependabotError, /security fix/)
+      end
+    end
+
+    context "when a floating tag points to a newer release than the selected tag" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:reference) { "v7" }
+      let(:version_tags) do
+        [
+          ["v7", "1" * 40],
+          ["v7.0.1", "1" * 40],
+          ["v7.0.0", "2" * 40]
+        ].map do |tag, sha|
+          Dependabot::GitRef.new(
+            name: tag,
+            commit_sha: sha,
+            ref_sha: sha,
+            ref_type: Dependabot::RefType::Tag
+          )
+        end
+      end
+
+      before do
+        allow(Dependabot::GitMetadataFetcher).to receive(:new).and_wrap_original do |original, **args|
+          original.call(**args).tap do |fetcher|
+            allow(fetcher).to receive_messages(upload_pack: "stub", refs_for_upload_pack: version_tags)
+          end
+        end
+        allow(checker.send(:latest_version_finder))
+          .to receive(:latest_version_tag_respecting_cooldown)
+          .and_return(
+            Dependabot::GitTagDetails.new(
+              tag: "v7.0.0",
+              version: Dependabot::GithubActions::Version.new("7.0.0"),
+              commit_sha: "2" * 40
+            )
+          )
+      end
+
+      it "keeps the floating tag when its resolved release is newer" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v7")
+      end
+    end
+
+    context "when a SHA's version tag differs only by a v prefix" do
+      let(:reference) { "a" * 40 }
+      let(:version_tags) do
+        [
+          ["7.0.1", reference],
+          ["v6.1.0", "2" * 40]
+        ].map do |tag, sha|
+          Dependabot::GitRef.new(
+            name: tag,
+            commit_sha: sha,
+            ref_sha: sha,
+            ref_type: Dependabot::RefType::Tag
+          )
+        end
+      end
+
+      before do
+        allow(Dependabot::GitMetadataFetcher).to receive(:new).and_wrap_original do |original, **args|
+          original.call(**args).tap do |fetcher|
+            allow(fetcher).to receive_messages(upload_pack: "stub", refs_for_upload_pack: version_tags)
+          end
+        end
+        allow(Dependabot::GitCommitChecker).to receive(:new).and_wrap_original do |original, **args|
+          original.call(**args).tap do |source_checker|
+            allow(source_checker).to receive(:local_tag_for_pinned_sha).and_return(
+              Dependabot::GitTagDetails.new(
+                tag: "7.0.1",
+                version: Dependabot::GithubActions::Version.new("7.0.1"),
+                commit_sha: reference
+              )
+            )
+          end
+        end
+        allow(checker.send(:latest_version_finder))
+          .to receive_messages(
+            latest_version_tag: Dependabot::GitTagDetails.new(
+              tag: "v6.1.0",
+              version: Dependabot::GithubActions::Version.new("6.1.0"),
+              commit_sha: "2" * 40
+            ),
+            latest_version_tag_respecting_cooldown: Dependabot::GitTagDetails.new(
+              tag: "v6.1.0",
+              version: Dependabot::GithubActions::Version.new("6.1.0"),
+              commit_sha: "2" * 40
+            )
+          )
+      end
+
+      it "keeps the SHA when its matching tag version is newer" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq(reference)
+      end
+    end
+
     context "when a dependency with a branch reference" do
       let(:reference) { "master" }
 
