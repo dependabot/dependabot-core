@@ -103,6 +103,11 @@ module Dependabot
         T.cast(repository(repo)[:default_branch], String)
       end
 
+      sig { params(repo: String).returns(T::Boolean) }
+      def public_repository?(repo)
+        repository(repo)[:private] == false
+      end
+
       sig { params(repo: String, path: String, ref: String).returns(String) }
       def raw_contents(repo, path:, ref:)
         T.cast(
