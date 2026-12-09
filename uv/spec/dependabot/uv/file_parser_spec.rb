@@ -1836,6 +1836,49 @@ RSpec.describe Dependabot::Uv::FileParser do
           expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([%w(requests 2.32.3)])
         end
       end
+
+      context "when one package is locked from both a checkout and an index" do
+        let(:files) { [pyproject, uv_lock] }
+        let(:uv_lock) do
+          Dependabot::DependencyFile.new(
+            name: "uv.lock",
+            content: <<~TOML
+              version = 1
+              requires-python = ">=3.12"
+              resolution-markers = [
+                  "sys_platform == 'linux'",
+                  "sys_platform != 'linux'",
+              ]
+
+              [[package]]
+              name = "service"
+              version = "0.1.0"
+              source = { virtual = "." }
+              dependencies = [
+                  { name = "shared-lib", version = "1.0.0", source = { editable = "../shared/packages/shared-lib" }, marker = "sys_platform == 'linux'" },
+                  { name = "shared-lib", version = "1.2.0", source = { registry = "https://example.com/simple" }, marker = "sys_platform != 'linux'" },
+              ]
+
+              [[package]]
+              name = "shared-lib"
+              version = "1.0.0"
+              source = { editable = "../shared/packages/shared-lib" }
+              resolution-markers = ["sys_platform == 'linux'"]
+
+              [[package]]
+              name = "shared-lib"
+              version = "1.2.0"
+              source = { registry = "https://example.com/simple" }
+              resolution-markers = ["sys_platform != 'linux'"]
+            TOML
+          )
+        end
+
+        it "keeps the version locked from the index" do
+          expect(dependencies.map { |dep| [dep.name, dep.version] })
+            .to contain_exactly(["requests", nil], ["shared-lib", "1.2.0"])
+        end
+      end
     end
   end
 

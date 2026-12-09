@@ -12,6 +12,7 @@ module Dependabot
       extend T::Sig
 
       LOCAL_SOURCE_KEYS = %w(virtual editable directory).freeze
+      PROJECT_SOURCE_KEYS = %w(virtual editable).freeze
 
       class GraphPackage < T::ImmutableStruct
         const :name, T.nilable(String)
@@ -25,6 +26,11 @@ module Dependabot
       class LockedPackage < T::ImmutableStruct
         const :name, String
         const :version, String
+        # Built from a checkout (a workspace member, a path or another workspace) rather than
+        # resolved from an index.
+        const :local_source, T::Boolean, default: false
+        # The project uv locked from the lockfile's own directory.
+        const :project_source, T::Boolean, default: false
       end
 
       sig { params(file: Dependabot::DependencyFile).returns(LockfileDocument) }
@@ -47,25 +53,6 @@ module Dependabot
         return [] unless members.is_a?(Array)
 
         members.filter_map { |member| string_or_nil(T.cast(member, Object)) }
-      end
-
-      # The packages uv builds from a checkout rather than an index: the members of this workspace,
-      # the project itself when it is locked alone (no `[manifest]` members list), and packages from
-      # a path or another workspace.
-      sig { returns(T::Array[String]) }
-      def local_package_names
-        # Matches each_dependency, which yields nothing for an object-shaped package section.
-        return workspace_members if @data["package"].is_a?(Hash)
-
-        workspace_members + package_entries.filter_map do |entry|
-          next unless entry.is_a?(Hash)
-
-          package = object_hash(entry)
-          source = package["source"]
-          next unless source.is_a?(Hash) && LOCAL_SOURCE_KEYS.any? { |key| source.key?(key) }
-
-          string_or_nil(package["name"])
-        end
       end
 
       sig { returns(T::Array[GraphPackage]) }
@@ -99,9 +86,12 @@ module Dependabot
           version = package["version"]
           next unless name && version
 
+          source = package["source"]
           yield(LockedPackage.new(
             name: string(name, "package[#{index}].name"),
-            version: string(version, "package[#{index}].version")
+            version: string(version, "package[#{index}].version"),
+            local_source: source.is_a?(Hash) && LOCAL_SOURCE_KEYS.any? { |key| source.key?(key) },
+            project_source: source.is_a?(Hash) && PROJECT_SOURCE_KEYS.any? { |key| T.cast(source[key], Object) == "." }
           ))
         end
       end

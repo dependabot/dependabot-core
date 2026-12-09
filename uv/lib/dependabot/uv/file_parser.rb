@@ -17,6 +17,7 @@ require "dependabot/uv/requirements_file_matcher"
 require "dependabot/uv/language_version_manager"
 require "dependabot/uv/package_manager"
 require "dependabot/uv/lockfile_document"
+require "dependabot/uv/sources_table"
 require "dependabot/python/file_parser/pep_dependency"
 require "dependabot/python/marker_evaluator"
 
@@ -201,12 +202,13 @@ module Dependabot
 
         uv_lock_files.each do |file|
           document = LockfileDocument.from_file(file)
-          # Packages built from a checkout have no index release to update to.
-          local_names = document.local_package_names.map { |local_name| normalised_name(local_name) }
+          workspace_packages = (document.workspace_members + workspace_sourced_names).map { |n| normalised_name(n) }
 
           document.each_dependency do |package|
             name = normalised_name(package.name)
-            next if local_names.include?(name)
+            # The project and its workspace packages are built from a checkout, with no index
+            # release to update to. Path dependencies are still reported, as they are from manifests.
+            next if package.project_source || (package.local_source && workspace_packages.include?(name))
 
             dependency_set << Dependency.new(
               name: name,
@@ -220,6 +222,12 @@ module Dependabot
         end
 
         dependency_set
+      end
+
+      sig { returns(T::Array[String]) }
+      def workspace_sourced_names
+        dependency_files.select { |f| f.name.end_with?("pyproject.toml") }
+                        .flat_map { |f| SourcesTable.workspace_names_for(f) }
       end
 
       sig { returns(DependencySet) }

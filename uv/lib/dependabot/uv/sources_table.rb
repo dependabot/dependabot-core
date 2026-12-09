@@ -77,6 +77,15 @@ module Dependabot
         end
       end
 
+      # The workspace-sourced names of a manifest the parser may not otherwise read, so one TomlRB
+      # rejects yields nothing rather than failing the job.
+      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
+      def self.workspace_names_for(file)
+        workspace_names(sources(file))
+      rescue TomlRB::ParseError
+        []
+      end
+
       sig { params(value: Object).returns(T::Boolean) }
       def self.workspace_source?(value)
         value == true || (value.is_a?(String) && !value.empty?)
