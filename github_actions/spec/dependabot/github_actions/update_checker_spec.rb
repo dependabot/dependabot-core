@@ -2275,6 +2275,74 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
+    context "when an untagged SHA ends in a date-like sequence" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:current_sha) { "abcdef0123456789abcdef012345678920240115" }
+      let(:new_sha) { "8e5e7e5ab8b370d6c329ec480221332ada57f0ab" }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: nil,
+          package_manager: "github_actions",
+          requirements: %w(ci.yml release.yml).map do |file|
+            {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/#{file}",
+              metadata: { declaration_string: "#{dependency_name}@#{current_sha}" },
+              source: {
+                type: "git",
+                url: "https://github.com/#{dependency_name}",
+                ref: current_sha,
+                branch: nil
+              }
+            }
+          end
+        )
+      end
+      let(:release) do
+        Dependabot::GitTagDetails.new(
+          tag: "v2.0.0",
+          version: Dependabot::GithubActions::Version.new("2.0.0"),
+          commit_sha: new_sha
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          pinned_ref_looks_like_version?: false,
+          pinned_ref_looks_like_commit_sha?: true,
+          local_tag_for_pinned_sha: nil,
+          head_commit_for_local_branch: nil
+        )
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          lowest_security_fix_release: nil,
+          latest_version_tag: release,
+          latest_version_tag_respecting_cooldown: release,
+          latest_release_version: new_sha
+        )
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
+          git_helper: instance_double(
+            Dependabot::GithubActions::Helpers::Githelper,
+            git_commit_checker_for: source_checker
+          ),
+          latest_version_finder: finder
+        )
+      end
+
+      it "treats the SHA as unversioned" do
+        expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq([new_sha, new_sha])
+      end
+    end
+
     context "with multiple requirement sources pinned to different SHAs" do
       let(:dependency_name) { "actions/checkout" }
       let(:upload_pack_fixture) { "checkout" }

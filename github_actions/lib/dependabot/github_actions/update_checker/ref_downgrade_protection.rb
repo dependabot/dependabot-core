@@ -50,7 +50,7 @@ module Dependabot
       def current_version_for_downgrade(source_checker, current_ref)
         if source_checker.pinned_ref_looks_like_commit_sha?
           tag = source_checker.local_tag_for_pinned_sha
-          return parsed_version_for_ref(tag)&.to_s if tag
+          return tag && parsed_version_for_ref(tag)&.to_s
         end
 
         version = parsed_version_for_ref(current_ref)
