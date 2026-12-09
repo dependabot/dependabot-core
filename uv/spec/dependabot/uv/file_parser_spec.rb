@@ -1862,6 +1862,43 @@ RSpec.describe Dependabot::Uv::FileParser do
         expect(dependencies.map { |dep| [dep.name, dep.requirements.map { |req| req[:requirement] }] })
           .to eq([["shared-lib", [">=1.0"]]])
       end
+
+      context "when the project is locked" do
+        let(:files) { [pyproject, uv_lock] }
+        let(:uv_lock) do
+          Dependabot::DependencyFile.new(
+            name: "uv.lock",
+            content: <<~TOML
+              version = 1
+              requires-python = ">=3.12"
+
+              [[package]]
+              name = "service"
+              version = "0.1.0"
+              source = { virtual = "." }
+              dependencies = [
+                  { name = "shared-lib", marker = "sys_platform == 'linux'" },
+                  { name = "shared-lib", marker = "sys_platform != 'linux'" },
+              ]
+
+              [[package]]
+              name = "shared-lib"
+              version = "1.0.0"
+              source = { editable = "packages/shared-lib" }
+
+              [[package]]
+              name = "shared-lib"
+              version = "1.2.0"
+              source = { registry = "https://example.com/simple" }
+            TOML
+          )
+        end
+
+        it "keeps the dependency and its requirement" do
+          expect(dependencies.map(&:name)).to eq(["shared-lib"])
+          expect(dependencies.first.requirements.map { |req| req[:requirement] }).to include(">=1.0")
+        end
+      end
     end
 
     context "with a locked path dependency alongside a workspace" do
@@ -1913,6 +1950,76 @@ RSpec.describe Dependabot::Uv::FileParser do
       it "reports the path dependency with its lock version and requirement" do
         expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["local-lib", "0.1.0"]])
         expect(dependencies.first.requirements.map { |req| req[:requirement] }).to include(">=0.1")
+      end
+    end
+
+    context "with a member that sources a root workspace package by path" do
+      let(:files) { [pyproject, member, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["member"]
+
+            [tool.uv.sources]
+            member = { workspace = true }
+            shared-lib = { workspace = "../shared" }
+
+            [tool.uv.workspace]
+            members = ["packages/member"]
+          TOML
+        )
+      end
+      let(:member) do
+        Dependabot::DependencyFile.new(
+          name: "packages/member/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "member"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { path = "../../vendor/shared-lib", editable = true }
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.12"
+
+            [manifest]
+            members = ["member", "service"]
+
+            [[package]]
+            name = "member"
+            version = "0.1.0"
+            source = { editable = "packages/member" }
+            dependencies = [{ name = "shared-lib" }]
+
+            [[package]]
+            name = "service"
+            version = "0.1.0"
+            source = { virtual = "." }
+            dependencies = [{ name = "member" }]
+
+            [[package]]
+            name = "shared-lib"
+            version = "1.0.0"
+            source = { editable = "vendor/shared-lib" }
+          TOML
+        )
+      end
+
+      it "reports the path dependency with its lock version" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["shared-lib", "1.0.0"]])
       end
     end
 

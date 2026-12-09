@@ -226,8 +226,11 @@ module Dependabot
 
       sig { returns(T::Array[String]) }
       def workspace_sourced_names
-        dependency_files.select { |f| f.name.end_with?("pyproject.toml") }
-                        .flat_map { |f| SourcesTable.workspace_names_for(f) }
+        manifests = dependency_files.select { |f| f.name.end_with?("pyproject.toml") }
+        path_names = manifests.flat_map { |f| SourcesTable.path_names_for(f) }.map { |n| normalised_name(n) }
+        manifests.flat_map { |f| SourcesTable.workspace_names_for(f) }
+                 .map { |n| normalised_name(n) }
+                 .reject { |n| path_names.include?(n) }
       end
 
       sig { returns(DependencySet) }

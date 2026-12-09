@@ -89,6 +89,18 @@ module Dependabot
         []
       end
 
+      # The names a manifest sources by path, under any marker. A checkout locked under one of these
+      # may be that path dependency, so it is still reported.
+      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
+      def self.path_names_for(file)
+        sources(file).filter_map do |name, config|
+          entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
+          name if entries.any? { |entry| entry.is_a?(Hash) && entry.key?("path") }
+        end
+      rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
+        []
+      end
+
       sig { params(value: Object).returns(T::Boolean) }
       def self.workspace_source?(value)
         value == true || (value.is_a?(String) && !value.empty?)
