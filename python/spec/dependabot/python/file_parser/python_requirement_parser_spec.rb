@@ -95,6 +95,36 @@ RSpec.describe Dependabot::Python::FileParser::PythonRequirementParser do
       it { is_expected.to eq([]) }
     end
 
+    context "with a runtime.txt file containing a supported Python minor version" do
+      let(:files) do
+        [Dependabot::DependencyFile.new(name: "runtime.txt", content: "python-3.12\n")]
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command)
+          .with("pyenv install --list", env: {}, stderr_to_stdout: true)
+          .and_return("  3.12.1\n")
+      end
+
+      it { is_expected.to eq(["3.12"]) }
+    end
+
+    context "with a runtime.txt file containing an exact patch version not in pyenv" do
+      let(:files) do
+        [Dependabot::DependencyFile.new(name: "runtime.txt", content: "python-3.12.9\n")]
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command)
+          .with("pyenv install --list", env: {}, stderr_to_stdout: true)
+          .and_return("  3.12.1\n")
+      end
+
+      it { is_expected.to eq(["3.12.9"]) }
+    end
+
     context "with both a .python-version file and pyproject.toml" do
       let(:files) do
         [
