@@ -30,6 +30,7 @@ module Dependabot
       require_relative "file_updater/dependency_management_locator"
       require_relative "file_updater/dependency_requirement_scopes"
       require_relative "file_updater/property_value_updater"
+      require_relative "file_updater/wrapper_repository_configurer"
       require_relative "file_updater/wrapper_updater"
 
       IndentConfig = T.type_alias do

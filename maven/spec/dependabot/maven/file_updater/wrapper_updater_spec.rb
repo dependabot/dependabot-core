@@ -369,47 +369,91 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
       context "when the version resolved from a private registry" do
         let(:resolved_source_url) { "https://repo.example.test/maven/releases" }
 
-        it "routes the native helper through the resolved registry base" do
+        let(:buildfile) do
+          make_file(
+            "pom.xml",
+            <<~XML
+              <project xmlns="http://maven.apache.org/POM/4.0.0">
+                <pluginRepositories>
+                  <pluginRepository>
+                    <id>central</id>
+                    <url>file:///project/plugins</url>
+                  </pluginRepository>
+                </pluginRepositories>
+              </project>
+            XML
+          )
+        end
+        let(:dependency_files) { super() + [buildfile] }
+
+        it "adds the resolved registry after project plugin repositories in the temporary POM" do
+          captured_pom = nil
+          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+            captured_pom = File.read("pom.xml")
+          end
+
+          updated_files = updater.update_files(buildfile)
+
+          plugin_repository_urls =
+            Nokogiri::XML(captured_pom).xpath(
+              "//*[local-name()='pluginRepositories']/*[local-name()='pluginRepository']/*[local-name()='url']"
+            ).map(&:text)
+          expect(plugin_repository_urls).to eq(
+            ["file:///project/plugins", "https://repo.example.test/maven/releases"]
+          )
+          expect(updated_files.map(&:name)).not_to include("pom.xml")
+          expect(buildfile.content).not_to include("dependabot-resolved-registry")
+        end
+
+        it "does not set MVNW_REPOURL" do
           received = {}
           allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
           updater.update_files(buildfile)
 
-          expect(received[:registry_base]).to eq("https://repo.example.test/maven/releases")
           expect(received[:env]).not_to have_key("MVNW_REPOURL")
         end
 
         context "when the resolved base has a trailing slash" do
           let(:resolved_source_url) { "https://repo.example.test/maven/releases/" }
 
-          it "strips it so Maven builds a canonical base path without redirects" do
-            received = {}
-            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+          it "strips it before adding the registry to the temporary POM" do
+            captured_pom = nil
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+              captured_pom = File.read("pom.xml")
+            end
             updater.update_files(buildfile)
 
-            expect(received[:registry_base]).to eq("https://repo.example.test/maven/releases")
+            expect(captured_pom).to include("<url>https://repo.example.test/maven/releases</url>")
           end
         end
       end
 
       context "when the version resolved from Maven Central" do
         let(:resolved_source_url) { "https://repo.maven.apache.org/maven2" }
+        let(:dependency_files) { super() + [buildfile] }
 
-        it "passes the resolved registry base through unchanged" do
-          received = {}
-          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+        it "adds the resolved registry to the temporary POM" do
+          captured_pom = nil
+          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+            captured_pom = File.read("pom.xml")
+          end
           updater.update_files(buildfile)
 
-          expect(received[:registry_base]).to eq("https://repo.maven.apache.org/maven2")
+          expect(captured_pom).to include("<url>https://repo.maven.apache.org/maven2</url>")
         end
       end
 
       context "without a resolved registry source_url" do
-        it "passes no registry base, leaving the Central default in place" do
-          received = {}
-          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+        let(:dependency_files) { super() + [buildfile] }
+
+        it "does not modify the temporary POM" do
+          captured_pom = nil
+          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+            captured_pom = File.read("pom.xml")
+          end
           updater.update_files(buildfile)
 
-          expect(received[:registry_base]).to be_nil
+          expect(captured_pom).to eq(buildfile.content)
         end
       end
     end

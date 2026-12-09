@@ -51,9 +51,6 @@ module Dependabot
       # so this only trips when Maven is stuck (e.g. an unreachable registry).
       DEPENDENCY_TREE_TIMEOUT = CommandHelpers::TIMEOUTS::DEFAULT
 
-      WRAPPER_MIRROR_ID = "dependabot-wrapper-mirror"
-      WRAPPER_MIRROR_OF = "central"
-
       # Runs `mvn dependency:tree` in the current directory, writing one JSON tree per module
       # to `output_file`. Registries are set through a generated settings file.
       # Raises `SharedHelpers::HelperSubprocessFailed` on failure or timeout.
@@ -102,7 +99,6 @@ module Dependabot
           wrapper_plugin_version: String,
           env: T::Hash[String, String],
           distribution_type: String,
-          registry_base: T.nilable(String),
           extra_args: T::Array[String],
           cwd: T.nilable(String)
         ).void
@@ -112,7 +108,6 @@ module Dependabot
         wrapper_plugin_version:,
         env:,
         distribution_type:,
-        registry_base: nil,
         extra_args: [],
         cwd: nil
       )
@@ -138,24 +133,15 @@ module Dependabot
         cmd = ["mvn"] + standard_args
         run_cwd = cwd && cwd != "." ? cwd : nil
 
-        # Route Central to the registry that served the resolved version, while leaving any
-        # project-defined repositories available to Maven. Absent when no version resolved,
-        # leaving the baked Central default. The bounded timeout is explained on WRAPPER_DOWNLOAD_TIMEOUT.
-        run = lambda do |settings_args|
-          SharedHelpers.run_shell_command(
-            cmd + settings_args,
-            env: env,
-            cwd: run_cwd,
-            timeout: WRAPPER_DOWNLOAD_TIMEOUT
-          )
-        end
-        output = if registry_base
-                   Shared::MavenSettings.with_file(mirror: wrapper_mirror(registry_base)) do |path|
-                     run.call(["-s", path])
-                   end
-                 else
-                   run.call([])
-                 end
+        # The resolved registry is added to the temporary project POM, after its configured
+        # plugin repositories, so Maven can use it as a fallback. The bounded timeout is explained
+        # on WRAPPER_DOWNLOAD_TIMEOUT.
+        output = SharedHelpers.run_shell_command(
+          cmd,
+          env: env,
+          cwd: run_cwd,
+          timeout: WRAPPER_DOWNLOAD_TIMEOUT
+        )
         Dependabot.logger.info("mvn wrapper output: STDOUT:#{output}")
         output
       rescue SharedHelpers::HelperSubprocessFailed => e
@@ -165,13 +151,6 @@ module Dependabot
         # classified Dependabot error so operators get an actionable message.
         Dependabot.logger.warn("mvn wrapper command failed:\n#{e.message}")
         handle_wrapper_error(e)
-      end
-
-      # Mirror Central to the registry that served the version without replacing repositories
-      # configured by the project.
-      sig { params(registry_base: String).returns(Shared::MavenSettings::Mirror) }
-      def self.wrapper_mirror(registry_base)
-        Shared::MavenSettings::Mirror.new(id: WRAPPER_MIRROR_ID, url: registry_base, mirror_of: WRAPPER_MIRROR_OF)
       end
 
       # Classifies a failed Maven Wrapper invocation into an actionable Dependabot

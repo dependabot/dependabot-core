@@ -22,33 +22,6 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
     e
   end
 
-  describe "wrapper_mirror" do
-    it "mirrors Central without replacing project repositories" do
-      mirror = described_class.wrapper_mirror("https://repo.example.test/maven&releases")
-
-      expect(Dependabot::Maven::Shared::MavenSettings.xml(mirror: mirror)).to eq(<<~XML)
-        <settings>
-          <proxies>
-            <proxy>
-              <id>dependabot-proxy</id>
-              <active>true</active>
-              <protocol>http</protocol>
-              <host>${env.PROXY_HOST}</host>
-              <port>1080</port>
-            </proxy>
-          </proxies>
-          <mirrors>
-            <mirror>
-              <id>dependabot-wrapper-mirror</id>
-              <mirrorOf>central</mirrorOf>
-              <url>https://repo.example.test/maven&amp;releases</url>
-            </mirror>
-          </mirrors>
-        </settings>
-      XML
-    end
-  end
-
   describe "run_mvn_dependency_tree_plugin" do
     let(:mirror) do
       Dependabot::Maven::Shared::MavenSettings::Mirror.new(
@@ -225,74 +198,6 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
         env: env,
         distribution_type: "only-script"
       )
-    end
-
-    context "with a resolved registry base" do
-      it "routes Central through generated settings without replacing project repositories" do
-        captured_settings = nil
-
-        expect(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
-          s_index = cmd.index("-s")
-          expect(s_index).not_to be_nil
-          settings_path = cmd[s_index + 1]
-          captured_settings = File.read(settings_path)
-          ""
-        end
-
-        described_class.run_mvnw_wrapper(
-          version: "3.6.3",
-          wrapper_plugin_version: "3.3.4",
-          env: env,
-          distribution_type: "only-script",
-          registry_base: "https://repo.example.test/maven/releases"
-        )
-
-        expect(captured_settings).to include("<mirrorOf>central</mirrorOf>")
-        expect(captured_settings).to include("<url>https://repo.example.test/maven/releases</url>")
-        # The proxy block is retained so auth still flows through the Dependabot proxy.
-        expect(captured_settings).to include("${env.PROXY_HOST}")
-      end
-
-      it "removes the temporary settings file after the invocation" do
-        settings_path = nil
-
-        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
-          settings_path = cmd[cmd.index("-s") + 1]
-          ""
-        end
-
-        described_class.run_mvnw_wrapper(
-          version: "3.6.3",
-          wrapper_plugin_version: "3.3.4",
-          env: env,
-          distribution_type: "only-script",
-          registry_base: "https://repo.example.test/maven/releases"
-        )
-
-        expect(File.exist?(settings_path)).to be(false)
-      end
-
-      it "removes the temporary settings file even when the invocation fails" do
-        settings_path = nil
-
-        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
-          settings_path = cmd[cmd.index("-s") + 1]
-          raise wrapper_failure("[ERROR] boom")
-        end
-
-        expect do
-          described_class.run_mvnw_wrapper(
-            version: "3.6.3",
-            wrapper_plugin_version: "3.3.4",
-            env: env,
-            distribution_type: "only-script",
-            registry_base: "https://repo.example.test/maven/releases"
-          )
-        end.to raise_error(Dependabot::DependabotError)
-
-        expect(settings_path).not_to be_nil
-        expect(File.exist?(settings_path)).to be(false)
-      end
     end
 
     context "without a resolved registry base" do

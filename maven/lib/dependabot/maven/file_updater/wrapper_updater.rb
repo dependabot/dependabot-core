@@ -79,7 +79,7 @@ module Dependabot
 
             distribution_type = distribution_type_from_requirements
             # Run the native wrapper command to regenerate the shell scripts
-            run_wrapper_command(distribution_type)
+            run_wrapper_command(distribution_type, buildfile.name)
 
             # Older wrapper plugins ignore -DdistributionUrl and reconstruct a Maven Central URL.
             # Restore the effective URL so custom mirrors survive distribution-only updates too.
@@ -212,17 +212,17 @@ module Dependabot
           end
         end
 
-        sig { params(distribution_type: String).void }
-        def run_wrapper_command(distribution_type)
+        sig { params(distribution_type: String, buildfile_name: String).void }
+        def run_wrapper_command(distribution_type, buildfile_name)
           distribution_version = distribution_version_from_requirements
           wrapper_version = maven_wrapper_version_from_requirements
           extra_args = build_extra_args_from_requirements
+          WrapperRepositoryConfigurer.add(buildfile_name, resolved_registry_base)
           NativeHelpers.run_mvnw_wrapper(
             version: distribution_version,
             wrapper_plugin_version: wrapper_version,
             env: build_env,
             distribution_type: distribution_type,
-            registry_base: resolved_registry_base,
             extra_args: extra_args,
             cwd: wrapper_dir
           )
@@ -289,8 +289,8 @@ module Dependabot
         end
 
         # Builds the environment hash passed to the native wrapper command.
-        # Sets only the proxy host. Registry routing is handled by the native
-        # helper's generated settings mirror (see `resolved_registry_base`), and
+        # Sets only the proxy host. Registry routing is handled by the temporary
+        # POM's pluginRepository (see `resolved_registry_base`), and
         # registry auth is injected by Dependabot's proxy, so no username/password
         # is set here (core never receives them).
         sig { returns(T::Hash[String, String]) }
@@ -313,9 +313,9 @@ module Dependabot
         # The registry that actually served the release we're updating to. `source_url` on the
         # resolved requirement is `release.url` from version resolution
         # (base_version_finder: `{ version: release.version, source_url: release.url }`), so it is
-        # the one place `mvn` is guaranteed to find this version. The native regeneration mirrors
-        # plugin/distribution resolution there instead of falling back to Central and hanging behind
-        # a no-egress registry. Nil only when no version resolved, leaving the Central default.
+        # the one place `mvn` is guaranteed to find this version. It is added after the project
+        # plugin repositories as a fallback. Nil only when no version resolved, leaving Maven's
+        # configured repositories unchanged.
         #
         # A trailing slash is stripped so Maven appends the artifact path to a canonical base
         # (`base/org/...`, not `base//org/...`) and registries don't 301-redirect every request.
