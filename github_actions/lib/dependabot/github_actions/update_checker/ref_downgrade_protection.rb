@@ -64,8 +64,8 @@ module Dependabot
           (tagged_line_version(current_ref, commit_sha, version) || version).to_s
         end
 
-        # The highest full version tag that shares a floating ref's commit, prefix and
-        # release line, e.g. v1.4.2 for a `v1` tag on the same commit.
+        # The highest more precise tag that shares a floating ref's commit, prefix and
+        # release line, e.g. v1.4.2 or v1.4 for a `v1` tag on the same commit.
         sig do
           params(
             ref_name: String,
@@ -93,10 +93,12 @@ module Dependabot
           return unless ref.commit_sha == commit_sha
 
           tag_version = parsed_version_for_ref(ref.name)
-          return unless tag_version && full_version_ref?(tag_version.to_s)
+          return unless tag_version
 
           release_segments = version.release.segments
-          return unless tag_version.release.segments.first(release_segments.length) == release_segments
+          tag_segments = tag_version.release.segments
+          return unless tag_segments.length > release_segments.length
+          return unless tag_segments.first(release_segments.length) == release_segments
 
           tag_version
         end

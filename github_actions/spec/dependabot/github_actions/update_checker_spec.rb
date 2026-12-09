@@ -2303,6 +2303,24 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
       end
 
+      context "when a floating major release shares a commit with only a minor tag" do
+        let(:current_ref) { "v2.3" }
+        let(:release_tag) { "v2" }
+        let(:shared_tags) { %w(v2 v2.4) }
+
+        it "resolves the release using the minor tag" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v2")
+        end
+
+        context "when the current ref is newer than that minor tag" do
+          let(:current_ref) { "v2.5.0" }
+
+          it "keeps the current ref" do
+            expect(updated_requirements.first.dig(:source, :ref)).to eq("v2.5.0")
+          end
+        end
+      end
+
       context "when a floating current ref shares a commit with a differently prefixed tag" do
         let(:current_ref) { "v1" }
         let(:release_tag) { "v1.5.0" }
