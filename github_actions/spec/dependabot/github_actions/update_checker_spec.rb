@@ -1768,6 +1768,32 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
       end
 
+      context "when a floating fix points at a vulnerable release" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "github_actions",
+              vulnerable_versions: [
+                Dependabot::GithubActions::Requirement.new("< 2.2.0"),
+                Dependabot::GithubActions::Requirement.new(">= 2.7.0, < 2.8.0"),
+                Dependabot::GithubActions::Requirement.new(">= 3.5.0, < 3.7.0")
+              ]
+            )
+          ]
+        end
+
+        before do
+          dependency.requirements.last[:source][:ref] = "v2"
+        end
+
+        # `v3` looks safe as version 3 but points at the vulnerable v3.5.2 release.
+        it "moves to the lowest release that is actually safe" do
+          expect(updated_requirements.map { |req| req.dig(:source, :ref) })
+            .to eq(%w(v2.2.0 v3.0.0))
+        end
+      end
+
       context "when the newer ref is safe" do
         let(:security_advisories) do
           [

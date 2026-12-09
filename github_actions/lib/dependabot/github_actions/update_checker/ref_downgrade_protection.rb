@@ -152,9 +152,25 @@ module Dependabot
           ref_version = version_class.correct?(current_ref) ? current_ref : current_version
           [ref_version, current_version].uniq.each do |floor|
             fix = build_latest_version_finder(per_source_dependency(git_source, floor)).lowest_security_fix_release
-            return fix unless fix.nil? || release_downgrades_ref?(source_checker, current_ref, fix.details)
+            return fix if fix && release_fixes_ref?(source_checker, current_ref, fix.details)
           end
           nil
+        end
+
+        # A floating tag is checked against the release it points at, since its own
+        # version (e.g. `3`) can fall outside a range that release is in.
+        sig do
+          params(
+            source_checker: Dependabot::GitCommitChecker,
+            current_ref: String,
+            release: Dependabot::GitTagDetails
+          ).returns(T::Boolean)
+        end
+        def release_fixes_ref?(source_checker, current_ref, release)
+          return false if release_downgrades_ref?(source_checker, current_ref, release)
+
+          version = release_version_for_downgrade(release)
+          security_advisories.none? { |advisory| advisory.vulnerable?(version) }
         end
 
         sig do
