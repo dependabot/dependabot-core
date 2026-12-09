@@ -325,7 +325,7 @@ module Dependabot
           release_date = date_tag_version(release_tag)
           current_date = date_tag_version(current_ref)
           return unless release_date && current_date
-          return unless comparable_tag_prefix(release_tag) == comparable_tag_prefix(current_ref)
+          return true unless comparable_tag_prefix(release_tag) == comparable_tag_prefix(current_ref)
 
           release_date < current_date
         end

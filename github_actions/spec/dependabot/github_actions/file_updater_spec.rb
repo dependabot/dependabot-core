@@ -93,6 +93,159 @@ RSpec.describe Dependabot::GithubActions::FileUpdater do
   describe "#updated_dependency_files" do
     subject(:updated_files) { updater.updated_dependency_files }
 
+    context "when the selected date tag belongs to another prefix stream" do
+      let(:workflow_file_body) do
+        <<~WORKFLOW
+          on: [push]
+          jobs:
+            test:
+              runs-on: ubuntu-latest
+              steps:
+                - uses: actions/setup-node@v20230101
+                - uses: actions/setup-node@release-20250101
+        WORKFLOW
+      end
+      let(:original_requirements) do
+        %w(v20230101 release-20250101).map do |ref|
+          {
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            source: {
+              type: "git",
+              url: "https://github.com/actions/setup-node",
+              ref: ref,
+              branch: nil
+            },
+            metadata: { declaration_string: "actions/setup-node@#{ref}" }
+          }
+        end
+      end
+      let(:selected_release) do
+        Dependabot::GitTagDetails.new(
+          tag: "v20240101",
+          version: Dependabot::GithubActions::Version.new("v20240101"),
+          commit_sha: "a" * 40
+        )
+      end
+      let(:checker_dependency) do
+        Dependabot::Dependency.new(
+          name: "actions/setup-node",
+          version: "20230101",
+          package_manager: "github_actions",
+          requirements: original_requirements
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          git_dependency?: true,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false,
+          ref_looks_like_commit_sha?: false
+        )
+      end
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: %w(
+            v20230101 v20240101 v20250101
+            release-20230101 release-20240101 release-20250101
+          ).map do |tag|
+            Dependabot::GitRef.new(name: tag, commit_sha: "a" * 40)
+          end
+        )
+      end
+      let(:git_helper) do
+        double(git_commit_checker: source_checker, git_commit_checker_for: source_checker)
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          latest_version_tag_respecting_cooldown: selected_release
+        )
+      end
+      let(:checker) do
+        Dependabot::GithubActions::UpdateChecker.new(
+          dependency: checker_dependency,
+          dependency_files: files,
+          credentials: [],
+          security_advisories: [],
+          ignored_versions: [],
+          raise_on_ignored: false,
+          update_cooldown: nil,
+          options: {}
+        )
+      end
+      let(:checked_requirements) { checker.updated_requirements }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "actions/setup-node",
+          version: "20240101",
+          previous_version: "20230101",
+          package_manager: "github_actions",
+          previous_requirements: original_requirements,
+          requirements: checked_requirements
+        )
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_helper: git_helper,
+          git_metadata_fetcher: git_metadata_fetcher,
+          latest_version_finder: finder,
+          latest_version_finder_for: finder
+        )
+      end
+
+      it "updates only the older ref in the workflow" do
+        expect(updated_files.first.content).to include("actions/setup-node@v20240101")
+        expect(updated_files.first.content).to include("actions/setup-node@release-20250101")
+      end
+
+      context "when the workflow is onboarded to actions.lock" do
+        let(:lockfile) do
+          Dependabot::DependencyFile.new(
+            name: ".github/workflows/actions.lock",
+            content: <<~LOCK
+              version: v0.0.2
+              workflows:
+                ".github/workflows/workflow.yml":
+                  - "actions/setup-node@v20230101"
+                  - "actions/setup-node@release-20250101"
+              dependencies:
+                "actions/setup-node@v20230101":
+                  ref: v20230101
+                  commit: sha1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                  owner_id: 1
+                  repo_id: 2
+                "actions/setup-node@release-20250101":
+                  ref: release-20250101
+                  commit: sha1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+                  owner_id: 1
+                  repo_id: 2
+            LOCK
+          )
+        end
+        let(:files) { [workflow_file, lockfile] }
+        let(:fake_engine) do
+          instance_double(
+            Dependabot::GithubActions::Lockfile::CliEngine,
+            relock: lockfile.content
+          )
+        end
+
+        before do
+          allow(Dependabot::GithubActions::Lockfile::CliEngine).to receive(:new).and_return(fake_engine)
+        end
+
+        it "rewrites the old ref without flattening the newer prefixed ref" do
+          expect(updated_files.first.content).to include("actions/setup-node@v20240101")
+          expect(updated_files.first.content).to include("actions/setup-node@release-20250101")
+        end
+      end
+    end
+
     context "when the selected date tag is older than a workflow's current date tag" do
       let(:date_refs) { %w(20230101 20250101) }
       let(:target_ref) { "20240101" }

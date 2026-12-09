@@ -1386,6 +1386,115 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
   describe "#updated_requirements" do
     subject(:updated_requirements) { checker.updated_requirements }
 
+    context "when the selected date tag belongs to another prefix stream" do
+      let(:prefix_refs) { %w(v20230101 release-20250101) }
+      let(:checker_dependency_files) { [] }
+      let(:selected_release) do
+        Dependabot::GitTagDetails.new(
+          tag: "v20240101",
+          version: Dependabot::GithubActions::Version.new("v20240101"),
+          commit_sha: "a" * 40
+        )
+      end
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "20230101",
+          package_manager: "github_actions",
+          requirements: prefix_refs.map do |ref|
+            {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              source: dependency_source.merge(ref: ref),
+              metadata: { declaration_string: "#{dependency_name}@#{ref}" }
+            }
+          end
+        )
+      end
+      let(:checker) do
+        described_class.new(
+          dependency: dependency,
+          dependency_files: checker_dependency_files,
+          credentials: credentials,
+          security_advisories: [],
+          ignored_versions: [],
+          raise_on_ignored: false,
+          update_cooldown: nil,
+          options: options
+        )
+      end
+      let(:source_checker) do
+        instance_double(
+          Dependabot::GitCommitChecker,
+          git_dependency?: true,
+          pinned_ref_looks_like_version?: true,
+          pinned_ref_looks_like_commit_sha?: false
+        )
+      end
+      let(:git_metadata_fetcher) do
+        instance_double(
+          Dependabot::GitMetadataFetcher,
+          tags_for_upload_pack: %w(
+            v20230101 v20240101 v20250101
+            release-20230101 release-20240101 release-20250101
+          ).map do |tag|
+            Dependabot::GitRef.new(name: tag, commit_sha: "a" * 40)
+          end
+        )
+      end
+      let(:git_helper) do
+        double(git_commit_checker: source_checker, git_commit_checker_for: source_checker)
+      end
+      let(:finder) do
+        instance_double(
+          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+          latest_version_tag_respecting_cooldown: selected_release
+        )
+      end
+
+      before do
+        allow(checker).to receive_messages(
+          git_helper: git_helper,
+          git_metadata_fetcher: git_metadata_fetcher,
+          latest_version_finder: finder,
+          latest_version_finder_for: finder
+        )
+      end
+
+      it "keeps a newer date ref from a different prefix stream" do
+        expect(updated_requirements.map { |req| req.source_string("ref") })
+          .to eq(%w(v20240101 release-20250101))
+      end
+
+      context "when the workflow is onboarded to actions.lock" do
+        let(:checker_dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: ".github/workflows/workflow.yml",
+              content: ""
+            ),
+            Dependabot::DependencyFile.new(
+              name: ".github/workflows/actions.lock",
+              content: <<~LOCK
+                version: v0.0.2
+                workflows:
+                  ".github/workflows/workflow.yml":
+                    - "actions/setup-node@v20230101"
+                    - "actions/setup-node@release-20250101"
+                dependencies: {}
+              LOCK
+            )
+          ]
+        end
+
+        it "keeps a newer date ref from a different prefix stream" do
+          expect(updated_requirements.map { |req| req.source_string("ref") })
+            .to eq(%w(v20240101 release-20250101))
+        end
+      end
+    end
+
     context "when the latest allowed date tag is older than another requirement" do
       let(:ignored_versions) { [">= 20250101"] }
       let(:options) { { github_actions_pin_to_sha: pin_to_sha } }
@@ -1459,6 +1568,17 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         it "does not pin a newer date requirement to an older commit" do
           expect(updated_requirements.map { |req| req.source_string("ref") })
             .to eq(["a" * 40, "20250101"])
+        end
+
+        it "reports a same-version tag-to-SHA conversion as an update" do
+          allow(checker).to receive(:latest_version)
+            .and_return(Dependabot::GithubActions::Version.new("20240101"))
+          allow(source_checker).to receive(:ref_looks_like_commit_sha?) do |ref|
+            ref.match?(/\A[0-9a-f]{40}\z/)
+          end
+
+          expect(checker.up_to_date?).to be(false)
+          expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
         end
       end
     end
