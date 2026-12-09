@@ -1801,9 +1801,9 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
         package_manager: "npm_and_yarn"
       )
     end
-    let(:pinned_update) { "update fetch-factory@0.0.2 acorn@6.7.3  --lockfile-only --no-save -r" }
-    let(:unpinned_update) { "update fetch-factory@0.0.2 acorn  --lockfile-only --no-save -r" }
-    let(:fingerprint) { { fingerprint: "update <dependency_updates>  --lockfile-only --no-save -r" } }
+    let(:pinned_update) { "update fetch-factory@0.0.2 acorn@6.7.3  --lockfile-only --no-save" }
+    let(:unpinned_update) { "update fetch-factory@0.0.2 acorn  --lockfile-only --no-save" }
+    let(:fingerprint) { { fingerprint: "update <dependency_updates>  --lockfile-only --no-save" } }
 
     before do
       allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command).and_return("")

@@ -508,8 +508,9 @@ module Dependabot
 
         sig { params(specs: T::Array[String]).returns(T.nilable(String)) }
         def run_pnpm_update_specs(specs)
-          cmd = "update #{specs.join(' ')}  --lockfile-only --no-save -r"
-          fingerprint = "update <dependency_updates>  --lockfile-only --no-save -r"
+          flags = Helpers.pnpm_workspace?(dependency_files) ? " -r" : ""
+          cmd = "update #{specs.join(' ')}  --lockfile-only --no-save#{flags}"
+          fingerprint = "update <dependency_updates>  --lockfile-only --no-save#{flags}"
           run_pnpm_command_with_release_age_gate(cmd, fingerprint)
         end
 
