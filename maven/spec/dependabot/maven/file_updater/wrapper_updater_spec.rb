@@ -454,6 +454,88 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
           end
         end
 
+        context "when releases are disabled with surrounding whitespace" do
+          let(:buildfile) do
+            make_file(
+              "pom.xml",
+              <<~XML
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <pluginRepositories>
+                    <pluginRepository>
+                      <id>disabled-releases</id>
+                      <url>https://repo.example.test/maven/releases</url>
+                      <releases><enabled> false </enabled></releases>
+                    </pluginRepository>
+                  </pluginRepositories>
+                </project>
+              XML
+            )
+          end
+          let(:dependency_files) { super() + [buildfile] }
+
+          it "adds the resolved registry for releases" do
+            captured_pom = nil
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+              captured_pom = File.read("pom.xml")
+            end
+            updater.update_files(buildfile)
+
+            repositories =
+              Nokogiri::XML(captured_pom).xpath(
+                "//*[local-name()='pluginRepositories']/*[local-name()='pluginRepository']"
+              )
+            expect(repositories.size).to eq(2)
+          end
+        end
+
+        [nil, "true"].each do |enabled_value|
+          context "when the same plugin repository URL allows releases (#{enabled_value || 'default'})" do
+            let(:releases_xml) do
+              enabled_value ? "<releases><enabled>#{enabled_value}</enabled></releases>" : ""
+            end
+            let(:buildfile) do
+              make_file(
+                "pom.xml",
+                <<~XML
+                  <project xmlns="http://maven.apache.org/POM/4.0.0">
+                    <repositories>
+                      <repository>
+                        <id>private</id>
+                        <url>https://repo.example.test/maven/releases</url>
+                        #{releases_xml}
+                      </repository>
+                    </repositories>
+                    <pluginRepositories>
+                      <pluginRepository>
+                        <id>private-plugins</id>
+                        <url>https://repo.example.test/maven/releases</url>
+                        #{releases_xml}
+                      </pluginRepository>
+                    </pluginRepositories>
+                  </project>
+                XML
+              )
+            end
+            let(:dependency_files) { super() + [buildfile] }
+
+            it "does not duplicate the resolved registry in either repository section" do
+              captured_pom = nil
+              allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+                captured_pom = File.read("pom.xml")
+              end
+              updater.update_files(buildfile)
+
+              document = Nokogiri::XML(captured_pom)
+              expect(
+                document.xpath("//*[local-name()='repositories']/*[local-name()='repository']").size
+              ).to eq(1)
+              expect(
+                document.xpath("//*[local-name()='pluginRepositories']/*[local-name()='pluginRepository']").size
+              ).to eq(1)
+            end
+          end
+        end
+
         context "when the generated repository ID is already in use" do
           let(:buildfile) do
             make_file(
@@ -462,7 +544,7 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
                 <project xmlns="http://maven.apache.org/POM/4.0.0">
                   <pluginRepositories>
                     <pluginRepository>
-                      <id>dependabot-resolved-registry</id>
+                      <id> dependabot-resolved-registry </id>
                       <url>file:///project/first</url>
                     </pluginRepository>
                     <pluginRepository>
@@ -474,6 +556,7 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
               XML
             )
           end
+
           let(:dependency_files) { super() + [buildfile] }
 
           it "keeps existing IDs and assigns the next available suffix to the fallback" do
@@ -487,10 +570,32 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
               Nokogiri::XML(captured_pom).xpath(
                 "//*[local-name()='pluginRepositories']/*[local-name()='pluginRepository']"
               )
-            expect(repositories.map { |node| node.at_xpath("./*[local-name()='id']").text })
-              .to eq(%w(dependabot-resolved-registry dependabot-resolved-registry-2 dependabot-resolved-registry-3))
+            expect(repositories.map { |node| node.at_xpath("./*[local-name()='id']").text.strip })
+              .to eq(
+                %w(dependabot-resolved-registry dependabot-resolved-registry-2 dependabot-resolved-registry-3)
+              )
             expect(repositories.map { |node| node.at_xpath("./*[local-name()='url']").text })
               .to eq(["file:///project/first", "file:///project/second", "https://repo.example.test/maven/releases"])
+          end
+        end
+
+        context "when a core extension is present in the dependency files" do
+          let(:extensions_file) do
+            make_file(
+              ".mvn/extensions.xml",
+              "<extensions><extension><groupId>private</groupId></extension></extensions>"
+            )
+          end
+          let(:dependency_files) { super() + [buildfile, extensions_file] }
+
+          it "does not copy core extensions into the temporary wrapper project" do
+            extension_present_during_invocation = nil
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+              extension_present_during_invocation = File.exist?(".mvn/extensions.xml")
+            end
+            updater.update_files(buildfile)
+
+            expect(extension_present_during_invocation).to be(false)
           end
         end
 

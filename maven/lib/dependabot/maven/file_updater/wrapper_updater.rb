@@ -453,6 +453,10 @@ module Dependabot
         sig { void }
         def write_dependency_files
           @dependency_files.each do |file|
+            # Maven loads core extensions before it reads project repositories. They are not needed
+            # to regenerate the wrapper and may only be available from the resolved registry.
+            next if file.name.match?(%r{(?:\A|/)\.mvn/extensions\.xml\z})
+
             FileUtils.mkdir_p(File.dirname(file.name))
             if file.content_encoding == DependencyFile::ContentEncoding::BASE64
               File.binwrite(file.name, Base64.decode64(T.must(file.content)))

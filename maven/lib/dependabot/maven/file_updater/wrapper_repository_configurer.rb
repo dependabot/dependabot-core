@@ -114,7 +114,7 @@ module Dependabot
           repositories.xpath("./*[local-name()='#{repository_element_name}']").any? do |repository|
             url = repository.at_xpath("./*[local-name()='url']")&.text
             releases_enabled = repository.at_xpath("./*[local-name()='releases']/*[local-name()='enabled']")&.text
-            url == repository_url && !releases_enabled&.casecmp?("false")
+            url == repository_url && (releases_enabled.nil? || releases_enabled.strip.casecmp?("true"))
           end
         end
         private_class_method :repository_covers_releases?
@@ -125,7 +125,7 @@ module Dependabot
             "//*[local-name()='repositories' or local-name()='pluginRepositories']/*" \
             "[local-name()='repository' or local-name()='pluginRepository']/*[local-name()='id']"
           )
-          existing_ids = id_nodes.map(&:text)
+          existing_ids = id_nodes.map { |node| node.text.strip }
           repository_id = "dependabot-resolved-registry"
           suffix = 2
           while existing_ids.include?(repository_id)
