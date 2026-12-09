@@ -1032,6 +1032,79 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
   end
 
   describe "::package_manager_version" do
+    context "when the project pins Yarn 4" do
+      let(:node_version) { "16.13.0" }
+      let(:node_requirement) { node_version.split(".").first }
+      let(:node_directory) { "/home/dependabot/.nvm/versions/node/v#{node_version}/bin" }
+
+      around do |example|
+        previous_manager = Thread.current[:npm_and_yarn_node_version_manager]
+        Thread.current[:npm_and_yarn_node_version_manager] = nil
+        example.run
+      ensure
+        Thread.current[:npm_and_yarn_node_version_manager] = previous_manager
+      end
+
+      before do
+        allow(ENV).to receive(:key?).and_call_original
+        allow(ENV).to receive(:key?).with("NVM_DIR").and_return(true)
+        manager = instance_double(Dependabot::NpmAndYarn::NodeVersionManager, bin_directory: node_directory)
+        allow(Dependabot::NpmAndYarn::NodeVersionManager).to receive(:new).and_return(manager)
+
+        manifest = fixture("projects", "corepack", "yarn4_node16", "package.json").sub(
+          '"node": "16"',
+          %("node": "#{node_requirement}")
+        )
+        described_class.dependency_files = [
+          Dependabot::DependencyFile.new(name: "package.json", content: manifest)
+        ]
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+          "#{node_directory}/node -v", fingerprint: "node -v"
+        ).and_return("v#{node_version}\n")
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+          "corepack yarn -v", fingerprint: "corepack yarn -v", env: anything
+        ).and_return("4.18.0\n")
+      end
+
+      it "uses the bundled Node when the selected project Node is too old" do
+        described_class.package_manager_version("yarn")
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+          "corepack yarn -v", fingerprint: "corepack yarn -v", env: nil
+        )
+      end
+
+      context "with a compatible project Node" do
+        let(:node_version) { "18.12.0" }
+
+        it "keeps the selected project Node" do
+          described_class.package_manager_version("yarn")
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "corepack yarn -v",
+            fingerprint: "corepack yarn -v",
+            env: include(
+              "PATH" => start_with("/opt/node-tools:#{node_directory}:"),
+              "DEPENDABOT_PROJECT_NODE" => "#{node_directory}/node"
+            )
+          )
+        end
+      end
+
+      context "with Node 12" do
+        let(:node_version) { "12.22.12" }
+
+        it "uses the bundled Node instead of invoking Yarn 4 with an incompatible runtime" do
+          described_class.package_manager_version("yarn")
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "corepack yarn -v", fingerprint: "corepack yarn -v", env: nil
+          )
+        end
+      end
+    end
+
     it "retrieves the correct package manager version" do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
         "corepack npm -v",
