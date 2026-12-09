@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require "toml-rb"
 
 require "dependabot/dependency_file"
 require "dependabot/python/file_parser/pyproject_document"
@@ -46,6 +47,37 @@ module Dependabot
         writable(T.must(file.content), document.uv_git_tag_sources)
       rescue Dependabot::DependencyFileNotParseable
         {}
+      end
+
+      # The names whose source leaves nothing for the parser to update: git and url sources it can't
+      # resolve, and other members of the same workspace.
+      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
+      def self.skipped_names(file)
+        Dependabot::Python::FileParser::PyprojectDocument.from_file(file).unresolvable_uv_source_names +
+          workspace_names(file)
+      end
+
+      # The names a manifest sources from another member of its workspace (`{ workspace = true }`).
+      # uv builds those from this repository, never from an index.
+      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
+      def self.workspace_names(file)
+        sources = T.let(T.cast(TomlRB.parse(T.must(file.content)), Object), Object)
+        %w(tool uv sources).each do |key|
+          return [] unless sources.is_a?(Hash)
+
+          sources = T.cast(sources[key], Object)
+        end
+        return [] unless sources.is_a?(Hash)
+
+        sources.filter_map do |raw_name, raw_config|
+          name = T.cast(raw_name, Object)
+          config = T.cast(raw_config, Object)
+          # uv accepts either a single source or a list of them, each with its own markers.
+          entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
+          next unless name.is_a?(String)
+
+          name if entries.any? { |entry| entry.is_a?(Hash) && T.cast(entry["workspace"], Object) == true }
+        end
       end
 
       # The entries of `sources` this file can rewrite. Reporting a moved ref for one it cannot reach

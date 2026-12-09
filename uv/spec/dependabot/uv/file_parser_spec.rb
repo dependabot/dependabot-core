@@ -1609,6 +1609,95 @@ RSpec.describe Dependabot::Uv::FileParser do
         expect(dependencies.map(&:name)).not_to include("only-in-b")
       end
     end
+
+    context "with a uv workspace whose root depends on a member package" do
+      let(:files) { [pyproject, member_pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "uv-test-root"
+            version = "0.1.0"
+            requires-python = ">=3.9"
+            dependencies = ["uv-test-sub"]
+
+            [tool.uv.sources]
+            uv-test-sub = { workspace = true }
+
+            [tool.uv.workspace]
+            members = ["packages/*"]
+          TOML
+        )
+      end
+      let(:member_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "packages/sub/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "uv-test-sub"
+            version = "0.1.0"
+            requires-python = ">=3.9"
+            dependencies = ["boto3>=1.42.30"]
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            revision = 3
+            requires-python = ">=3.9"
+
+            [manifest]
+            members = [
+                "uv-test-root",
+                "uv-test-sub",
+            ]
+
+            [[package]]
+            name = "boto3"
+            version = "1.42.33"
+            source = { registry = "https://pypi.org/simple" }
+
+            [[package]]
+            name = "uv-test-root"
+            version = "0.1.0"
+            source = { virtual = "." }
+            dependencies = [
+                { name = "uv-test-sub" },
+            ]
+
+            [package.metadata]
+            requires-dist = [{ name = "uv-test-sub", editable = "packages/sub" }]
+
+            [[package]]
+            name = "uv-test-sub"
+            version = "0.1.0"
+            source = { editable = "packages/sub" }
+            dependencies = [
+                { name = "boto3" },
+            ]
+
+            [package.metadata]
+            requires-dist = [{ name = "boto3", specifier = ">=1.42.30" }]
+          TOML
+        )
+      end
+
+      it "reports the members' external dependencies but not the members themselves" do
+        expect(dependencies.map { |dep| [dep.name, dep.version, dep.requirements] }).to eq(
+          [["boto3", "1.42.33", [{
+            requirement: ">=1.42.30",
+            file: "packages/sub/pyproject.toml",
+            groups: [],
+            source: nil
+          }]]]
+        )
+      end
+    end
   end
 
   describe "#run_in_parsed_context" do

@@ -90,9 +90,7 @@ module Dependabot
           # undesirable. Leave PDM alone until properly supported
           return dependencies if using_pdm?
 
-          unresolvable_sources = PyprojectDocument.from_file(pyproject_file)
-                                                  .unresolvable_uv_source_names
-                                                  .map { |name| normalise(name) }
+          skipped_sources = SourcesTable.skipped_names(pyproject_file).map { |name| normalise(name) }
           git_tag_sources = SourcesTable.writable_for(pyproject_file)
 
           parse_pep621_pep735_dependencies(pyproject_file).each do |dep|
@@ -100,7 +98,7 @@ module Dependabot
             # probably blocked. Ignore it.
             next if dep.markers&.include?("<")
 
-            next if unresolvable_sources.include?(normalise(dep.name))
+            next if skipped_sources.include?(normalise(dep.name))
 
             git_source = git_source_for(git_tag_sources, dep.name)
 
