@@ -4,7 +4,11 @@
 require "spec_helper"
 require "dependabot/credential"
 require "dependabot/dependency"
+require "dependabot/dependency_file"
+require "dependabot/source"
 require "dependabot/github_actions/update_checker"
+require "dependabot/github_actions/file_parser"
+require "dependabot/github_actions/file_updater"
 require "dependabot/github_actions/metadata_finder"
 require "dependabot/github_actions/requirement"
 require_common_spec "update_checkers/shared_examples_for_update_checkers"
@@ -870,6 +874,94 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(source).to include("ref" => "v1.1.0", "custom" => "preserved")
         expect(source).not_to have_key(:ref)
       end
+
+      context "when mixed version and SHA refs resolve to different versions" do
+        let(:v6_sha) { "df4cb1c069e1874edd31b4311f1884172cec0e10" }
+        let(:v7_sha) { "3d3c42e5aac5ba805825da76410c181273ba90b1" }
+        let(:workflow_file) do
+          Dependabot::DependencyFile.new(
+            name: ".github/workflows/versions.yml",
+            content: <<~YAML
+              name: Test
+              on: push
+              jobs:
+                test:
+                  runs-on: ubuntu-latest
+                  steps:
+                    - uses: actions/checkout@v7
+                    - uses: actions/checkout@#{v6_sha} # v6.0.3
+                    - uses: actions/checkout@#{v7_sha} # v7.0.1
+            YAML
+          )
+        end
+        let(:version_tags) do
+          [
+            ["v6.0.3", v6_sha],
+            ["v6.1.0", "3" * 40],
+            ["v7", v7_sha],
+            ["v7.0.1", v7_sha]
+          ].map do |tag, sha|
+            Dependabot::GitRef.new(
+              name: tag,
+              commit_sha: sha,
+              ref_sha: sha,
+              ref_type: Dependabot::RefType::Tag
+            )
+          end
+        end
+        let(:parsed_dependency) do
+          parsed = Dependabot::GithubActions::FileParser.new(
+            dependency_files: [workflow_file],
+            source: Dependabot::Source.new(
+              provider: "github",
+              repo: "actions/checkout",
+              directory: "/"
+            ),
+            credentials: credentials
+          ).parse.first
+          Dependabot::Dependency.new(
+            name: T.must(parsed).name,
+            version: "6.0.3",
+            requirements: T.must(parsed).requirements,
+            package_manager: T.must(parsed).package_manager
+          )
+        end
+        let(:parsed_checker) do
+          described_class.new(
+            dependency: parsed_dependency,
+            dependency_files: [workflow_file],
+            credentials: credentials,
+            security_advisories: [],
+            ignored_versions: [">= 7"],
+            raise_on_ignored: false,
+            update_cooldown: nil,
+            options: {}
+          )
+        end
+
+        before do
+          allow(Dependabot::GitMetadataFetcher).to receive(:new).and_wrap_original do |original, **args|
+            original.call(**args).tap do |fetcher|
+              allow(fetcher).to receive_messages(upload_pack: "stub", refs_for_upload_pack: version_tags)
+            end
+          end
+        end
+
+        it "does not rewrite any requirement to a lower version" do
+          expect(parsed_dependency.version).to eq("6.0.3")
+          expect(parsed_checker.can_update?(requirements_to_unlock: :own)).to be(true)
+
+          updated_dependency = parsed_checker.updated_dependencies(requirements_to_unlock: :own).first
+          updated_files = Dependabot::GithubActions::FileUpdater.new(
+            dependencies: [updated_dependency],
+            dependency_files: [workflow_file],
+            credentials: credentials
+          ).updated_dependency_files
+
+          content = T.must(T.must(updated_files.first).content)
+          expect(content.scan(%r{uses: actions/checkout@(\S+)}).flatten).to eq(["v7", "3" * 40, v7_sha])
+        end
+      end
     end
 
     context "with YAML source metadata" do
@@ -1509,9 +1601,9 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
       end
 
-      it "rewrites SHA to the cooled-down tag commit, not the uncooldowned latest tag commit" do
+      it "keeps the SHA when the cooled-down tag would be a downgrade" do
         expect(checker.latest_version).to eq(Dependabot::GithubActions::Version.new("2.7.0"))
-        expect(updated_requirements.first.dig(:source, :ref)).to eq("ee0669bd1cc54295c223e0bb666b733df41de1c5")
+        expect(updated_requirements.first.dig(:source, :ref)).to eq(reference)
       end
     end
 
