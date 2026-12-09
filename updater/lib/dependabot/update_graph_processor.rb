@@ -6,6 +6,7 @@ require "sorbet-runtime"
 # Dependabot components
 require "dependabot/environment"
 require "dependabot/errors"
+require "dependabot/file_fetcher_command"
 require "dependabot/experiments"
 require "dependabot/dependency_graphers"
 require "dependabot/logger"
@@ -64,7 +65,7 @@ module Dependabot
 
       branch = job.source.branch || default_branch
 
-      T.must(job.source.directories).each do |directory|
+      directories.each do |directory|
         # Each directory is processed with its own error handling so one failure will not
         # block the overall job.
         process_directory(branch:, directory:)
@@ -79,6 +80,21 @@ module Dependabot
     end
 
     private
+
+    # Like update jobs, globs become the directories the fetcher expanded them to.
+    # Explicit directories are kept so a removed manifest still gets an empty snapshot.
+    # A directory whose manifests were all fetched from a parent (e.g. workspace members) is skipped.
+    sig { returns(T::Array[String]) }
+    def directories
+      seen = T.let(Set.new, T::Set[String])
+      fetched = dependency_files.group_by(&:directory).filter_map do |dir, files|
+        next if files.reject(&:support_file?).all? { |f| seen.include?(f.path) }
+
+        seen.merge(files.map(&:path))
+        dir
+      end | directory_fetch_errors.keys
+      T.must(job.source.directories).flat_map { |dir| FileFetcherCommand.glob?(dir) ? fetched : dir }.uniq
+    end
 
     sig { returns(Dependabot::Service) }
     attr_reader :service
