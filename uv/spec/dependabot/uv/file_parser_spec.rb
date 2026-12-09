@@ -1785,10 +1785,7 @@ RSpec.describe Dependabot::Uv::FileParser do
             dependencies = ["shared-lib", "requests>=2.31.0"]
 
             [tool.uv.sources]
-            shared-lib = [
-              { workspace = "../shared", marker = "sys_platform == 'linux'" },
-              { workspace = "../shared-legacy", marker = "sys_platform != 'linux'" },
-            ]
+            shared-lib = [{ workspace = "../shared" }]
           TOML
         )
       end
@@ -1831,6 +1828,29 @@ RSpec.describe Dependabot::Uv::FileParser do
         it "does not report the package from the other workspace's checkout" do
           expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([%w(requests 2.32.3)])
         end
+      end
+    end
+
+    context "with a workspace source limited by a marker" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = "../shared", marker = "sys_platform == 'linux'" }
+          TOML
+        )
+      end
+
+      it "reports the requirement resolved from the index elsewhere" do
+        expect(dependencies.map { |dep| [dep.name, dep.requirements.map { |req| req[:requirement] }] })
+          .to eq([["shared-lib", [">=1.0"]]])
       end
     end
 

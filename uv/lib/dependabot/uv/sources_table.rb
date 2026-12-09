@@ -67,16 +67,19 @@ module Dependabot
       end
 
       # The names sourced only from a workspace, either this one (`workspace = true`) or another one
-      # given by path. uv builds those from a checkout, never from an index. A list that also names
-      # an index under other markers still has a release to update to, so it is left alone.
+      # given by path. uv builds those from a checkout, never from an index. Where an index is also
+      # named, or every workspace entry has a marker, uv resolves from an index under some markers,
+      # so there is still a release to update to and the name is left alone.
       sig { params(sources: T::Hash[String, Object]).returns(T::Array[String]) }
       def self.workspace_names(sources)
         sources.filter_map do |name, config|
           # uv accepts either a single source or a list of them, each with its own markers.
           entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
-          next if entries.empty?
+          hashes = entries.grep(Hash)
+          next unless hashes.length == entries.length
+          next unless hashes.all? { |entry| workspace_source?(T.cast(entry["workspace"], Object)) }
 
-          name if entries.all? { |entry| entry.is_a?(Hash) && workspace_source?(T.cast(entry["workspace"], Object)) }
+          name if hashes.any? { |entry| !entry.key?("marker") }
         end
       end
 
