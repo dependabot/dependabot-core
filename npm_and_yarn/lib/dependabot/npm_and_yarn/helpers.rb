@@ -955,6 +955,8 @@ module Dependabot
       def self.merge_pnpm_integrity_keys(env)
         keys = build_corepack_env_variables&.fetch(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV, nil)
         return env unless keys
+        return env if env&.key?(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV)
+        return env if ENV.key?(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV)
 
         { RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV => keys }.merge(env || {})
       end

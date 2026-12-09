@@ -412,6 +412,18 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
           )
         end
 
+        it "preserves process-level integrity keys" do
+          stub_const("ENV", ENV.to_hash.merge("COREPACK_INTEGRITY_KEYS" => "operator-provided-keys"))
+
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install",
+            fingerprint: "pnpm install",
+            env: env
+          )
+        end
+
         it "passes the registry's integrity keys to the pinned pnpm version probe" do
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_return("8.15.9\n")
 
