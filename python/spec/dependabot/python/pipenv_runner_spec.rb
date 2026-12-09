@@ -435,6 +435,8 @@ RSpec.describe Dependabot::Python::PipenvRunner do
         "-m",
         "pip",
         "wheel",
+        "--no-index",
+        "--disable-pip-version-check",
         "--no-deps",
         "--no-build-isolation",
         "--wheel-dir",
