@@ -2325,56 +2325,49 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
-    context "when an untagged SHA ends in a date-like sequence" do
+    context "when an untagged SHA ends in a date-like sequence alongside a tag ref" do
       let(:dependency_name) { "actions/checkout" }
       let(:upload_pack_fixture) { "checkout" }
       let(:current_sha) { "abcdef0123456789abcdef012345678920240115" }
-      let(:new_sha) { "8e5e7e5ab8b370d6c329ec480221332ada57f0ab" }
+      let(:main_head_sha) { "f095bcc56b7c2baf48f3ac70d6d6782f4f553222" }
 
       let(:dependency) do
         Dependabot::Dependency.new(
           name: dependency_name,
           version: nil,
           package_manager: "github_actions",
-          requirements: %w(ci.yml release.yml).map do |file|
+          requirements: { "release.yml" => "v3.1.0", "ci.yml" => current_sha }.map do |file, ref|
             {
               requirement: nil,
               groups: [],
               file: ".github/workflows/#{file}",
-              metadata: { declaration_string: "#{dependency_name}@#{current_sha}" },
+              metadata: { declaration_string: "#{dependency_name}@#{ref}" },
               source: {
                 type: "git",
                 url: "https://github.com/#{dependency_name}",
-                ref: current_sha,
+                ref: ref,
                 branch: nil
               }
             }
           end
         )
       end
-      let(:release) do
-        Dependabot::GitTagDetails.new(
-          tag: "v3.5.2",
-          version: Dependabot::GithubActions::Version.new("3.5.2"),
-          commit_sha: new_sha
-        )
-      end
-      let(:finder) do
-        instance_double(
-          Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
-          lowest_security_fix_release: nil,
-          latest_version_tag: release,
-          latest_version_tag_respecting_cooldown: release,
-          latest_release_version: new_sha
-        )
-      end
 
       before do
-        allow(checker).to receive(:latest_version_finder).and_return(finder)
+        allow(Dir).to receive(:chdir).and_yield
+
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+          .with(%r{git clone --no-checkout --filter=tree:0 --no-recurse-submodules https://github\.com/actions/checkout},
+                any_args)
+          .and_return("")
+
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+          .with(/\Agit branch --remotes --contains /, any_args)
+          .and_return("  origin/main\n")
       end
 
-      it "updates the SHA to the latest commit instead of a release tag" do
-        expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq([new_sha, new_sha])
+      it "updates the SHA to the latest commit instead of reading it as a version" do
+        expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(["v3.5.2", main_head_sha])
       end
     end
 
