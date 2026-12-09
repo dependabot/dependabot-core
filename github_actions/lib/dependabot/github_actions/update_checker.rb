@@ -36,8 +36,12 @@ module Dependabot
 
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_resolvable_version
-        # Resolvability isn't an issue for GitHub Actions.
-        latest_version
+        latest = latest_version
+        current = dependency.version
+        return latest unless latest && current
+        return latest unless version_class.correct?(latest) && version_class.correct?(current)
+
+        version_class.new(current) > version_class.new(latest) ? current : latest
       end
 
       sig { override.returns(T.nilable(T.any(String, Dependabot::Version))) }

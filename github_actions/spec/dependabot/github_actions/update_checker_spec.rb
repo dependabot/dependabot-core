@@ -1619,11 +1619,12 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       let(:dependency_name) { "actions/checkout" }
       let(:upload_pack_fixture) { "checkout" }
       let(:ignored_versions) { [">= 3"] }
+      let(:dependency_version) { "2.7.0" }
 
       let(:dependency) do
         Dependabot::Dependency.new(
           name: dependency_name,
-          version: "2.7.0",
+          version: dependency_version,
           package_manager: "github_actions",
           requirements: [{
             requirement: nil,
@@ -1660,6 +1661,15 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         expect(updated_requirements.last.dig(:source, :ref))
           .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+      end
+
+      context "when the combined version is newer than the selected release" do
+        let(:dependency_version) { "3.0.0" }
+
+        it "reports the current version when retaining the floating ref" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
+          expect(checker.latest_resolvable_version.to_s).to eq("3.0.0")
+        end
       end
     end
 
@@ -1816,6 +1826,16 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         it "does not move the floating minor ref back to its major tag" do
           expect(updated_requirements.first.dig(:source, :ref)).to eq("v3.1")
+        end
+      end
+
+      context "when the current ref is a prerelease" do
+        let(:current_ref) { "v1.2-rc1" }
+        let(:selected_tag) { "v1.1" }
+        let(:selected_version) { "1.1" }
+
+        it "keeps the prerelease instead of moving back to an older stable release" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.2-rc1")
         end
       end
     end

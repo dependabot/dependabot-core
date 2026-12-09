@@ -85,7 +85,9 @@ module Dependabot
 
         tag_version = parsed_version_for_ref(ref.name)
         return unless tag_version && full_version_ref?(tag_version.to_s)
-        return unless tag_version.segments.first(version.segments.length) == version.segments
+
+        release_segments = version.release.segments
+        return unless tag_version.release.segments.first(release_segments.length) == release_segments
 
         tag_version
       end
@@ -93,12 +95,13 @@ module Dependabot
       sig { params(ref: String).returns(T::Boolean) }
       def full_version_ref?(ref)
         version = parsed_version_for_ref(ref)
-        !!(version && version.segments.length >= 3)
+        !!(version && version.release.segments.length >= 3)
       end
 
       sig { params(ref: String).returns(T.nilable(Dependabot::Version)) }
       def parsed_version_for_ref(ref)
         version = ref.match(Dependabot::GitCommitChecker::VERSION_REGEX)&.named_captures&.fetch("version", nil)
+        version ||= ref if !Dependabot::GithubActions::Version.path_based?(ref) && version_class.correct?(ref)
         return unless version && version_class.correct?(version)
 
         version_class.new(version)
