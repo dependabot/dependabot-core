@@ -48,7 +48,7 @@ RSpec.describe Dependabot::Cargo::MetadataFinder do
   describe "#source_url" do
     subject(:source_url) { finder.source_url }
 
-    let(:crates_url) { "https://crates.io/api/v1/crates/bitflags" }
+    let(:crates_url) { "https://crates.io/api/v1/crates/bitflags?include=" }
     let(:crates_response) do
       fixture("crates_io_responses", crates_fixture_name)
     end
@@ -101,7 +101,7 @@ RSpec.describe Dependabot::Cargo::MetadataFinder do
     end
 
     context "when the crates.io link resolves to a redirect" do
-      let(:redirect_url) { "https://crates.io/api/v1/crates/Bitflags" }
+      let(:redirect_url) { "https://crates.io/api/v1/crates/Bitflags?include=" }
       let(:crates_fixture_name) { "bitflags.json" }
 
       before do
