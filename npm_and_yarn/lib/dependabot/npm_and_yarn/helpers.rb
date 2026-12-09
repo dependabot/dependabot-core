@@ -943,7 +943,7 @@ module Dependabot
           Dependabot::SharedHelpers.run_shell_command(
             "pnpm #{command}",
             fingerprint: "pnpm #{fingerprint || command}",
-            env: node_env(env)
+            env: node_env(merge_corepack_env(env))
           )
         end
       end

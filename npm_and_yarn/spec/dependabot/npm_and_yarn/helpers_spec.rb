@@ -376,6 +376,46 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
           .with("pnpm install", fingerprint: "pnpm install", env: env)
       end
+
+      context "with a replaces-base registry" do
+        let(:integrity_keys) do
+          JSON.generate("npm" => [{ "keyid" => "SHA256:test", "key" => "test-key" }] * 2)
+        end
+
+        before do
+          described_class.credentials = [
+            Dependabot::Credential.new(
+              "type" => "npm_registry",
+              "registry" => "registry.example.com",
+              "token" => "secret-token",
+              "replaces-base" => true
+            )
+          ]
+          stub_request(:get, %r{/-/npm/v1/keys\z})
+            .to_return(status: 200, body: JSON.generate("keys" => [{ "keyid" => "SHA256:test", "key" => "test-key" }]))
+          Dependabot::NpmAndYarn::RegistryHelper.instance_variable_set(:@integrity_keys_cache, {})
+        end
+
+        after do
+          described_class.credentials = []
+          Dependabot::NpmAndYarn::RegistryHelper.instance_variable_set(:@integrity_keys_cache, {})
+        end
+
+        # pnpm's launcher follows Corepack's registry and integrity-key settings when it downloads a pinned version.
+        it "passes the registry's Corepack environment to the pinned pnpm" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install",
+            fingerprint: "pnpm install",
+            env: hash_including(
+              "CUSTOM_VAR" => "custom-value",
+              "COREPACK_NPM_REGISTRY" => "https://registry.example.com",
+              "COREPACK_INTEGRITY_KEYS" => integrity_keys
+            )
+          )
+        end
+      end
     end
 
     context "without a pnpm lockfile" do
