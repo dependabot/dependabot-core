@@ -239,7 +239,7 @@ Style/HashSlice:
 Style/SafeNavigationChainLength:
   Enabled: false
 
-# Offense count: 263
+# Offense count: 261
 Sorbet/ForbidTUntyped:
   Exclude:
     - "bun/lib/dependabot/bun.rb"
@@ -300,7 +300,6 @@ Sorbet/ForbidTUntyped:
     - "npm_and_yarn/lib/dependabot/npm_and_yarn/update_checker.rb"
     - "npm_and_yarn/lib/dependabot/npm_and_yarn/update_checker/latest_version_finder.rb"
     - "npm_and_yarn/lib/dependabot/npm_and_yarn/update_checker/library_detector.rb"
-    - "opentofu/lib/dependabot/opentofu/package/package_details_fetcher.rb"
     - "opentofu/lib/dependabot/opentofu/registry_client.rb"
     - "python/lib/dependabot/python/dependency_grapher.rb"
     - "python/lib/dependabot/python/file_fetcher.rb"
@@ -320,7 +319,6 @@ Sorbet/ForbidTUntyped:
     - "sbt/lib/dependabot/sbt/update_checker.rb"
     - "silent/lib/dependabot/silent/update_checker.rb"
     - "terraform/lib/dependabot/terraform/file_updater/provider_cli_config_builder.rb"
-    - "terraform/lib/dependabot/terraform/package/package_details_fetcher.rb"
     - "uv/lib/dependabot/uv.rb"
     - "uv/lib/dependabot/uv/file_fetcher/workspace_fetcher.rb"
     - "uv/lib/dependabot/uv/file_parser.rb"
