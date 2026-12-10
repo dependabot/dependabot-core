@@ -333,6 +333,102 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
       )
     end
 
+    it "rejects non-string package hashes with platform and index context" do
+      stub_request(:get, download_url).and_return(
+        status: 200,
+        body: {
+          packages: {
+            "linux_amd64" => { "hashes" => ["h1:abc123=", 9_876_543_210] }
+          }
+        }.to_json
+      )
+
+      expect { client.all_provider_package_hashes(identifier: "hashicorp/aws", version: "3.42.0") }
+        .to raise_error(TypeError, /packages\.linux_amd64\.hashes\[1\].*string/i) do |error|
+          expect(error.message).not_to include("9876543210")
+        end
+    end
+
+    it "rejects boolean, nested array and object package hashes" do
+      stub_request(:get, download_url).and_return(
+        { status: 200, body: { packages: { "linux_amd64" => { "hashes" => [false] } } }.to_json },
+        { status: 200, body: { packages: { "linux_amd64" => { "hashes" => [["nested"]] } } }.to_json },
+        { status: 200, body: { packages: { "linux_amd64" => { "hashes" => [{ "hash" => "nested" }] } } }.to_json }
+      )
+
+      3.times do
+        expect { client.all_provider_package_hashes(identifier: "hashicorp/aws", version: "3.42.0") }
+          .to raise_error(TypeError, /packages\.linux_amd64\.hashes\[0\].*string/i)
+      end
+    end
+
+    it "does not return a partial map when a later platform has a malformed hash" do
+      stub_request(:get, download_url).and_return(
+        status: 200,
+        body: {
+          packages: {
+            "linux_amd64" => { "hashes" => ["h1:abc123="] },
+            "darwin_arm64" => { "hashes" => ["h1:xyz789=", nil] }
+          }
+        }.to_json
+      )
+
+      expect { client.all_provider_package_hashes(identifier: "hashicorp/aws", version: "3.42.0") }
+        .to raise_error(TypeError, /packages\.darwin_arm64\.hashes\[1\].*string/i)
+    end
+
+    it "preserves scalar and collection hash coercions and skips non-object platforms" do
+      stub_request(:get, download_url).and_return(
+        status: 200,
+        body: {
+          packages: {
+            "ignored" => %w(not an object),
+            "linux_amd64" => { "hashes" => "zh:single" },
+            "darwin_arm64" => { "hashes" => {} },
+            "freebsd_386" => { "hashes" => ["", "unknown", "h1:duplicate", "h1:duplicate"] }
+          }
+        }.to_json
+      )
+
+      expect(client.all_provider_package_hashes(identifier: "hashicorp/aws", version: "3.42.0"))
+        .to eq(
+          "linux_amd64" => ["zh:single"],
+          "darwin_arm64" => [],
+          "freebsd_386" => ["", "unknown", "h1:duplicate", "h1:duplicate"]
+        )
+    end
+
+    it "returns nil when the registry response is a JSON string" do
+      stub_request(:get, download_url).and_return(status: 200, body: "legacy response".to_json)
+
+      expect(client.all_provider_package_hashes(identifier: "hashicorp/aws", version: "3.42.0")).to be_nil
+    end
+
+    it "returns an empty map when packages is an empty object" do
+      stub_request(:get, download_url).and_return(status: 200, body: { packages: {} }.to_json)
+
+      expect(client.all_provider_package_hashes(identifier: "hashicorp/aws", version: "3.42.0")).to eq({})
+    end
+
+    it "returns nil when packages is null or not an object" do
+      stub_request(:get, download_url).and_return(
+        { status: 200, body: { packages: nil }.to_json },
+        { status: 200, body: { packages: "not an object" }.to_json },
+        { status: 200, body: { packages: [] }.to_json }
+      )
+
+      3.times do
+        expect(client.all_provider_package_hashes(identifier: "hashicorp/aws", version: "3.42.0")).to be_nil
+      end
+    end
+
+    it "rejects a non-object provider response with context" do
+      stub_request(:get, download_url).and_return(status: 200, body: [1].to_json)
+
+      expect { client.all_provider_package_hashes(identifier: "hashicorp/aws", version: "3.42.0") }
+        .to raise_error(TypeError, /OpenTofu provider package response must be an object/)
+    end
+
     it "returns nil when packages field is absent (e.g. Terraform registry)" do
       stub_request(:get, download_url).and_return(
         status: 200,

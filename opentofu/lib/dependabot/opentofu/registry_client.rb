@@ -139,23 +139,7 @@ module Dependabot
       def all_provider_package_hashes(identifier:, version:)
         base_url = service_url_for_registry("providers.v1")
         response = http_get!(URI.join(base_url, "#{identifier}/#{version}/download/linux/amd64"))
-        body = JSON.parse(response.body)
-
-        packages = body["packages"]
-        return nil unless packages.is_a?(Hash)
-
-        packages.each_with_object({}) do |(platform, info), result|
-          next unless info.is_a?(Hash)
-
-          hashes = Array(info["hashes"])
-          if hashes.empty?
-            Dependabot.logger.debug(
-              "No package hashes for #{identifier} v#{version} on platform #{platform}; " \
-              "registry returned hashes=#{info['hashes'].inspect}"
-            )
-          end
-          result[platform] = hashes
-        end
+        RegistryResponse.provider_package_hashes(response.body, identifier, version)
       rescue Excon::Error, JSON::ParserError
         raise error("Could not fetch provider package hashes for #{identifier} v#{version}")
       end
