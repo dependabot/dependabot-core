@@ -273,6 +273,52 @@ RSpec.describe Dependabot::Nix::FlakeNixParser do
   end
 
   describe ".update_input_ref" do
+    context "with multibyte text before the input" do
+      sig { returns(String) }
+      let(:content) do
+        <<~NIX
+          {
+            description = "caf\u00e9";
+            inputs.nixpkgs.url = "github:NixOS/nixpkgs/old-ref";
+          }
+        NIX
+      end
+
+      it "uses character positions when replacing the URL" do
+        updated = described_class.update_input_ref(content, "nixpkgs", "new-ref")
+
+        expect(updated).to eq(<<~NIX)
+          {
+            description = "caf\u00e9";
+            inputs.nixpkgs.url = "github:NixOS/nixpkgs/new-ref";
+          }
+        NIX
+      end
+    end
+
+    context "with identical URLs on separate inputs" do
+      sig { returns(String) }
+      let(:content) do
+        <<~NIX
+          {
+            inputs.first.url = "github:example/project/old-ref";
+            inputs.second.url = "github:example/project/old-ref";
+          }
+        NIX
+      end
+
+      it "replaces only the named input's URL" do
+        updated = described_class.update_input_ref(content, "second", "new-ref")
+
+        expect(updated).to eq(<<~NIX)
+          {
+            inputs.first.url = "github:example/project/old-ref";
+            inputs.second.url = "github:example/project/new-ref";
+          }
+        NIX
+      end
+    end
+
     context "with dot-notation input" do
       sig { returns(String) }
       let(:content) { flake_fixture("flake_with_tag.nix") }

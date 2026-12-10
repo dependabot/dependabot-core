@@ -239,7 +239,7 @@ Style/HashSlice:
 Style/SafeNavigationChainLength:
   Enabled: false
 
-# Offense count: 261
+# Offense count: 251
 Sorbet/ForbidTUntyped:
   Exclude:
     - "bun/lib/dependabot/bun.rb"
@@ -268,8 +268,6 @@ Sorbet/ForbidTUntyped:
     - "composer/lib/dependabot/composer/file_fetcher.rb"
     - "composer/lib/dependabot/composer/file_updater/lockfile_updater.rb"
     - "composer/lib/dependabot/composer/update_checker/version_resolver.rb"
-    - "dotnet_sdk/lib/dependabot/dotnet_sdk/package/package_details_fetcher.rb"
-    - "git_submodules/lib/dependabot/git_submodules/package/package_details_fetcher.rb"
     - "github_actions/lib/dependabot/github_actions/file_parser.rb"
     - "github_actions/lib/dependabot/github_actions/update_checker/latest_version_finder.rb"
     - "go_modules/lib/dependabot/go_modules/dependency_grapher.rb"
@@ -283,7 +281,6 @@ Sorbet/ForbidTUntyped:
     - "julia/lib/dependabot/julia/file_parser.rb"
     - "julia/lib/dependabot/julia/file_updater.rb"
     - "julia/lib/dependabot/julia/update_checker.rb"
-    - "nix/lib/dependabot/nix/flake_nix_parser.rb"
     - "nix/lib/dependabot/nix/update_checker/versioned_branch_finder.rb"
     - "npm_and_yarn/lib/dependabot/npm_and_yarn.rb"
     - "npm_and_yarn/lib/dependabot/npm_and_yarn/dependency_grapher.rb"
@@ -318,7 +315,6 @@ Sorbet/ForbidTUntyped:
     - "sbt/lib/dependabot/sbt/package/package_details_fetcher.rb"
     - "sbt/lib/dependabot/sbt/update_checker.rb"
     - "silent/lib/dependabot/silent/update_checker.rb"
-    - "terraform/lib/dependabot/terraform/file_updater/provider_cli_config_builder.rb"
     - "uv/lib/dependabot/uv.rb"
     - "uv/lib/dependabot/uv/file_fetcher/workspace_fetcher.rb"
     - "uv/lib/dependabot/uv/file_parser.rb"
