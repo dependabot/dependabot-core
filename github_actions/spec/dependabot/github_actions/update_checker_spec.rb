@@ -1876,6 +1876,94 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           expect(updated_requirements.map { |req| req.dig(:source, :ref) })
             .to eq(%w(v2.2.0 v3.0.0))
         end
+
+        context "when a later floating candidate is safe" do
+          let(:security_advisories) do
+            [
+              Dependabot::SecurityAdvisory.new(
+                dependency_name: dependency_name,
+                package_manager: "github_actions",
+                vulnerable_versions: [
+                  Dependabot::GithubActions::Requirement.new("< 2.2.0"),
+                  Dependabot::GithubActions::Requirement.new(">= 3.5.0, < 4.0.0"),
+                  Dependabot::GithubActions::Requirement.new(">= 4.1.0, < 5.0.0")
+                ]
+              )
+            ]
+          end
+          let(:later_candidate) do
+            Dependabot::GithubActions::Package::ReleaseCandidate.from_details(
+              Dependabot::GitTagDetails.new(
+                tag: "v5.0.0",
+                version: Dependabot::GithubActions::Version.new("5.0.0"),
+                commit_sha: "f" * 40
+              )
+            )
+          end
+          let(:rejected_candidate) do
+            Dependabot::GithubActions::Package::ReleaseCandidate.from_details(
+              Dependabot::GitTagDetails.new(
+                tag: "v4",
+                version: Dependabot::GithubActions::Version.new("4"),
+                commit_sha: "e" * 40
+              )
+            )
+          end
+          let(:latest_finder) do
+            double(
+              lowest_security_fix_release: Dependabot::GithubActions::Package::ReleaseCandidate.from_details(
+                Dependabot::GitTagDetails.new(
+                  tag: "v2.2.0",
+                  version: Dependabot::GithubActions::Version.new("2.2.0"),
+                  commit_sha: "a" * 40
+                )
+              )
+            )
+          end
+          let(:per_ref_finder) do
+            double(
+              lowest_security_fix_release: rejected_candidate,
+              lowest_security_fix_releases: [rejected_candidate, later_candidate]
+            )
+          end
+          let(:git_metadata_fetcher) do
+            instance_double(
+              Dependabot::GitMetadataFetcher,
+              refs_for_upload_pack: [
+                Dependabot::GitRef.new(
+                  name: "v4.2.0",
+                  commit_sha: "e" * 40,
+                  ref_sha: "e" * 40,
+                  ref_type: Dependabot::RefType::Tag
+                )
+              ]
+            )
+          end
+
+          before do
+            dependency.requirements.last[:source][:ref] = "v3.6.0"
+            body = fixture("git", "upload_packs", upload_pack_fixture)
+                   .sub(
+                     /0000\z/,
+                     "003a#{'e' * 40} refs/tags/v4\n003e#{'e' * 40} refs/tags/v4.2.0\n" \
+                     "003e#{'f' * 40} refs/tags/v5.0.0\n0000"
+                   )
+            stub_request(:get, service_pack_url).to_return(
+              status: 200,
+              body: body,
+              headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+            )
+            allow(checker).to receive(:latest_version_finder).and_return(latest_finder)
+            allow(checker).to receive(:build_latest_version_finder).and_return(per_ref_finder)
+            allow(checker).to receive(:git_metadata_fetcher).and_return(git_metadata_fetcher)
+            allow(checker).to receive(:vulnerable?).and_return(true)
+          end
+
+          it "continues after rejecting the floating v3 tag that resolves to a vulnerable release" do
+            expect(updated_requirements.map { |req| req.dig(:source, :ref) })
+              .to eq(%w(v2.2.0 v5.0.0))
+          end
+        end
       end
 
       context "when the newer ref is safe" do

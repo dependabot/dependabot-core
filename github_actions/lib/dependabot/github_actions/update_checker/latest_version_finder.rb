@@ -110,6 +110,11 @@ module Dependabot
 
         sig { returns(T.nilable(Dependabot::GithubActions::Package::ReleaseCandidate)) }
         def lowest_security_fix_release
+          lowest_security_fix_releases.first
+        end
+
+        sig { returns(T::Array[Dependabot::GithubActions::Package::ReleaseCandidate]) }
+        def lowest_security_fix_releases
           available_security_fix_releases
         end
 
@@ -176,12 +181,13 @@ module Dependabot
           )
         end
 
-        sig { returns(T.nilable(Dependabot::GithubActions::Package::ReleaseCandidate)) }
+        sig { returns(T::Array[Dependabot::GithubActions::Package::ReleaseCandidate]) }
         def available_security_fix_releases
-          @available_security_fix_releases = T.let(
-            T.must(package_details_fetcher).lowest_security_fix_version_tag,
-            T.nilable(Dependabot::GithubActions::Package::ReleaseCandidate)
+          @available_security_fix_releases ||= T.let(
+            T.must(package_details_fetcher).lowest_security_fix_version_tags,
+            T.nilable(T::Array[Dependabot::GithubActions::Package::ReleaseCandidate])
           )
+          T.must(@available_security_fix_releases)
         end
 
         sig { returns(T.nilable(Dependabot::GitTagDetails)) }

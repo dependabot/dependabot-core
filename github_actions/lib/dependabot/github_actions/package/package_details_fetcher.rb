@@ -103,21 +103,26 @@ module Dependabot
 
         sig { returns(T.nilable(ReleaseCandidate)) }
         def lowest_security_fix_version_tag
-          # TODO: Support Docker sources
-          return unless git_dependency?
+          lowest_security_fix_version_tags.first
+        end
 
-          @lowest_security_fix_version_tag ||= T.let(
+        sig { returns(T::Array[ReleaseCandidate]) }
+        def lowest_security_fix_version_tags
+          # TODO: Support Docker sources
+          return [] unless git_dependency?
+
+          @lowest_security_fix_version_tags ||= T.let(
             begin
               tags_matching_precision = git_commit_checker.local_tags_for_allowed_versions_matching_existing_precision
-              lowest_fixed_version = find_lowest_secure_version(tags_matching_precision)
-              if lowest_fixed_version
-                lowest_fixed_version
+              matching_precision_fixes = find_secure_versions(tags_matching_precision)
+              if matching_precision_fixes.any?
+                matching_precision_fixes
               else
                 tags = git_commit_checker.local_tags_for_allowed_versions
-                find_lowest_secure_version(tags)
+                find_secure_versions(tags)
               end
             end,
-            T.nilable(ReleaseCandidate)
+            T::Array[ReleaseCandidate]
           )
         end
 
@@ -244,17 +249,14 @@ module Dependabot
           )
         end
 
-        sig do
-          params(tags: T::Array[Dependabot::GitTagDetails]).returns(T.nilable(ReleaseCandidate))
-        end
-        def find_lowest_secure_version(tags)
+        sig { params(tags: T::Array[Dependabot::GitTagDetails]).returns(T::Array[ReleaseCandidate]) }
+        def find_secure_versions(tags)
           candidates = tags.map { |tag| ReleaseCandidate.from_details(tag) }
           relevant_tags = candidates.reject do |candidate|
             security_advisories.any? { |advisory| advisory.vulnerable?(candidate.version) }
           end
 
-          relevant_tags = filter_lower_tags(relevant_tags)
-          relevant_tags.min_by(&:version)
+          filter_lower_tags(relevant_tags).sort_by(&:version)
         end
 
         sig do

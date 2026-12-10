@@ -151,8 +151,12 @@ module Dependabot
 
           ref_version = version_class.correct?(current_ref) ? current_ref : current_version
           [ref_version, current_version].uniq.each do |floor|
-            fix = build_latest_version_finder(per_source_dependency(git_source, floor)).lowest_security_fix_release
-            return fix if fix && release_fixes_ref?(source_checker, current_ref, fix.details)
+            fixes = build_latest_version_finder(per_source_dependency(git_source, floor))
+                    .lowest_security_fix_releases
+            fix = fixes.find do |candidate|
+              release_fixes_ref?(source_checker, current_ref, candidate.details)
+            end
+            return fix if fix
           end
           nil
         end
