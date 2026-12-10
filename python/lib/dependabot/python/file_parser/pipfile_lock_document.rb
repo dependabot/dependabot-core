@@ -66,8 +66,10 @@ module Dependabot
         sig { returns(T::Array[String]) }
         def dependency_indexes
           indexes = T.let([], T::Array[String])
-          FileParser::DEPENDENCY_GROUP_KEYS.each do |keys|
-            section_data = section(keys.fetch(:lockfile))
+          @data.keys.each do |group|
+            next if group == "_meta"
+
+            section_data = section(group)
             next unless section_data
 
             section_data.each_value do |entry|
@@ -172,7 +174,11 @@ module Dependabot
             old_name_not_referenced = old_name.is_a?(String) ? !referenced_indexes.include?(old_name) : true
             old_name_not_referenced && existing["url"] == source["url"]
           end
-          index ? sources[index] = source : sources << source
+          if index
+            sources[index] = sources.fetch(index).merge(source)
+          else
+            sources << source
+          end
         end
 
         sig { returns(PyprojectValueParser::ObjectHash) }

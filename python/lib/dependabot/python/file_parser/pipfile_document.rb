@@ -229,17 +229,24 @@ module Dependabot
         sig { params(url: String).returns(String) }
         def normalize_source_url(url)
           parts = url.split("://", 2)
-          return url.sub(%r{/+\z}, "") unless parts.length == 2
+          return normalize_source_url_path(url) unless parts.length == 2
 
           scheme = parts.fetch(0)
           remainder = parts.fetch(1)
           authority = remainder.split(%r{[/?#]}, 2).first
-          return url.sub(%r{/+\z}, "") if authority.nil? || authority.empty?
+          return normalize_source_url_path(url) if authority.nil? || authority.empty?
 
           userinfo, separator, host = authority.rpartition("@")
           normalized_authority = "#{userinfo}#{separator}#{host.downcase}"
           normalized_url = "#{scheme.downcase}://#{normalized_authority}#{remainder.delete_prefix(authority)}"
-          normalized_url.sub(%r{/+\z}, "")
+          normalize_source_url_path(normalized_url)
+        end
+
+        sig { params(url: String).returns(String) }
+        def normalize_source_url_path(url)
+          path = url.sub(/[?#].*\z/, "")
+          suffix = url.delete_prefix(path)
+          "#{path.sub(%r{/+\z}, '')}#{suffix}"
         end
 
         sig { params(value: Object, field: String).returns(T.nilable(String)) }

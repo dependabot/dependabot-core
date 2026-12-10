@@ -128,6 +128,64 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
       expect(result.sources).to eq(original_metadata.sources)
     end
 
+    it "retains sources referenced by custom lockfile categories" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [{ "name" => "old", "url" => "https://example.com/simple", "verify_ssl" => true }]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: {
+          "default" => { "package" => { "index" => "renamed" } },
+          "docs" => { "doc-tool" => { "index" => "old" } }
+        },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [
+          { "name" => "renamed", "url" => "https://example.com/simple", "verify_ssl" => true }
+        ]
+      )
+
+      expect(result.sources).to eq(
+        [
+          { "name" => "old", "url" => "https://example.com/simple", "verify_ssl" => true },
+          { "name" => "renamed", "url" => "https://example.com/simple", "verify_ssl" => true }
+        ]
+      )
+    end
+
+    it "preserves lockfile source fields omitted from the Pipfile" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [{ "name" => "old", "url" => "https://example.com/simple", "verify_ssl" => true }]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: { "default" => { "package" => { "index" => "renamed" } } },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [{ "name" => "renamed", "url" => "https://example.com/simple" }]
+      )
+
+      expect(result.sources).to eq(
+        [{ "name" => "renamed", "url" => "https://example.com/simple", "verify_ssl" => true }]
+      )
+    end
+
     context "with a malformed generated checksum container" do
       sig { returns(T::Hash[String, Object]) }
       let(:data) { { "_meta" => { "hash" => false } } }

@@ -42,6 +42,20 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
     expect(entries.map(&:git_or_path?)).to eq([false, false, false, false, true, true, false])
   end
 
+  it "does not normalize trailing slashes in source URL query parameters" do
+    source_document = described_class.new(
+      data: { "source" => [{ "name" => "renamed", "url" => "https://packages.example/simple?repo=prod" }] },
+      context: "Pipfile"
+    )
+
+    expect(
+      source_document.configured_source_name(
+        name: "legacy",
+        url: "https://packages.example/simple?repo=prod/"
+      )
+    ).to be_nil
+  end
+
   context "with a numeric version" do
     sig { returns(String) }
     let(:content) { "[packages]\nlocal = { version = 123, path = false }\n" }
