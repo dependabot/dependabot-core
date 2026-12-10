@@ -17,6 +17,11 @@ module Dependabot
 
       private
 
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        false
+      end
+
       sig { override.returns(T.nilable(Dependabot::Source)) }
       def look_up_source
         Dependabot::Source.from_url(RUST_GITHUB_URL)

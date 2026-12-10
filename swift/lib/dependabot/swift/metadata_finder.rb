@@ -26,6 +26,12 @@ module Dependabot
         end
       end
 
+      # Git and default sources come from the package URL in Package.swift or Package.resolved
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        new_source_type == "registry"
+      end
+
       sig { returns(T.nilable(String)) }
       def new_source_type
         dependency.source_type

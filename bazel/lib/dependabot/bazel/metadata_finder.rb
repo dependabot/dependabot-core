@@ -36,6 +36,13 @@ module Dependabot
         end
       end
 
+      # http_archive and git_repository URLs are written in the repository's
+      # own MODULE.bazel or WORKSPACE file; BCR sources come from the registry
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        source_type == :bazel_dep
+      end
+
       sig { returns(Symbol) }
       def source_type
         return :bazel_dep if dependency.requirements.empty?

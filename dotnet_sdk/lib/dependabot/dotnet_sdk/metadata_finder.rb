@@ -11,6 +11,11 @@ module Dependabot
 
       private
 
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        false
+      end
+
       sig { override.returns(T.nilable(Dependabot::Source)) }
       def look_up_source
         Source.from_url("https://github.com/dotnet/sdk")

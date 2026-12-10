@@ -26,6 +26,11 @@ module Dependabot
         end
       end
 
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        %w(registry provider).include?(new_source_type)
+      end
+
       sig { returns(T.nilable(String)) }
       def new_source_type
         dependency.source_type

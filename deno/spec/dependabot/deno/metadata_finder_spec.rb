@@ -75,6 +75,43 @@ RSpec.describe Dependabot::Deno::MetadataFinder do
       expect(finder.source_url).to eq("https://github.com/chalk/chalk")
     end
 
+    context "when the repository npm names is private" do
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "chalk",
+          version: "5.3.0",
+          previous_version: "4.0.0",
+          requirements: [{
+            requirement: "^5.3.0",
+            file: "deno.json",
+            groups: ["imports"],
+            source: { "type" => "npm" }
+          }],
+          previous_requirements: [{
+            requirement: "^4.0.0",
+            file: "deno.json",
+            groups: ["imports"],
+            source: { "type" => "npm" }
+          }],
+          package_manager: "deno"
+        )
+      end
+
+      before do
+        stub_request(:get, "https://api.github.com/repos/chalk/chalk").to_return(
+          status: 200,
+          body: { private: true }.to_json,
+          headers: { "Content-Type" => "application/json" }
+        )
+      end
+
+      it "doesn't read content from the repository" do
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(finder.changelog_text).to be_nil
+        expect(WebMock).not_to have_requested(:get, %r{\Ahttps://api\.github\.com/repos/chalk/chalk/})
+      end
+    end
+
     context "when the registry returns malformed JSON" do
       before do
         stub_request(:get, "https://registry.npmjs.org/chalk")

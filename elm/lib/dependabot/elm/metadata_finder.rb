@@ -14,6 +14,12 @@ module Dependabot
 
       private
 
+      # The source is the `owner/name` package named in elm.json
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        false
+      end
+
       sig { override.returns(T.nilable(Dependabot::Source)) }
       def look_up_source
         # For Elm 0.18 an elm-package is guaranteed to be `owner/name`

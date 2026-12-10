@@ -16,6 +16,11 @@ module Dependabot
 
       private
 
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        false
+      end
+
       sig { override.returns(Dependabot::Source) }
       def look_up_source
         # Use 127.0.0.1 as a non-routable hostname to avoid network requests
