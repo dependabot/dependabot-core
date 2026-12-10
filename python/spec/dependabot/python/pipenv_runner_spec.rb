@@ -472,7 +472,7 @@ RSpec.describe Dependabot::Python::PipenvRunner do
       updated_lockfile_content = nil
       local_language_version_manager = instance_double(
         Dependabot::Python::LanguageVersionManager,
-        python_major_minor: "3.15.2",
+        python_major_minor: "3.15",
         install_required_python: nil
       )
 

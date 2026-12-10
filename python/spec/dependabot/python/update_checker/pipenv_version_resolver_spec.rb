@@ -105,6 +105,33 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipenvVersionResolver do
       it { is_expected.to eq(Gem::Version.new("2.18.4")) }
     end
 
+    context "when multiple candidate requirements fail but original requirements resolve" do
+      let(:runner) { instance_double(Dependabot::Python::PipenvRunner) }
+      let(:resolution_failure) do
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+          message: "ResolutionFailure",
+          error_context: { command: "pipenv" }
+        )
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:in_a_temporary_repo_directory).and_yield
+        allow(Dependabot::SharedHelpers).to receive(:with_git_configured).and_yield
+        allow(resolver).to receive(:write_temporary_dependency_files)
+        allow(resolver).to receive(:install_required_python)
+        allow(resolver).to receive(:pipenv_runner).and_return(runner)
+        allow(runner).to receive(:run_upgrade_and_fetch_version).and_raise(resolution_failure)
+        allow(runner).to receive(:run_upgrade)
+      end
+
+      it "checks the original requirements only once across failed candidates" do
+        expect(runner).to receive(:run_upgrade).once
+
+        expect(resolver.latest_resolvable_version(requirement: "==2.18.1")).to be_nil
+        expect(resolver.latest_resolvable_version(requirement: "==2.18.2")).to be_nil
+      end
+    end
+
     context "when the latest version isn't allowed" do
       let(:updated_requirement) { ">=2.18.0,<=2.18.3" }
 

@@ -60,6 +60,7 @@ module Dependabot
           @dependency_files = dependency_files
           @credentials = credentials
           @repo_contents_path = repo_contents_path
+          @original_requirements_resolvable = T.let(false, T::Boolean)
         end
 
         sig { params(requirement: T.nilable(String)).returns(T.nilable(Dependabot::Python::Version)) }
@@ -177,11 +178,14 @@ module Dependabot
         # errors when failing to update
         sig { returns(T::Boolean) }
         def check_original_requirements_resolvable
+          return true if @original_requirements_resolvable
+
           SharedHelpers.in_a_temporary_repo_directory(base_directory, repo_contents_path) do
             write_temporary_dependency_files(update_pipfile: false)
 
             pipenv_runner.run_upgrade("==#{dependency.version}")
 
+            @original_requirements_resolvable = true
             true
           rescue SharedHelpers::HelperSubprocessFailed => e
             handle_pipenv_errors_resolving_original_reqs(e)
