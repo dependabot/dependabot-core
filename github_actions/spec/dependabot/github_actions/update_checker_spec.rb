@@ -1081,6 +1081,52 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           expect(clone_urls).to eq(["https://github.com/actions/checkout"])
         end
 
+        context "when a pin already has a head commit" do
+          before do
+            allow(Dependabot::GitCommitChecker).to receive(:new).and_wrap_original do |method, **kwargs|
+              instance = method.call(**kwargs)
+              ref = instance.dependency_source_details.ref
+              allow(instance).to receive(:head_commit_for_pinned_ref)
+                .and_return(ref == second_ref ? second_head : nil)
+              allow(instance).to receive(:head_commit_for_local_branch) do |branch|
+                { "first" => first_head, "second" => second_head }.fetch(branch)
+              end
+              instance
+            end
+          end
+
+          it "does not warm a branch lookup for that pin" do
+            checker.latest_version
+
+            expect(Dependabot::GithubActions::ContainingBranchFinder)
+              .not_to have_received(:find).with(second_ref)
+          end
+        end
+
+        context "when a pin already has a local tag" do
+          before do
+            allow(Dependabot::GitCommitChecker).to receive(:new).and_wrap_original do |method, **kwargs|
+              instance = method.call(**kwargs)
+              ref = instance.dependency_source_details.ref
+              allow(instance).to receive_messages(
+                head_commit_for_pinned_ref: nil,
+                local_tag_for_pinned_sha: ref == second_ref ? "v2.0.0" : nil
+              )
+              allow(instance).to receive(:head_commit_for_local_branch) do |branch|
+                { "first" => first_head, "second" => second_head }.fetch(branch)
+              end
+              instance
+            end
+          end
+
+          it "does not warm a branch lookup for that pin" do
+            checker.latest_version
+
+            expect(Dependabot::GithubActions::ContainingBranchFinder)
+              .not_to have_received(:find).with(second_ref)
+          end
+        end
+
         context "with a cooldown" do
           let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
 

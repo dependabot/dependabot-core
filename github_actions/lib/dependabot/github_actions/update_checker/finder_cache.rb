@@ -68,23 +68,42 @@ module Dependabot
             source = git_source_for(requirement.source_hash)
             next unless source && source[:url] == source_url
 
-            ref = source[:ref]
-            next unless ref
-
-            source_checker = git_helper.git_commit_checker_for(source)
-            next unless source_checker.pinned_ref_looks_like_commit_sha?
-
-            cache_key = [source_url, ref]
-            next if cache.key?(cache_key)
-
-            cache[cache_key] = T.let(
-              Dir.chdir(path) do
-                branch = ContainingBranchFinder.find(ref)
-                source_checker.head_commit_for_local_branch(branch) if branch
-              end,
-              T.nilable(String)
-            )
+            cache_branch_head_in_repository(path, source_url, source, cache)
           end
+        end
+
+        sig do
+          params(
+            path: String,
+            source_url: String,
+            source: GitSource,
+            cache: T::Hash[T::Array[T.nilable(String)], T.nilable(String)]
+          ).void
+        end
+        def cache_branch_head_in_repository(path, source_url, source, cache)
+          ref = source[:ref]
+          return unless ref
+
+          cache_key = [source_url, ref]
+          return if cache.key?(cache_key)
+
+          source_checker = git_helper.git_commit_checker_for(source)
+          return unless source_checker.pinned_ref_looks_like_commit_sha?
+          return if source_checker.local_tag_for_pinned_sha
+
+          head_commit_for_ref_sha = source_checker.head_commit_for_pinned_ref
+          if head_commit_for_ref_sha
+            cache[cache_key] = head_commit_for_ref_sha
+            return
+          end
+
+          cache[cache_key] = T.let(
+            Dir.chdir(path) do
+              branch = ContainingBranchFinder.find(ref)
+              source_checker.head_commit_for_local_branch(branch) if branch
+            end,
+            T.nilable(String)
+          )
         end
 
         sig { params(path: String, source_checker: Dependabot::GitCommitChecker).returns(T.nilable(String)) }
