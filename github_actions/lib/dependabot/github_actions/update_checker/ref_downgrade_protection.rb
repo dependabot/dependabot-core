@@ -53,7 +53,7 @@ module Dependabot
           source = git_source_for(requirement.source_hash)
           return unless source
 
-          selected_version = selected_release_version(source, ref)
+          selected_version = selected_release_version(source, ref, source_ref: source_ref_for_requirement(requirement))
           return selected_version if selected_version
 
           source_checker = git_helper.git_commit_checker_for(source)
@@ -91,7 +91,7 @@ module Dependabot
             ref = source&.fetch(:ref, nil)
             next unless source && ref
 
-            selected = selected_release_version(source, ref)
+            selected = selected_release_version(source, ref, source_ref: source_ref_for_requirement(requirement))
             next selected if selected
 
             source_checker = git_helper.git_commit_checker_for(source)
@@ -107,24 +107,6 @@ module Dependabot
         sig { returns(T::Array[Dependabot::Version]) }
         def applied_security_fixes
           @applied_security_fixes ||= T.let([], T.nilable(T::Array[Dependabot::Version]))
-        end
-
-        sig do
-          params(
-            git_source: T.nilable(Dependabot::GithubActions::UpdateChecker::GitSource),
-            ref: String,
-            version: T.nilable(Dependabot::Version)
-          ).void
-        end
-        def remember_selected_release_version(git_source, ref, version)
-          url = git_source&.fetch(:url, nil)
-          return unless url && version && ref.match?(/\A[0-9a-f]{40}\z/i)
-
-          @selected_release_versions ||= T.let(
-            {},
-            T.nilable(T::Hash[T::Array[String], Dependabot::Version])
-          )
-          @selected_release_versions[[url, ref]] = version
         end
 
         sig do
@@ -159,23 +141,6 @@ module Dependabot
             commit_sha,
             release_version_for_downgrade(release)
           )
-        end
-
-        sig do
-          params(git_source: GitSource, ref: String)
-            .returns(T.nilable(Dependabot::Version))
-        end
-        def selected_release_version(git_source, ref)
-          return unless ref.match?(/\A[0-9a-f]{40}\z/i)
-
-          url = git_source.fetch(:url, nil)
-          return unless url
-
-          @selected_release_versions ||= T.let(
-            {},
-            T.nilable(T::Hash[T::Array[String], Dependabot::Version])
-          )
-          @selected_release_versions[[url, ref]]
         end
 
         sig do
@@ -319,7 +284,7 @@ module Dependabot
         sig { params(ref: String).returns(T::Boolean) }
         def full_version_ref?(ref)
           version = parsed_version_for_ref(ref)
-          !!(version && version.release.segments.length >= 3)
+          !!(version && (version.prerelease? || version.release.segments.length >= 3))
         end
 
         sig { params(ref: String).returns(T.nilable(Dependabot::Version)) }
@@ -402,6 +367,10 @@ module Dependabot
           ).returns(T::Boolean)
         end
         def release_fixes_ref?(source_checker, current_ref, release, source_url: nil)
+          if parsed_version_for_ref(current_ref) &&
+             version_ref_prefix(current_ref) != version_ref_prefix(release.tag)
+            return false
+          end
           return false if release_downgrades_ref?(source_checker, current_ref, release, source_url: source_url)
 
           version = release_version_for_downgrade(release)

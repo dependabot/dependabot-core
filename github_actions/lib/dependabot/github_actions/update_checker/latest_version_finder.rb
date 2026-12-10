@@ -25,6 +25,7 @@ module Dependabot
         include Dependabot::GitCooldownDateResolver
 
         require_relative "latest_version_finder/git_date_lookup"
+        include GitDateLookup
 
         sig do
           params(
@@ -59,6 +60,7 @@ module Dependabot
           @options             = options
           @cooldown_options = cooldown_options
           @git_metadata_fetcher = git_metadata_fetcher
+          @branch_commit_cooldowns = T.let({}, T::Hash[String, T::Boolean])
 
           @git_helper = T.let(git_helper, Dependabot::GithubActions::Helpers::Githelper)
           super(
@@ -104,7 +106,10 @@ module Dependabot
           release = cooldown_filter(release)
           if release.nil?
             Dependabot.logger.info("Returning current version/ref (no viable filtered release) #{current_version}")
-            return current_version
+            version = current_version
+            return version unless version.is_a?(String)
+
+            return dependency.numeric_version || version
           end
 
           release
@@ -113,25 +118,6 @@ module Dependabot
         sig { params(source_url: String, source_ref: String).returns(T.nilable(String)) }
         def latest_commit_for_source(source_url, source_ref)
           T.must(package_details_fetcher).latest_commit_for_source(source_url, source_ref)
-        end
-
-        sig { params(commit: String, repository_path: T.nilable(String)).returns(T::Boolean) }
-        def branch_commit_in_cooldown?(commit, repository_path: nil)
-          return false unless cooldown_options&.included?(dependency.name)
-
-          date = begin
-            if repository_path
-              fetch_date_from_git(nil, commit_sha: commit, repository_path: repository_path)
-            else
-              fetch_date_from_git(nil, commit_sha: commit)
-            end
-          rescue StandardError => e
-            Dependabot.logger.warn(
-              "Error (github actions) while checking release date for #{dependency.name}: #{e.message}"
-            )
-            return false
-          end
-          check_if_version_in_cooldown_period?(date)
         end
 
         sig { returns(T.nilable(Dependabot::GithubActions::Package::ReleaseCandidate)) }
@@ -189,6 +175,9 @@ module Dependabot
         end
 
         private
+
+        sig { returns(T::Hash[String, T::Boolean]) }
+        attr_reader :branch_commit_cooldowns
 
         sig { returns(T.nilable(Dependabot::GithubActions::Package::PackageDetailsFetcher)) }
         def package_details_fetcher

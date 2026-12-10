@@ -14,7 +14,10 @@ module Dependabot
     class UpdateChecker
       class LatestVersionFinder < Dependabot::Package::PackageLatestVersionFinder
         module GitDateLookup
+          extend T::Helpers
           extend T::Sig
+
+          requires_ancestor { Dependabot::GithubActions::UpdateChecker::LatestVersionFinder }
 
           sig do
             params(
@@ -58,6 +61,31 @@ module Dependabot
               Dependabot.logger.info("Found release date : #{Time.parse(date)}")
               date
             end
+          end
+
+          sig { params(commit: String, repository_path: T.nilable(String)).returns(T::Boolean) }
+          def branch_commit_in_cooldown?(commit, repository_path: nil)
+            return false unless cooldown_options&.included?(dependency.name)
+
+            cooldowns = branch_commit_cooldowns
+            return cooldowns.fetch(commit) if cooldowns.key?(commit)
+
+            date = if repository_path
+                     fetch_date_from_git(nil, commit_sha: commit, repository_path: repository_path)
+                   else
+                     fetch_date_from_git(nil, commit_sha: commit)
+                   end
+            cooldowns[commit] = check_if_version_in_cooldown_period?(date)
+          rescue StandardError => e
+            Dependabot.logger.warn(
+              "Error (github actions) while checking release date for #{dependency.name}: #{e.message}"
+            )
+            branch_commit_cooldowns[commit] = false
+          end
+
+          sig { params(commit: String).returns(T::Boolean) }
+          def branch_commit_cooldown_cached?(commit)
+            branch_commit_cooldowns.key?(commit)
           end
         end
       end

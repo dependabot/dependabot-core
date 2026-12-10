@@ -131,6 +131,43 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       let(:reference) { "master" }
 
       it { is_expected.to be_falsey }
+
+      context "when a combined numeric dependency has a branch head in cooldown" do
+        let(:dependency_version) { "1.0.0" }
+        let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: dependency_version,
+            package_manager: "github_actions",
+            requirements: %w(master v1.0.0).map do |ref|
+              {
+                requirement: nil,
+                groups: [],
+                file: ".github/workflows/workflow.yml",
+                metadata: { declaration_string: "#{dependency_name}@#{ref}" },
+                source: {
+                  type: "git",
+                  url: "https://github.com/#{dependency_name}",
+                  ref: ref,
+                  branch: nil
+                }
+              }
+            end
+          )
+        end
+
+        before do
+          allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 31))
+          allow(checker.send(:latest_version_finder)).to receive(:fetch_date_from_git)
+            .and_return("2025-01-30T00:00:00Z")
+        end
+
+        it "does not compare the branch ref with the numeric dependency version" do
+          expect { can_update }.not_to raise_error
+          expect(checker.updated_requirements.first.source_string("ref")).to eq("master")
+        end
+      end
     end
 
     context "when given a dependency with a tag reference" do
@@ -1060,16 +1097,27 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         let(:second_head) { first_head }
         let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
         let(:looked_up_commits) { [] }
+        let(:clone_urls) { [] }
 
         before do
-          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |path:, **_options|
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |url:, path:, **_options|
+            clone_urls << url
             FileUtils.mkdir_p(path)
           end
           allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
             .to receive(:new).and_wrap_original do |method, **kwargs|
               finder = method.call(**kwargs)
-              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha: nil, **_options|
+              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha: nil, repository_path: nil|
                 looked_up_commits << commit_sha if commit_sha
+                unless repository_path
+                  Dir.mktmpdir("github-actions-cooldown-spec") do |directory|
+                    Dependabot::GithubActions::RepositoryCloner.clone(
+                      url: "https://github.com/actions/checkout",
+                      path: File.join(directory, "repository"),
+                      bare: true
+                    )
+                  end
+                end
                 "2024-12-01T00:00:00Z"
               end
               finder
@@ -1080,6 +1128,14 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           2.times do
             expect(checker.updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, first_head])
           end
+          expect(looked_up_commits).to eq([first_head])
+        end
+
+        it "reuses the branch-head cooldown lookup after latest_version" do
+          checker.latest_version
+          checker.updated_requirements
+
+          expect(clone_urls).to eq(["https://github.com/actions/checkout"])
           expect(looked_up_commits).to eq([first_head])
         end
       end
@@ -1131,6 +1187,20 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         it "retains only the SHA whose own branch head is in cooldown" do
           expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_ref])
+        end
+      end
+
+      context "when cloning the repository for a cooldown check fails" do
+        let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
+
+        before do
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone).and_raise("clone failed")
+          allow(Dependabot.logger).to receive(:warn)
+        end
+
+        it "continues updating and logs the failed cooldown lookup" do
+          expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
+          expect(Dependabot.logger).to have_received(:warn).with(/clone failed/)
         end
       end
 
@@ -1788,6 +1858,137 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
               .to match(/\A[0-9a-f]{40}\z/)
             expect(ref_for(updated_requirements, ".github/workflows/patch.yml"))
               .to match(/\A[0-9a-f]{40}\z/)
+          end
+
+          context "when refs with different versions share a selected SHA" do
+            let(:dependency_version) { "3" }
+            let(:selected_sha) { "a" * 40 }
+            let(:dependency) do
+              Dependabot::Dependency.new(
+                name: dependency_name,
+                version: dependency_version,
+                package_manager: "github_actions",
+                requirements: [
+                  {
+                    requirement: nil,
+                    groups: [],
+                    file: ".github/workflows/major.yml",
+                    source: {
+                      type: "git",
+                      url: "https://github.com/#{dependency_name}",
+                      ref: "v3",
+                      branch: nil
+                    },
+                    metadata: { declaration_string: "#{dependency_name}@v3" }
+                  },
+                  {
+                    requirement: nil,
+                    groups: [],
+                    file: ".github/workflows/patch.yml",
+                    source: {
+                      type: "git",
+                      url: "https://github.com/#{dependency_name}",
+                      ref: "v4.0.0",
+                      branch: nil
+                    },
+                    metadata: { declaration_string: "#{dependency_name}@v4.0.0" }
+                  }
+                ]
+              )
+            end
+            let(:tag_by_ref) do
+              {
+                "v3" => Dependabot::GitTagDetails.new(
+                  tag: "v3.9.9",
+                  version: Dependabot::GithubActions::Version.new("3.9.9"),
+                  commit_sha: selected_sha
+                ),
+                "v4.0.0" => Dependabot::GitTagDetails.new(
+                  tag: "v4.1.0",
+                  version: Dependabot::GithubActions::Version.new("4.1.0"),
+                  commit_sha: selected_sha
+                )
+              }
+            end
+            let(:finder_by_ref) do
+              tag_by_ref.to_h do |ref, tag|
+                [
+                  ref,
+                  instance_double(
+                    Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+                    latest_version_tag_respecting_cooldown: tag
+                  )
+                ]
+              end
+            end
+            let(:source_checker) do
+              instance_double(
+                Dependabot::GitCommitChecker,
+                pinned_ref_looks_like_version?: true,
+                pinned_ref_looks_like_commit_sha?: false,
+                head_commit_for_local_branch: nil
+              )
+            end
+
+            before do
+              allow(checker).to receive(:latest_version_finder_for) do |source|
+                finder_by_ref.fetch(source.fetch(:ref))
+              end
+              allow(checker).to receive_messages(
+                onboarded_requirement?: true,
+                latest_version_finder: instance_double(
+                  Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+                  latest_release_version: Dependabot::GithubActions::Version.new("3.9.9")
+                ),
+                git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
+                git_helper: instance_double(
+                  Dependabot::GithubActions::Helpers::Githelper,
+                  git_commit_checker_for: source_checker
+                ),
+                git_metadata_fetcher: instance_double(Dependabot::GitMetadataFetcher, refs_for_upload_pack: [])
+              )
+            end
+
+            it "reports the same combined version regardless of requirement order" do
+              requirements_in_orders = [dependency.requirements, dependency.requirements.reverse]
+              reported_versions = requirements_in_orders.map do |requirements|
+                reordered_dependency = Dependabot::Dependency.new(
+                  name: dependency.name,
+                  version: dependency.version,
+                  package_manager: dependency.package_manager,
+                  requirements: requirements
+                )
+                reordered_checker = described_class.new(
+                  dependency: reordered_dependency,
+                  dependency_files: dependency_files,
+                  credentials: credentials,
+                  security_advisories: security_advisories,
+                  ignored_versions: ignored_versions,
+                  raise_on_ignored: raise_on_ignored,
+                  update_cooldown: update_cooldown,
+                  options: options
+                )
+                allow(reordered_checker).to receive(:latest_version_finder_for) do |source|
+                  finder_by_ref.fetch(source.fetch(:ref))
+                end
+                allow(reordered_checker).to receive_messages(
+                  onboarded_requirement?: true,
+                  latest_version_finder: instance_double(
+                    Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+                    latest_release_version: Dependabot::GithubActions::Version.new("3.9.9")
+                  ),
+                  git_commit_checker: instance_double(Dependabot::GitCommitChecker, git_dependency?: true),
+                  git_helper: instance_double(
+                    Dependabot::GithubActions::Helpers::Githelper,
+                    git_commit_checker_for: source_checker
+                  ),
+                  git_metadata_fetcher: instance_double(Dependabot::GitMetadataFetcher, refs_for_upload_pack: [])
+                )
+                reordered_checker.latest_resolvable_version.to_s
+              end
+
+              expect(reported_versions).to eq(%w(3.9.9 3.9.9))
+            end
           end
         end
 
@@ -2658,6 +2859,54 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         checker.updated_requirements
 
         expect(finder_count).to eq(finder_count_after_first_call)
+      end
+
+      context "when refs with different prefixes share a security floor" do
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "3.6.0",
+            package_manager: "github_actions",
+            requirements: %w(v3.6.0 release-3.6.0).map do |ref|
+              {
+                requirement: nil,
+                groups: [],
+                file: ".github/workflows/workflow.yml",
+                metadata: { declaration_string: "#{dependency_name}@#{ref}" },
+                source: {
+                  type: "git",
+                  url: "https://github.com/#{dependency_name}",
+                  ref: ref,
+                  branch: nil
+                }
+              }
+            end
+          )
+        end
+
+        before do
+          tag_refs = {
+            "v3.6.0" => "c" * 40,
+            "v3.7.0" => "d" * 40,
+            "release-3.6.0" => "a" * 40,
+            "release-3.7.0" => "b" * 40
+          }
+          packet_lines = tag_refs.map do |tag, sha|
+            line = "#{sha} refs/tags/#{tag}\n"
+            "#{format('%04x', line.bytesize + 4)}#{line}"
+          end.join
+          body = fixture("git", "upload_packs", upload_pack_fixture).sub(/0000\z/, "#{packet_lines}0000")
+          stub_request(:get, service_pack_url).to_return(
+            status: 200,
+            body: body,
+            headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+          )
+        end
+
+        it "uses a separate finder for each source prefix" do
+          expect(updated_requirements.map { |req| req.source_string("ref") })
+            .to eq(%w(v3.7.0 release-3.7.0))
+        end
       end
 
       context "when a safe ref is retained" do
@@ -3587,8 +3836,8 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         )
       end
 
-      it "keeps the prerelease ref instead of downgrading its tagged release line" do
-        expect(updated_requirements.first.dig(:source, :ref)).to eq(reference)
+      it "updates the prerelease to the fixed stable release" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.2.0")
       end
     end
 
