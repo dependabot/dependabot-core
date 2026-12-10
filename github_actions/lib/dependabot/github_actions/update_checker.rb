@@ -428,8 +428,7 @@ module Dependabot
           commit = latest_commit_for_pinned_ref(source_checker)
           return unless commit
 
-          source_finder = build_latest_version_finder(per_source_dependency(git_source, nil))
-          source_finder.branch_commit_respecting_cooldown(commit, ref)
+          branch_commit_after_cooldown(git_source, ref, commit)
         else
           # Keep SHA rewrites aligned with the checker decision (including cooldown filtering).
           latest = finder.latest_release_version

@@ -112,7 +112,14 @@ module Dependabot
         def branch_commit_respecting_cooldown(commit, current_ref)
           return commit unless cooldown_options&.included?(dependency.name)
 
-          date = fetch_date_from_git(nil, commit_sha: commit)
+          date = begin
+            fetch_date_from_git(nil, commit_sha: commit)
+          rescue StandardError => e
+            Dependabot.logger.warn(
+              "Error (github actions) while checking release date for #{dependency.name}: #{e.message}"
+            )
+            return commit
+          end
           check_if_version_in_cooldown_period?(date) ? current_ref : commit
         end
 

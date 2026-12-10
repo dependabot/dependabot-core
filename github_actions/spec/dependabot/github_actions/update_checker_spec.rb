@@ -997,6 +997,53 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
       end
 
+      context "when the branch commit date lookup fails" do
+        let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
+
+        before do
+          allow(Dependabot.logger).to receive(:warn)
+          allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
+            .to receive(:new).and_wrap_original do |method, **kwargs|
+              finder = method.call(**kwargs)
+              allow(finder).to receive(:fetch_date_from_git).and_raise(
+                Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "git failed", error_context: {})
+              )
+              finder
+            end
+        end
+
+        it "logs the failure and updates to the branch heads" do
+          expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
+          expect(Dependabot.logger).to have_received(:warn).with(/git failed/).at_least(:once)
+        end
+      end
+
+      context "when duplicate pins share a branch head" do
+        let(:second_ref) { first_ref }
+        let(:second_head) { first_head }
+        let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
+        let(:looked_up_commits) { [] }
+
+        before do
+          allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
+            .to receive(:new).and_wrap_original do |method, **kwargs|
+              finder = method.call(**kwargs)
+              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha: nil|
+                looked_up_commits << commit_sha if commit_sha
+                "2024-12-01T00:00:00Z"
+              end
+              finder
+            end
+        end
+
+        it "looks up the branch commit date once across repeated updates" do
+          2.times do
+            expect(checker.updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, first_head])
+          end
+          expect(looked_up_commits).to eq([first_head])
+        end
+      end
+
       context "when the second branch head is in cooldown" do
         let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
 
