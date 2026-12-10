@@ -1244,6 +1244,54 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
           "source_url" => "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"
         )
       end
+
+      context "with a yarn lockfile" do
+        let(:dependency_files) { project_dependency_files("grapher/yarn_with_subdeps") }
+
+        it "includes source_url metadata for both direct and transitive dependencies" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/to-regex-range@5.0.1").metadata).to eq(
+            "source_url" => "https://registry.yarnpkg.com/to-regex-range/-/to-regex-range-5.0.1.tgz#1648c44aae7c8d988a326018ed72f5b4dd0392e4"
+          )
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0").metadata).to eq(
+            "source_url" => "https://registry.yarnpkg.com/is-number/-/is-number-7.0.0.tgz#7535345b896734d5f80c4d06c50955527a14f12b"
+          )
+        end
+      end
+
+      context "with a pnpm lockfile containing custom tarball URLs" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-lock.yaml",
+              content: <<~YAML
+                lockfileVersion: '6.0'
+                dependencies:
+                  my-pkg:
+                    specifier: 1.0.0
+                    version: 1.0.0
+                packages:
+                  /my-pkg@1.0.0:
+                    resolution: {integrity: sha512-abc, tarball: https://private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz}
+                    dev: false
+              YAML
+            )
+          ]
+        end
+
+        it "includes source_url metadata from the parsed pnpm lockfile" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/my-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz"
+          )
+        end
+      end
     end
   end
 

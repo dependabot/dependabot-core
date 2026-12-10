@@ -41,6 +41,13 @@ module Dependabot
           recursively_fetch_dependencies(parsed)
         end
 
+        sig { returns(T::Hash[String, String]) }
+        def source_urls
+          urls = T.let({}, T::Hash[String, String])
+          collect_source_urls(parsed, urls)
+          urls
+        end
+
         sig { returns(T::Hash[String, Record]) }
         def legacy_dependencies
           parsed.legacy_entries
@@ -106,6 +113,21 @@ module Dependabot
           end
 
           dependency_set
+        end
+
+        sig { params(object_with_dependencies: Record, urls: T::Hash[String, String]).void }
+        def collect_source_urls(object_with_dependencies, urls)
+          object_with_dependencies.dependency_entries.each do |name, details|
+            next if name.empty?
+
+            version = Version.semver_for(details.version)
+            resolved = details.resolved
+            if version && resolved && !resolved.empty?
+              urls["#{package_name_for(name, details)}@#{version}"] ||= resolved
+            end
+
+            collect_source_urls(details, urls)
+          end
         end
 
         sig { params(package_path: String, details: Record).returns(String) }

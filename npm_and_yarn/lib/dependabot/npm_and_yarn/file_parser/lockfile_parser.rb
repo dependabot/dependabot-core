@@ -48,6 +48,19 @@ module Dependabot
           Helpers.dependencies_with_all_versions_metadata(parse_set)
         end
 
+        sig { returns(T::Hash[String, String]) }
+        def source_urls
+          urls = T.let({}, T::Hash[String, String])
+
+          (yarn_locks + pnpm_locks + package_locks + shrinkwraps).each do |file|
+            lockfile_for(file).source_urls.each do |key, url|
+              urls[key] ||= url
+            end
+          end
+
+          urls
+        end
+
         sig do
           params(dependency_name: String, requirement: T.nilable(String), manifest_name: String)
             .returns(T.nilable(Dependabot::Package::NpmLockfileDetails))

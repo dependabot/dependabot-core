@@ -20,7 +20,6 @@ module Dependabot
       require_relative "dependency_grapher/npm_relationship_resolver"
       require_relative "dependency_grapher/yarn_relationship_resolver"
       require_relative "dependency_grapher/pnpm_relationship_resolver"
-      require_relative "dependency_grapher/source_url_resolver"
 
       sig { override.returns(Dependabot::DependencyFile) }
       def relevant_dependency_file
@@ -284,27 +283,12 @@ module Dependabot
       sig { returns(T::Hash[String, String]) }
       def package_source_urls
         @package_source_urls ||= T.let(
-          fetch_package_source_urls,
+          T.cast(file_parser, FileParser).source_urls,
           T.nilable(T::Hash[String, String])
         )
       rescue StandardError => e
         Dependabot.logger.warn("Error resolving package source URLs: #{e.message}")
         @package_source_urls = {}
-      end
-
-      sig { returns(T::Hash[String, String]) }
-      def fetch_package_source_urls
-        target_lockfile = case detected_package_manager
-                          when NpmPackageManager::NAME then lockfiles_hash[:npm]
-                          when YarnPackageManager::NAME then lockfiles_hash[:yarn]
-                          when PNPMPackageManager::NAME then lockfiles_hash[:pnpm]
-                          end
-        return {} unless target_lockfile
-
-        SourceUrlResolver.new(
-          lockfile: target_lockfile,
-          package_manager: detected_package_manager
-        ).source_urls
       end
 
       sig { override.params(_dependency: Dependabot::Dependency).returns(String) }
