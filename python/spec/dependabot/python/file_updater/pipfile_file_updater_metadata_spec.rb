@@ -140,17 +140,6 @@ RSpec.describe Dependabot::Python::FileUpdater::PipfileFileUpdater do
         previous_requirements: []
       )
     end
-    sig { returns(T::Array[Dependabot::Credential]) }
-    let(:credentials) do
-      [
-        Dependabot::Credential.new(
-          "type" => "python_index",
-          "index-url" => "https://internal.example/simple",
-          "username" => "user",
-          "password" => "secret"
-        )
-      ]
-    end
     # rubocop:enable RSpec/ScatteredLet
 
     before do

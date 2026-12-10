@@ -125,7 +125,7 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
         ]
       )
 
-      expect(result.sources.map { |source| source["name"] }).to eq(%w(a b))
+      expect(result.sources).to eq(original_metadata.sources)
     end
 
     context "with a malformed generated checksum container" do
