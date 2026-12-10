@@ -253,9 +253,16 @@ module Dependabot
 
         sig { params(url: String).returns(String) }
         def normalize_source_url_path(url)
-          path = url.sub(/[?#].*\z/, "")
-          suffix = url.delete_prefix(path)
-          "#{path.sub(%r{/+\z}, '')}#{suffix}"
+          query_index = url.index("?")
+          fragment_index = url.index("#")
+          suffix_index = [query_index, fragment_index].compact.min
+          path = suffix_index ? T.must(url[0...suffix_index]) : url
+          suffix = suffix_index ? T.must(url[suffix_index..]) : ""
+
+          path_end = path.bytesize
+          path_end -= 1 while path_end.positive? && path.getbyte(path_end - 1) == 47
+
+          "#{T.must(path.byteslice(0, path_end))}#{suffix}"
         end
 
         sig { params(value: Object, field: String).returns(T.nilable(String)) }

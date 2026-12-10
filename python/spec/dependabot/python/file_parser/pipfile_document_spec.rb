@@ -56,6 +56,20 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
     ).to be_nil
   end
 
+  it "normalizes path slashes without changing a multiline query" do
+    source_document = described_class.new(
+      data: { "source" => [{ "name" => "renamed", "url" => "https://packages.example/simplé////?repo=prod\n" }] },
+      context: "Pipfile"
+    )
+
+    expect(
+      source_document.configured_source_name(
+        name: "legacy",
+        url: "https://packages.example/simplé?repo=prod\n"
+      )
+    ).to eq("renamed")
+  end
+
   context "with a numeric version" do
     sig { returns(String) }
     let(:content) { "[packages]\nlocal = { version = 123, path = false }\n" }
