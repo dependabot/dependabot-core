@@ -17,11 +17,8 @@ module Dependabot
     class RegistryClient
       extend T::Sig
 
-      OciResponse = T.type_alias { T::Hash[String, Object] }
-
+      require_relative "registry_client/oci_response"
       require_relative "registry_client/cached_oci_token"
-
-      private_constant :OciResponse
 
       # Archive extensions supported by OpenTofu for HTTP URLs
       # https://opentofu.org/docs/language/modules/sources/#http-urls
@@ -105,14 +102,13 @@ module Dependabot
 
         scheme = oci_scheme_for(host)
         next_url = T.let("#{scheme}://#{host}/v2/#{repo}/tags/list", T.nilable(String))
-        tags = T.let([], T::Array[String])
+        tags = T.let([], T::Array[OciResponse::TagValue])
 
         while next_url
           response = oci_get(next_url, host: host, credentials: credentials)
           case response.status
           when 200
-            body = JSON.parse(response.body)
-            tags.concat(Array(body["tags"]))
+            tags.concat(OciResponse.tags(response.body))
           when 401, 403
             raise Dependabot::PrivateSourceAuthenticationFailure, host
           when 404
@@ -302,7 +298,7 @@ module Dependabot
         token_response = Dependabot::RegistryClient.get(url: token_url, headers: {})
         return nil unless token_response.status == 200
 
-        fields = oci_response_object(token_response.body, "OCI token response")
+        fields = OciResponse.object(token_response.body, "OCI token response")
         entry = CachedOciToken.from_fields(fields)
         return nil unless entry
 
@@ -312,20 +308,6 @@ module Dependabot
         nil
       end
       private_class_method :oci_anonymous_bearer_token
-
-      sig { params(body: String, context: String).returns(OciResponse) }
-      def self.oci_response_object(body, context)
-        value = T.cast(JSON.parse(body), Object)
-        raise TypeError, "#{context} must be an object" unless value.is_a?(Hash)
-
-        value.to_h do |raw_key, raw_value|
-          key = T.cast(raw_key, Object)
-          raise TypeError, "#{context} keys must be strings" unless key.is_a?(String)
-
-          [key, T.cast(raw_value, Object)]
-        end
-      end
-      private_class_method :oci_response_object
 
       # Parses a `WWW-Authenticate: Bearer realm="...",service="...",scope="..."`
       # challenge and returns the token endpoint URL, or nil if not a Bearer challenge.
