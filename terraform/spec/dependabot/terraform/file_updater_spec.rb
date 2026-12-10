@@ -997,6 +997,21 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
 
     context "when a newer provider version is excluded from an update" do
       let(:project_name) { "lockfile" }
+      let(:files) do
+        super().map do |file|
+          next file unless file.name == ".terraform.lock.hcl"
+
+          aws_block = file.content.match(%r{provider "registry\.terraform\.io/hashicorp/aws" \{.*?^\}}m).to_s
+          content_without_aws = file.content.sub(aws_block, "").sub(/\n+\z/, "")
+          reordered_content = "#{content_without_aws}\n\n#{aws_block}"
+
+          Dependabot::DependencyFile.new(
+            name: file.name,
+            content: reordered_content,
+            directory: file.directory
+          )
+        end
+      end
       let(:requirements) do
         [{
           requirement: ">= 3.37.0, < 3.46.0",
@@ -1024,11 +1039,21 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
 
       it "locks the selected version without changing the manifest constraint" do
         lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+        aws_block = lockfile.content.match(%r{provider "registry\.terraform.io/hashicorp/aws" \{.*?^\}}m).to_s
+        old_lockfile = files.find { |file| file.name == ".terraform.lock.hcl" }
+        old_aws_block = old_lockfile.content.match(%r{provider "registry\.terraform.io/hashicorp/aws" \{.*?^\}}m).to_s
+        old_aws_hashes = old_aws_block.scan(/"(?:h1|zh):[^"]+"/)
 
         expect(updated_dependency_files.map(&:name)).to eq([".terraform.lock.hcl"])
-        expect(lockfile.content).to include(
+        expect(aws_block).to include(
           "version     = \"3.42.0\"\n  constraints = \">= 3.37.0, < 3.46.0\""
         )
+        expect(lockfile.content).to match(
+          %r{\}\n(?:[ \t]*\n|#.*\n)*provider "registry\.terraform.io/hashicorp/aws" \{}
+        )
+        expect(aws_block).to include("hashes = [")
+        expect(old_aws_hashes).not_to be_empty
+        old_aws_hashes.each { |hash| expect(aws_block).not_to include(hash) }
       end
     end
 

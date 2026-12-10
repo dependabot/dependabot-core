@@ -285,7 +285,9 @@ module Dependabot
         content, provider_source, declaration_regex = lockfile_details(new_req)
         # Keep Terraform on the selected version while it fetches fresh checksums.
         locked_provider = "provider \"#{provider_source}\" {\n  version = \"#{T.must(dependency.version)}\"\n}"
-        lockfile_with_selected_version = content.sub(declaration_regex, locked_provider)
+        lockfile_with_selected_version = content.sub(declaration_regex) do |provider_block|
+          "#{provider_block[/\A\n*/]}#{locked_provider}"
+        end
 
         base_dir = T.must(dependency_files.first).directory
         SharedHelpers.in_a_temporary_repo_directory(base_dir, repo_contents_path) do
@@ -315,7 +317,9 @@ module Dependabot
           # Here we make sure the dependency's version actually changes in the lockfile
           unless T.cast(updated_dependency.scan(declaration_regex).first, String).scan(/^\s*version\s*=.*/) ==
                  T.cast(original_dependency, String).scan(/^\s*version\s*=.*/)
-            content.sub!(declaration_regex, updated_dependency)
+            content.sub!(declaration_regex) do |provider_block|
+              "#{provider_block[/\A\n*/]}#{updated_dependency}"
+            end
           end
         rescue SharedHelpers::HelperSubprocessFailed => e
           error_handler = FileUpdaterErrorHandler.new
