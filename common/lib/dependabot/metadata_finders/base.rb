@@ -231,7 +231,10 @@ module Dependabot
       sig { params(url: String).returns(T::Boolean) }
       def suggested_changelog_readable?(url)
         return true unless source_from_package_metadata?
-        return false unless URI.parse(url).host&.downcase == "github.com"
+
+        # Package metadata sometimes leaves the scheme off, e.g. "github.com/org/repo/..."
+        absolute_url = url.match?(%r{\A[a-z][a-z0-9+.-]*://}i) ? url : "https://#{url.delete_prefix('//')}"
+        return false unless URI.parse(absolute_url).host&.downcase == "github.com"
 
         suggested_source = Source.from_url(url)
         !suggested_source.nil? && content_readable?(suggested_source)

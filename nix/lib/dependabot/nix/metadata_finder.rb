@@ -17,10 +17,11 @@ module Dependabot
 
       private
 
-      # The source is nixpkgs or the input URL in flake.nix
+      # The source is nixpkgs or the input URL in flake.nix, unless the input
+      # follows a path through another input's flake.
       sig { override.returns(T::Boolean) }
       def source_from_package_metadata?
-        false
+        dependency.metadata[:follows_upstream] == true
       end
 
       sig { override.returns(T.nilable(Dependabot::Source)) }

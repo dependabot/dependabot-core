@@ -32,7 +32,7 @@ module Dependabot
           input = lockfile.dependency_input(input_name)
           next unless input
 
-          build_dependency(input_name, input)
+          build_dependency(input_name, input, follows_upstream: lockfile.follows_upstream?(input_name))
         end
       end
 
@@ -52,10 +52,11 @@ module Dependabot
       sig do
         params(
           input_name: String,
-          input: Lockfile::DependencyInput
+          input: Lockfile::DependencyInput,
+          follows_upstream: T::Boolean
         ).returns(Dependabot::Dependency)
       end
-      def build_dependency(input_name, input)
+      def build_dependency(input_name, input, follows_upstream:)
         Dependency.new(
           name: input_name,
           version: input.revision,
@@ -65,7 +66,8 @@ module Dependabot
             file: "flake.lock",
             source: { type: input.type, url: input.url, branch: nil, ref: input.ref },
             groups: []
-          }]
+          }],
+          metadata: follows_upstream ? { follows_upstream: true } : {}
         )
       end
 

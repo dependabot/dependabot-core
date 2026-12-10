@@ -186,6 +186,10 @@ RSpec.describe Dependabot::Opentofu::MetadataFinder do
       it do
         expect(source_url).to eq("https://ghcr.io/diofeher/test-module")
       end
+
+      it "doesn't read release notes from the registry" do
+        expect(finder.releases_text).to be_nil
+      end
     end
   end
 

@@ -439,5 +439,27 @@ RSpec.describe Dependabot::MetadataFinders::Base do
         end
       end
     end
+
+    context "with a suggested changelog URL without a scheme" do
+      let(:suggested_url) { "github.com/other-org/other-repo/blob/main/CHANGELOG.md" }
+
+      before do
+        allow(finder).to receive(:suggested_changelog_url).and_return(suggested_url)
+        stub_request(:get, "https://api.github.com/repos/other-org/other-repo")
+          .to_return(status: 200, body: { private: false }.to_json, headers: json_headers)
+      end
+
+      it "reads the suggested changelog when the repository is public" do
+        expect(changelog_finder_args).to include(suggested_changelog_url: suggested_url)
+      end
+
+      context "when it is protocol-relative" do
+        let(:suggested_url) { "//github.com/other-org/other-repo/blob/main/CHANGELOG.md" }
+
+        it "reads the suggested changelog when the repository is public" do
+          expect(changelog_finder_args).to include(suggested_changelog_url: suggested_url)
+        end
+      end
+    end
   end
 end
