@@ -200,6 +200,12 @@ module Dependabot
 
       sig { params(requirement_marker: String, source_marker: String).returns(T::Boolean) }
       def self.marker_implies?(requirement_marker, source_marker)
+        return true if requirement_marker == source_marker
+        return false if [requirement_marker, source_marker].any? { |marker| marker.match?(/\bor\b|[()]/) }
+        return false if [requirement_marker, source_marker].any? do |marker|
+          marker.scan(/"[^"]*"/).any? { |value| value.match?(/\s+and\s+/) }
+        end
+
         requirement_clauses = requirement_marker.split(/\s+and\s+/)
         source_marker.split(/\s+and\s+/).all? { |clause| requirement_clauses.include?(clause) }
       end
