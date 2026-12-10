@@ -18,7 +18,8 @@ RSpec.describe Dependabot::Python::PipenvRunner do
       lockfile: lockfile,
       language_version_manager: language_version_manager,
       dependency_files: dependency_files,
-      repo_contents_path: repo_contents_path
+      repo_contents_path: repo_contents_path,
+      credentials: credentials
     )
   end
 
@@ -68,6 +69,7 @@ RSpec.describe Dependabot::Python::PipenvRunner do
 
   let(:dependency_files) { nil }
   let(:repo_contents_path) { nil }
+  let(:credentials) { [] }
 
   describe "#run_upgrade" do
     let(:requirements) { [] }
@@ -147,6 +149,71 @@ RSpec.describe Dependabot::Python::PipenvRunner do
             ["pyenv", "exec", "pipenv", "upgrade", "--verbose", "--index", "testpypi", "test-mybug==0.0.2"],
             anything
           )
+      end
+
+      context "when the source is removed during credential preparation" do
+        let(:credentials) do
+          [Dependabot::Credential.new(
+            "type" => "python_index",
+            "index-url" => "https://packages.example/private/simple",
+            "token" => "user:secret"
+          )]
+        end
+        let(:pipfile) do
+          Dependabot::DependencyFile.new(
+            name: "Pipfile",
+            content: <<~PIPFILE
+              [[source]]
+              name = "private"
+              url = "https://packages.example/${PRIVATE_PATH}/simple"
+
+              [packages]
+              test-mybug = {version = "*", index = "private"}
+            PIPFILE
+          )
+        end
+        let(:lockfile_content) do
+          JSON.generate(
+            "_meta" => {
+              "sources" => [{ "name" => "private", "url" => "https://packages.example/${PRIVATE_PATH}/simple" }]
+            },
+            "default" => { "test-mybug" => { "version" => "==0.0.1", "index" => "private" } }
+          )
+        end
+
+        it "does not pass the missing direct dependency index" do
+          runner.run_upgrade("==0.0.2")
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("pyenv exec pipenv upgrade --verbose test-mybug==0.0.2", anything)
+        end
+
+        context "with a transitive dependency" do
+          let(:requirements) { [] }
+          let(:dependency) do
+            Dependabot::Dependency.new(name: "test-mybug", version: "0.0.1", requirements: [], package_manager: "pip")
+          end
+          let(:pipfile) do
+            Dependabot::DependencyFile.new(
+              name: "Pipfile",
+              content: <<~PIPFILE
+                [[source]]
+                name = "private"
+                url = "https://packages.example/${PRIVATE_PATH}/simple"
+
+                [packages]
+                requests = "*"
+              PIPFILE
+            )
+          end
+
+          it "does not pass the missing lockfile index" do
+            runner.run_upgrade("==0.0.2")
+
+            expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+              .with("pyenv exec pipenv upgrade --verbose test-mybug==0.0.2", anything)
+          end
+        end
       end
 
       context "with a transitive dependency whose lockfile name is normalized" do

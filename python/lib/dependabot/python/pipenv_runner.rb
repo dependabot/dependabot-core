@@ -165,9 +165,19 @@ module Dependabot
       sig { returns(T.nilable(String)) }
       def dependency_index
         entry = pipfile_dependency_entry
-        return entry.index if entry
+        index = entry ? entry.index : dependency_lockfile_index
+        return unless index
 
-        dependency_lockfile_index
+        document = pipfile_document
+        return unless document
+
+        source = document.sources.find { |item| item["name"] == index }
+        url = source&.[]("url")
+        url = nil unless url.is_a?(String)
+        pipfile = T.must(dependency_files&.find { |file| file.name == "Pipfile" }).dup
+        pipfile.content = document.with_sources(credentials)
+        prepared_document = FileParser::PipfileDocument.from_file(pipfile)
+        prepared_document.configured_source_name(name: index, url: url)
       end
 
       sig { returns(T.nilable(FileParser::PipfileDocument::Entry)) }
