@@ -1877,6 +1877,76 @@ RSpec.describe Dependabot::Uv::FileParser do
       end
     end
 
+    context "when the workspace source group matches the dependency group" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [dependency-groups]
+            dev = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, group = "dev" }
+          TOML
+        )
+      end
+
+      it "does not report the workspace package as a standalone dependency" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when the workspace source extra matches the optional dependency group" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [project.optional-dependencies]
+            dev = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, extra = "dev" }
+          TOML
+        )
+      end
+
+      it "does not report the workspace package as a standalone dependency" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when the workspace source marker matches the dependency marker" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0; sys_platform == 'linux'"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "sys_platform == 'linux'" }
+          TOML
+        )
+      end
+
+      it "does not report the workspace package as a standalone dependency" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
     context "with a workspace source limited to an extra" do
       let(:files) { [pyproject] }
       let(:pyproject) do

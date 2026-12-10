@@ -5,6 +5,7 @@ require "sorbet-runtime"
 require "toml-rb"
 
 require "dependabot/dependency_file"
+require "dependabot/python/file_parser/pep_dependency"
 require "dependabot/python/file_parser/pyproject_document"
 require "dependabot/uv/name_normaliser"
 
@@ -67,6 +68,72 @@ module Dependabot
         own_keys = own_sources.keys.map { |name| NameNormaliser.normalise(name) }
         names + workspace_names(sources(root)).reject { |name| own_keys.include?(NameNormaliser.normalise(name)) }
       end
+
+      sig do
+        params(
+          file: Dependabot::DependencyFile,
+          dependency: Dependabot::Python::FileParser::PepDependency,
+          skipped_names: T::Array[String],
+          root: T.nilable(Dependabot::DependencyFile)
+        ).returns(T::Boolean)
+      end
+      def self.skip_requirement?(file, dependency, skipped_names, root)
+        normalised_name = NameNormaliser.normalise(dependency.name)
+        return true if skipped_names.include?(normalised_name)
+
+        source = source_for(file, normalised_name)
+        source ||= source_for(root, normalised_name) if root && root.name != file.name
+        return false unless source
+
+        workspace_only_source_for?(source, dependency)
+      end
+
+      sig do
+        params(file: T.nilable(Dependabot::DependencyFile), name: String)
+          .returns(T.nilable(Object))
+      end
+      def self.source_for(file, name)
+        return unless file
+
+        sources(file).find { |source_name, _value| NameNormaliser.normalise(source_name) == name }&.last
+      end
+
+      sig do
+        params(source: Object, dependency: Dependabot::Python::FileParser::PepDependency)
+          .returns(T::Boolean)
+      end
+      def self.workspace_only_source_for?(source, dependency)
+        entries = T.let(source.is_a?(Array) ? source : [source], T::Array[Object])
+        matching_entries = entries.filter_map do |raw_entry|
+          next unless raw_entry.is_a?(Hash)
+
+          entry = T.let(raw_entry, T::Hash[String, Object])
+          next unless source_entry_matches_requirement?(entry, dependency)
+
+          entry
+        end
+        matching_entries.any? && matching_entries.all? { |entry| workspace_source?(entry["workspace"]) }
+      end
+
+      sig do
+        params(
+          entry: T::Hash[String, Object],
+          dependency: Dependabot::Python::FileParser::PepDependency
+        ).returns(T::Boolean)
+      end
+      def self.source_entry_matches_requirement?(entry, dependency)
+        return false if entry.key?("group") && entry["group"] != dependency.requirement_type
+        return false if entry.key?("extra") && entry["extra"] != dependency.optional_dependency_group
+
+        source_marker = entry["marker"]
+        requirement_marker = dependency.markers
+        return true unless entry.key?("marker")
+        return false unless source_marker.is_a?(String) && requirement_marker
+
+        source_marker.tr("'", '"') == requirement_marker.tr("'", '"')
+      end
+
+      private_class_method :source_for, :workspace_only_source_for?, :source_entry_matches_requirement?
 
       # The names sourced only from a workspace, either this one (`workspace = true`) or another one
       # given by path. uv builds those from a checkout, never from an index. Where an index is also
