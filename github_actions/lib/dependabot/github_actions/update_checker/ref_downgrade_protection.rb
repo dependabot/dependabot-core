@@ -23,16 +23,42 @@ module Dependabot
             .returns(T.nilable(Dependabot::Version))
         end
         def combined_version_for_requirements(requirements)
-          requirements.filter_map do |requirement|
-            ref = if requirement.is_a?(Dependabot::DependencyRequirement)
-                    requirement.source_string("ref")
-                  else
-                    requirement
-                  end
-            next unless ref && version_class.correct?(ref)
+          requirements.filter_map { |requirement| version_for_requirement(requirement) }.min
+        end
 
-            version_class.new(ref)
-          end.min
+        sig { returns(T.nilable(T.any(String, Dependabot::Version))) }
+        def latest_resolvable_version_from_updated_requirements
+          return if vulnerable?
+
+          requirements_version = combined_version_for_requirements(updated_requirements)
+          return unless requirements_version
+
+          current = dependency.version
+          return requirements_version unless current && version_class.correct?(current)
+
+          version_class.new(current) > requirements_version ? current : requirements_version
+        end
+
+        sig do
+          params(requirement: T.any(Dependabot::DependencyRequirement, Dependabot::Version))
+            .returns(T.nilable(Dependabot::Version))
+        end
+        def version_for_requirement(requirement)
+          return requirement if requirement.is_a?(Dependabot::Version)
+
+          ref = requirement.source_string("ref")
+          return unless ref
+
+          version = parsed_version_for_ref(ref)
+          return version if version
+
+          source = git_source_for(requirement.source_hash)
+          return unless source
+
+          source_checker = git_helper.git_commit_checker_for(source)
+          return unless source_checker.pinned_ref_looks_like_commit_sha?
+
+          parsed_version_for_ref(source_checker.local_tag_for_pinned_sha || "")
         end
 
         # A ref that would be downgraded by the dependency-wide fix moves to its own
@@ -42,9 +68,27 @@ module Dependabot
           return unless vulnerable? && T.must(latest_version_finder).lowest_security_fix_release
 
           applied_security_fixes.clear
-          combined_version_for_requirements(updated_requirements + applied_security_fixes)
+          combined_resolved_version_for_requirements(updated_requirements + applied_security_fixes)
         rescue Dependabot::UpdateNotPossible
           nil
+        end
+
+        sig do
+          params(requirements: T::Array[T.any(Dependabot::DependencyRequirement, Dependabot::Version)])
+            .returns(T.nilable(Dependabot::Version))
+        end
+        def combined_resolved_version_for_requirements(requirements)
+          requirements.filter_map do |requirement|
+            next requirement if requirement.is_a?(Dependabot::Version)
+
+            source = git_source_for(requirement.source_hash)
+            ref = source&.fetch(:ref, nil)
+            next unless source && ref
+
+            source_checker = git_helper.git_commit_checker_for(source)
+            resolved_version = current_version_for_downgrade(source_checker, ref)
+            version_class.new(resolved_version) if resolved_version
+          end.min
         end
 
         sig { returns(T::Array[Dependabot::Version]) }
@@ -147,9 +191,11 @@ module Dependabot
         # `v1` and `1.0.0` share a prefix while `tool/v1.9.0` does not.
         sig { params(ref: String).returns(String) }
         def version_ref_prefix(ref)
-          return "" unless ref.match?(Dependabot::GitCommitChecker::VERSION_REGEX)
+          version = ref.match(Dependabot::GitCommitChecker::VERSION_REGEX)&.named_captures&.fetch("version", nil)
+          return ref.delete_suffix(version).sub(/v\z/i, "") if version
+          return "" unless version_class.correct?(ref)
 
-          ref.sub(Dependabot::GitCommitChecker::VERSION_REGEX, "").sub(/v\z/i, "")
+          ref.delete_suffix(Dependabot::GithubActions::Version.remove_leading_v(ref).to_s).sub(/v\z/i, "")
         end
 
         sig { params(ref: String).returns(T::Boolean) }
@@ -161,7 +207,11 @@ module Dependabot
         sig { params(ref: String).returns(T.nilable(Dependabot::Version)) }
         def parsed_version_for_ref(ref)
           version = ref.match(Dependabot::GitCommitChecker::VERSION_REGEX)&.named_captures&.fetch("version", nil)
-          version ||= ref if !Dependabot::GithubActions::Version.path_based?(ref) && version_class.correct?(ref)
+          if Dependabot::GithubActions::Version.path_based?(ref)
+            version ||= Dependabot::GithubActions::Version.remove_leading_v(ref)
+          elsif version_class.correct?(ref)
+            version ||= ref
+          end
           return unless version && version_class.correct?(version)
 
           version_class.new(version)

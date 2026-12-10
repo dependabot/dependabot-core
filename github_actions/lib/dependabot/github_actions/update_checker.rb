@@ -36,6 +36,9 @@ module Dependabot
 
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_resolvable_version
+        requirements_version = latest_resolvable_version_from_updated_requirements
+        return requirements_version if requirements_version
+
         latest = latest_version
         current = dependency.version
         return latest unless latest && current
