@@ -178,6 +178,15 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       end
     end
 
+    context "with compound equality peer pins" do
+      let(:constraints_content) { "requests==2.31,===2.31.0\ndjango==1.2.4\n" }
+
+      it "checks the equality version satisfying both specifiers" do
+        expect(latest_resolvable_version).to be_nil
+        expect(a_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")).to have_been_made
+      end
+    end
+
     context "with a wildcard peer constraint" do
       let(:constraints_content) { "requests==2.31.*\ndjango==1.2.4\n" }
 

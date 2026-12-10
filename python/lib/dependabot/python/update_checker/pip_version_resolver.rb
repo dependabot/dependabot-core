@@ -250,23 +250,30 @@ module Dependabot
           )
           return nil unless parsed
 
-          specifiers = T.must(parsed[:specifiers]).delete_prefix("(").delete_suffix(")")
+          version = concrete_exact_version(T.must(parsed[:specifiers]))
+          return nil unless version
+
+          dep_name = NameNormaliser.normalise(T.must(parsed[:name]))
+          return nil if dep_name == NameNormaliser.normalise(dependency.name)
+
+          [dep_name, version]
+        rescue Gem::Requirement::BadRequirementError
+          nil
+        end
+
+        sig { params(specifiers: String).returns(T.nilable(String)) }
+        def concrete_exact_version(specifiers)
+          specifiers = specifiers.delete_prefix("(").delete_suffix(")")
           exact_operators = %w(= == ===)
+          python_requirement = Python::Requirement.new(specifiers)
           parsed_specifiers = T.cast(
-            Python::Requirement.new(specifiers).requirements,
+            python_requirement.requirements,
             T::Array[[String, Gem::Version]]
           )
           exact_versions = parsed_specifiers.filter_map do |operator, version|
             version.to_s if exact_operators.include?(operator)
           end.uniq
-          return nil unless exact_versions.one?
-
-          dep_name = NameNormaliser.normalise(T.must(parsed[:name]))
-          return nil if dep_name == NameNormaliser.normalise(dependency.name)
-
-          [dep_name, T.must(exact_versions.first)]
-        rescue Gem::Requirement::BadRequirementError
-          nil
+          exact_versions.find { |version| python_requirement.satisfied_by?(version) }
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
