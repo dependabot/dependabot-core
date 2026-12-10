@@ -203,7 +203,7 @@ module Dependabot
         return true if requirement_marker == source_marker
         return false if [requirement_marker, source_marker].any? { |marker| marker.match?(/\bor\b|[()]/) }
         return false if [requirement_marker, source_marker].any? do |marker|
-          marker.scan(/"[^"]*"/).any? { |value| value.match?(/\s+and\s+/) }
+          marker.scan(/"[^"]*"/).any? { |value| value.is_a?(String) && value.match?(/\s+and\s+/) }
         end
 
         requirement_clauses = requirement_marker.split(/\s+and\s+/)
