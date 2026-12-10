@@ -121,6 +121,17 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
         }
     end
 
+    it "does not report an HTTP URL from a later diagnostic as the blocked repository" do
+      output = "[ERROR] Blocked mirror for repositories: [private (https://repo.example.com/maven)]\n" \
+               "[ERROR] Could not transfer artifact from/to other (http://other.example.com/maven)"
+
+      expect { described_class.handle_wrapper_error(wrapper_failure(output)) }
+        .to raise_error(Dependabot::MisconfiguredTooling) { |raised|
+          expect(raised.tool_message).not_to include("default HTTP blocker")
+          expect(raised.tool_message).to include("other.example.com")
+        }
+    end
+
     it "raises DependencyFileNotResolvable when the wrapper plugin cannot be resolved" do
       output = <<~OUTPUT
         [INFO] Scanning for projects...
@@ -194,6 +205,19 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
       .to raise_error(Dependabot::DependencyFileNotResolvable, %r{/tmp/project/pom\.xml})
   end
 
+  it "truncates oversized non-parseable POM diagnostics" do
+    error = wrapper_failure(
+      "[FATAL] Non-parseable POM /tmp/project/pom.xml: #{'x' * 5_000}"
+    )
+
+    expect { described_class.handle_wrapper_error(error) }
+      .to raise_error(Dependabot::DependencyFileNotResolvable) { |raised|
+        expect(raised.message.length).to eq(2_003)
+        expect(raised.message).to end_with("...")
+        expect(raised.message).to include("/tmp/project/pom.xml")
+      }
+  end
+
   describe "run_mvnw_wrapper" do
     let(:env) { { "SOME_VAR" => "value" } }
 
@@ -254,6 +278,43 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
             "/settings/profiles/profile[ id='dependabot-registries' ]/pluginRepositories/pluginRepository/url"
           ).text
         ).to eq("https://repo.example.test/maven/releases")
+      end
+
+      it "includes proxy routing when PROXY_HOST is set" do
+        settings_xml = nil
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+          settings_xml = File.read(cmd[cmd.index("-s") + 1])
+          ""
+        end
+
+        described_class.run_mvnw_wrapper(
+          version: "3.6.3",
+          wrapper_plugin_version: "3.3.4",
+          env: { "PROXY_HOST" => "proxy.example.test" },
+          distribution_type: "only-script",
+          registry_base: "https://repo.example.test/maven/releases"
+        )
+
+        settings = Nokogiri::XML(settings_xml)
+        expect(settings.at_xpath("/settings/proxies/proxy/host").text).to eq("${env.PROXY_HOST}")
+      end
+
+      it "omits proxy routing when PROXY_HOST is not set" do
+        settings_xml = nil
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+          settings_xml = File.read(cmd[cmd.index("-s") + 1])
+          ""
+        end
+
+        described_class.run_mvnw_wrapper(
+          version: "3.6.3",
+          wrapper_plugin_version: "3.3.4",
+          env: {},
+          distribution_type: "only-script",
+          registry_base: "https://repo.example.test/maven/releases"
+        )
+
+        expect(Nokogiri::XML(settings_xml).at_xpath("/settings/proxies")).to be_nil
       end
     end
 

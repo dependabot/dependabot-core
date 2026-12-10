@@ -24,7 +24,7 @@ module Dependabot
         /Plugin org\.apache\.maven\.plugins:maven-wrapper-plugin[^ ]* .*could not be resolved/
 
       HTTP_BLOCKER_REGEX =
-        %r{Blocked mirror for repositories:.*?\((?<repository_url>http://[^,\s)]+)}m
+        %r{Blocked mirror for repositories:[^\r\n]*?\((?<repository_url>http://[^,\s)]+)}
 
       POM_PARSE_FAILURE_REGEX =
         /\[FATAL\]\s+Non-parseable POM (?<pom_path>.+?): (?<reason>.+)/
@@ -141,8 +141,9 @@ module Dependabot
         cmd = ["mvn"] + standard_args
         run_cwd = cwd && cwd != "." ? cwd : nil
 
-        # The resolved registry is added through an active settings profile so every project model
-        # can use it as a fallback. The bounded timeout is explained on WRAPPER_DOWNLOAD_TIMEOUT.
+        # Maven prioritizes active settings-profile repositories over project POM repositories,
+        # making the resolved registry available to every project model. The bounded timeout is
+        # explained on WRAPPER_DOWNLOAD_TIMEOUT.
         run = lambda do |settings_args|
           SharedHelpers.run_shell_command(
             cmd + settings_args,
@@ -184,8 +185,10 @@ module Dependabot
         output = error.message.gsub(ANSI_ESCAPE_REGEX, "")
 
         if (match = output.match(POM_PARSE_FAILURE_REGEX))
+          diagnostic = "Could not parse Maven build file #{match[:pom_path]}: #{match[:reason]}"
+          diagnostic = "#{diagnostic[0, MAX_ERROR_SUMMARY_LENGTH]}..." if diagnostic.length > MAX_ERROR_SUMMARY_LENGTH
           raise Dependabot::DependencyFileNotResolvable,
-                "Could not parse Maven build file #{match[:pom_path]}: #{match[:reason]}"
+                diagnostic
         end
 
         if (match = output.match(HTTP_BLOCKER_REGEX))
