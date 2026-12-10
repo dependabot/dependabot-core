@@ -17,6 +17,9 @@ module Dependabot
     class RegistryClient
       extend T::Sig
 
+      require_relative "registry_client/oci_response"
+      require_relative "registry_client/cached_oci_token"
+
       # Archive extensions supported by OpenTofu for HTTP URLs
       # https://opentofu.org/docs/language/modules/sources/#http-urls
       ARCHIVE_EXTENSIONS = %w(.zip .bz2 .tar.bz2 .tar.tbz2 .tbz2 .gz .tar.gz .tgz .xz .tar.xz .txz).freeze
@@ -99,14 +102,13 @@ module Dependabot
 
         scheme = oci_scheme_for(host)
         next_url = T.let("#{scheme}://#{host}/v2/#{repo}/tags/list", T.nilable(String))
-        tags = T.let([], T::Array[String])
+        tags = T.let([], T::Array[OciResponse::TagValue])
 
         while next_url
           response = oci_get(next_url, host: host, credentials: credentials)
           case response.status
           when 200
-            body = JSON.parse(response.body)
-            tags.concat(Array(body["tags"]))
+            tags.concat(OciResponse.tags(response.body))
           when 401, 403
             raise Dependabot::PrivateSourceAuthenticationFailure, host
           when 404
@@ -291,16 +293,17 @@ module Dependabot
         return nil unless token_url
 
         cached = oci_token_cache[token_url]
-        return cached[:token] if cached && T.cast(cached[:expires_at], Float) > Time.now.to_f
+        return cached.token if cached && cached.expires_at > Time.now.to_f
 
         token_response = Dependabot::RegistryClient.get(url: token_url, headers: {})
         return nil unless token_response.status == 200
 
-        body = JSON.parse(token_response.body)
-        token = body["token"]
-        expires_in = body.fetch("expires_in", 60).to_i
-        oci_token_cache[token_url] = { token: token, expires_at: Time.now.to_f + expires_in - 10 } if token
-        token
+        fields = OciResponse.object(token_response.body, "OCI token response")
+        entry = CachedOciToken.from_fields(fields)
+        return nil unless entry
+
+        oci_token_cache[token_url] = entry
+        entry.token
       rescue StandardError
         nil
       end
@@ -324,9 +327,9 @@ module Dependabot
       end
       private_class_method :oci_bearer_token_url
 
-      sig { returns(T::Hash[String, T::Hash[Symbol, T.untyped]]) }
+      sig { returns(T::Hash[String, CachedOciToken]) }
       def self.oci_token_cache
-        @oci_token_cache ||= T.let({}, T.nilable(T::Hash[String, T::Hash[Symbol, T.untyped]]))
+        @oci_token_cache ||= T.let({}, T.nilable(T::Hash[String, CachedOciToken]))
       end
       private_class_method :oci_token_cache
 
