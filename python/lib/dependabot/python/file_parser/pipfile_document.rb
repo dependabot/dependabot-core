@@ -127,6 +127,13 @@ module Dependabot
           PyprojectValueParser.optional_string(source["name"], "#{@context} source name")
         end
 
+        sig { params(left: T.nilable(String), right: String).returns(T::Boolean) }
+        def source_urls_match?(left, right)
+          return false unless left
+
+          normalize_source_url(left) == normalize_source_url(right)
+        end
+
         sig { returns(T.nilable(String)) }
         def python_requirement
           value = @data["requires"]
@@ -139,20 +146,27 @@ module Dependabot
 
         sig { params(credentials: T::Array[Dependabot::Credential]).returns(String) }
         def with_sources(credentials)
+          index_credentials = credentials.select { |entry| entry["type"] == "python_index" }
+          used_credentials = T.let([], T::Array[Dependabot::Credential])
           sources = source_entries.filter_map do |source|
             url = source_url(source)
-            next source unless url&.include?("${")
+            next source unless url
 
             base_url = url.sub(/\${.*}@/, "")
-            credential = credentials
-                         .select { |entry| entry["type"] == "python_index" && entry["index-url"] }
+            credential = index_credentials
+                         .select { |entry| entry["index-url"] }
                          .find { |entry| T.must(entry["index-url"]).sub(/\${.*}@/, "") == base_url }
-            next unless credential
+            if credential
+              used_credentials << credential
+              next source.merge("url" => AuthedUrlBuilder.authed_url(credential: credential))
+            end
 
-            source.merge("url" => AuthedUrlBuilder.authed_url(credential: credential))
+            next source unless url.include?("${")
+
+            nil
           end
-          index_credentials = credentials.select { |entry| entry["type"] == "python_index" }
-          inserted_sources = index_credentials.each_with_index.map do |entry, index|
+          inserted_sources = index_credentials.reject { |entry| used_credentials.include?(entry) }
+                                              .each_with_index.map do |entry, index|
             {
               "name" => "dependabot-inserted-index-#{index}",
               "url" => AuthedUrlBuilder.authed_url(credential: entry)
@@ -217,13 +231,6 @@ module Dependabot
           return value if value.is_a?(String)
 
           raise DependencyFileNotParseable.new(@context, "source.url must be a string or nil")
-        end
-
-        sig { params(left: T.nilable(String), right: String).returns(T::Boolean) }
-        def source_urls_match?(left, right)
-          return false unless left
-
-          normalize_source_url(left) == normalize_source_url(right)
         end
 
         sig { params(url: String).returns(String) }

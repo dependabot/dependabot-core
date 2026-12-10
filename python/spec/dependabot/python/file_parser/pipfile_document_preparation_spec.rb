@@ -41,8 +41,41 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
       "verify_ssl" => false,
       "future" => [1, false]
     )
-    expect(parsed["source"].last["name"]).to eq("dependabot-inserted-index-0")
+    expect(parsed["source"].map { |source| source["name"] }).to eq(["private"])
     expect(TomlRB.parse(T.must(file.content))).to eq(data)
+  end
+
+  it "applies credentials to a matching named source" do
+    source_document = described_class.new(
+      data: {
+        "source" => [{ "name" => "internal", "url" => "https://registry.example/simple" }]
+      },
+      context: "Pipfile"
+    )
+    credential = Dependabot::Credential.new(
+      "type" => "python_index",
+      "index-url" => "https://registry.example/simple",
+      "token" => "username:password"
+    )
+
+    sources = TomlRB.parse(source_document.with_sources([credential]))["source"]
+
+    expect(sources).to eq(
+      [{ "name" => "internal", "url" => "https://username:password@registry.example/simple" }]
+    )
+  end
+
+  it "retains sources without matching credentials" do
+    source_document = described_class.new(
+      data: {
+        "source" => [{ "name" => "pypi", "url" => "https://pypi.org/simple" }]
+      },
+      context: "Pipfile"
+    )
+
+    sources = TomlRB.parse(source_document.with_sources([]))["source"]
+
+    expect(sources).to eq([{ "name" => "pypi", "url" => "https://pypi.org/simple" }])
   end
 
   it "propagates the original first-source SSL setting without losing source fields" do

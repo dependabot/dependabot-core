@@ -283,13 +283,15 @@ module Dependabot
             FileUtils.mkdir_p(Pathname.new(path).dirname)
             File.write(path, "[metadata]\nname = sanitized-package\n")
           end
-          return unless update_pipfile
+          write_pipfile(update_pipfile:)
+        end
 
-          # Overwrite the pipfile with updated content
-          File.write(
-            "Pipfile",
-            pipfile_content
-          )
+        sig { params(update_pipfile: T::Boolean).void }
+        def write_pipfile(update_pipfile:)
+          return File.write("Pipfile", pipfile_content) if update_pipfile
+          return unless pipfile && credentials.any? { |credential| credential["type"] == "python_index" }
+
+          File.write("Pipfile", add_private_sources(T.must(T.must(pipfile).content)))
         end
 
         sig { void }

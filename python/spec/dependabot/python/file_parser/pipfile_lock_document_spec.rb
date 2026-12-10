@@ -161,6 +161,40 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
       )
     end
 
+    it "does not replace a still-configured source during URL fallback" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [
+              { "name" => "default", "url" => "https://example.com/simple", "verify_ssl" => true },
+              { "name" => "legacy", "url" => "https://example.com/simple", "verify_ssl" => true }
+            ]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: { "docs" => { "doc-tool" => { "index" => "renamed" } } },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [
+          { "name" => "default", "url" => "https://example.com/simple", "verify_ssl" => true },
+          { "name" => "renamed", "url" => "https://example.com/simple", "verify_ssl" => true }
+        ]
+      )
+
+      expect(result.sources).to eq(
+        [
+          { "name" => "default", "url" => "https://example.com/simple", "verify_ssl" => true },
+          { "name" => "renamed", "url" => "https://example.com/simple", "verify_ssl" => true }
+        ]
+      )
+    end
+
     it "preserves lockfile source fields omitted from the Pipfile" do
       original_metadata = described_class.new(
         data: {
@@ -183,6 +217,56 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
 
       expect(result.sources).to eq(
         [{ "name" => "renamed", "url" => "https://example.com/simple", "verify_ssl" => true }]
+      )
+    end
+
+    it "uses the URL-based TLS default when a source moves to a new URL" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [{ "name" => "internal", "url" => "https://old.example/simple", "verify_ssl" => false }]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: { "default" => { "package" => { "index" => "internal" } } },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [{ "name" => "internal", "url" => "https://new.example/simple" }]
+      )
+
+      expect(result.sources).to eq(
+        [{ "name" => "internal", "url" => "https://new.example/simple", "verify_ssl" => true }]
+      )
+    end
+
+    it "matches renamed sources using normalized URLs" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [{ "name" => "legacy", "url" => "HTTPS://PACKAGES.EXAMPLE/simple" }]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: { "default" => { "package" => { "index" => "renamed" } } },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [{ "name" => "renamed", "url" => "https://packages.example/simple/" }]
+      )
+
+      expect(result.sources).to eq(
+        [{ "name" => "renamed", "url" => "https://packages.example/simple/", "verify_ssl" => true }]
       )
     end
 

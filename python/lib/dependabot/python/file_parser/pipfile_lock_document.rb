@@ -92,10 +92,12 @@ module Dependabot
           ).returns(PreservedMetadata)
         end
         def metadata_with_updated_sources(metadata:, updated_lockfile:, current_sources:)
+          source_document = PipfileDocument.new(data: { "source" => current_sources }, context: "Pipfile")
           sources = reconciled_sources(
             original_sources: metadata.sources,
             current_sources: current_sources,
-            referenced_indexes: updated_lockfile.dependency_indexes
+            referenced_indexes: updated_lockfile.dependency_indexes,
+            source_document: source_document
           )
           return metadata if sources == metadata.sources
 
@@ -128,18 +130,24 @@ module Dependabot
           params(
             original_sources: Object,
             current_sources: T::Array[T::Hash[String, Object]],
-            referenced_indexes: T::Array[String]
+            referenced_indexes: T::Array[String],
+            source_document: PipfileDocument
           ).returns(Object)
         end
-        def reconciled_sources(original_sources:, current_sources:, referenced_indexes:)
+        def reconciled_sources(original_sources:, current_sources:, referenced_indexes:, source_document:)
           sources = copy_original_sources(original_sources)
           return original_sources unless sources
 
+          current_source_names = current_sources.filter_map do |source|
+            name = source["name"]
+            name if name.is_a?(String)
+          end
+          protected_source_names = current_source_names | referenced_indexes
           current_sources.each do |source|
             name = source["name"]
             next unless name.is_a?(String) && referenced_indexes.include?(name)
 
-            replace_source(sources, source, name, referenced_indexes)
+            replace_source(sources, source, name, protected_source_names, source_document)
           end
           sources
         end
@@ -164,21 +172,62 @@ module Dependabot
             sources: T::Array[T::Hash[String, Object]],
             source: T::Hash[String, Object],
             name: String,
-            referenced_indexes: T::Array[String]
+            protected_source_names: T::Array[String],
+            source_document: PipfileDocument
           ).void
         end
-        def replace_source(sources, source, name, referenced_indexes)
+        def replace_source(sources, source, name, protected_source_names, source_document)
           index = sources.index { |existing| existing["name"] == name }
-          index ||= sources.index do |existing|
-            old_name = existing["name"]
-            old_name_not_referenced = old_name.is_a?(String) ? !referenced_indexes.include?(old_name) : true
-            old_name_not_referenced && existing["url"] == source["url"]
-          end
+          index ||= fallback_source_index(sources, source, protected_source_names, source_document)
           if index
-            sources[index] = sources.fetch(index).merge(source)
+            existing_source = sources.fetch(index)
+            updated_source = existing_source.merge(source)
+            if existing_source["url"] != source["url"] && !source.key?("verify_ssl")
+              url = source["url"]
+              updated_source["verify_ssl"] = url.is_a?(String) && url.include?("https://")
+            end
+            sources[index] = updated_source
           else
             sources << source
           end
+        end
+
+        sig do
+          params(
+            sources: T::Array[T::Hash[String, Object]],
+            source: T::Hash[String, Object],
+            protected_source_names: T::Array[String],
+            source_document: PipfileDocument
+          ).returns(T.nilable(Integer))
+        end
+        def fallback_source_index(sources, source, protected_source_names, source_document)
+          sources.index do |existing|
+            available_legacy_source?(existing, protected_source_names) &&
+              source_urls_match?(existing, source, source_document)
+          end
+        end
+
+        sig do
+          params(source: T::Hash[String, Object], protected_source_names: T::Array[String]).returns(T::Boolean)
+        end
+        def available_legacy_source?(source, protected_source_names)
+          name = source["name"]
+          !name.is_a?(String) || !protected_source_names.include?(name)
+        end
+
+        sig do
+          params(
+            existing: T::Hash[String, Object],
+            updated: T::Hash[String, Object],
+            source_document: PipfileDocument
+          ).returns(T::Boolean)
+        end
+        def source_urls_match?(existing, updated, source_document)
+          old_url = existing["url"]
+          new_url = updated["url"]
+          return false unless old_url.is_a?(String) && new_url.is_a?(String)
+
+          source_document.source_urls_match?(old_url, new_url)
         end
 
         sig { returns(PyprojectValueParser::ObjectHash) }

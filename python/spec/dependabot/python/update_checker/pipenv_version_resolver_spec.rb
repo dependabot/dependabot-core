@@ -132,6 +132,65 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipenvVersionResolver do
       end
     end
 
+    context "when checking original requirements with an environment-variable index" do
+      let(:pipfile) do
+        Dependabot::DependencyFile.new(
+          name: "Pipfile",
+          content: <<~PIPFILE
+            [[source]]
+            name = "internal"
+            url = "https://${TOKEN}@packages.example/simple"
+
+            [packages]
+            requests = {version = "*", index = "internal"}
+          PIPFILE
+        )
+      end
+      let(:lockfile) do
+        Dependabot::DependencyFile.new(
+          name: "Pipfile.lock",
+          content: JSON.generate(
+            "_meta" => {
+              "sources" => [{ "name" => "internal", "url" => "https://${TOKEN}@packages.example/simple" }]
+            },
+            "default" => { "requests" => { "version" => "==2.18.0", "index" => "internal" } }
+          )
+        )
+      end
+      let(:credentials) do
+        [Dependabot::Credential.new(
+          "type" => "python_index",
+          "index-url" => "https://packages.example/simple",
+          "token" => "username:password"
+        )]
+      end
+
+      it "prepares credentials while preserving the original package requirements" do
+        resolution_failure = Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+          message: "ResolutionFailure",
+          error_context: { command: "pipenv" }
+        )
+        pipfile_during_original_check = T.let(nil, T.nilable(String))
+        allow(resolver).to receive(:install_required_python)
+        allow(Dependabot::SharedHelpers).to receive(:with_git_configured).and_yield
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, **|
+          raise resolution_failure if command.is_a?(Array) && command.last == "requests==2.18.1"
+
+          if command.is_a?(Array) && command.last == "requests==2.18.0"
+            pipfile_during_original_check = File.read("Pipfile")
+          end
+          ""
+        end
+
+        expect(resolver.latest_resolvable_version(requirement: "==2.18.1")).to be_nil
+        original_check_pipfile = T.must(pipfile_during_original_check)
+        expect(original_check_pipfile).to include("https://username:password@packages.example/simple")
+        expect(original_check_pipfile).not_to include("${TOKEN}")
+        expect(TomlRB.parse(original_check_pipfile).dig("packages", "requests"))
+          .to eq("version" => "*", "index" => "internal")
+      end
+    end
+
     context "when the latest version isn't allowed" do
       let(:updated_requirement) { ">=2.18.0,<=2.18.3" }
 
