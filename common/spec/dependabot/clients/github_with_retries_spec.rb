@@ -88,4 +88,39 @@ RSpec.describe Dependabot::Clients::GithubWithRetries do
       end
     end
   end
+
+  describe "#public_repository?" do
+    subject { client.public_repository?("some/repo") }
+
+    before do
+      stub_request(:get, "https://api.github.com/repos/some/repo")
+        .to_return(status: 200, body: body, headers: { "content-type" => "application/json" })
+    end
+
+    context "when the repository is public" do
+      let(:body) { { full_name: "some/repo", private: false }.to_json }
+
+      it { is_expected.to be(true) }
+    end
+
+    context "when the repository is private" do
+      let(:body) { { full_name: "some/repo", private: true }.to_json }
+
+      it { is_expected.to be(false) }
+    end
+
+    context "when the response doesn't say whether the repository is private" do
+      let(:body) { { full_name: "some/repo" }.to_json }
+
+      it { is_expected.to be(false) }
+    end
+
+    ["[]", "null", '"repo"'].each do |response_body|
+      context "when the response body is #{response_body}" do
+        let(:body) { response_body }
+
+        it { is_expected.to be(false) }
+      end
+    end
+  end
 end
