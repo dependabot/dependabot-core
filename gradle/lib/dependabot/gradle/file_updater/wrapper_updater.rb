@@ -70,12 +70,7 @@ module Dependabot
           end
           return [] unless target_requirements.any?
 
-          working_files = dependency_files.dup
-          wrapper_target_files(local_files, working_files).each do |file|
-            next if working_files.any? { |candidate| candidate.path == file.path }
-
-            working_files << file
-          end
+          working_files = files_with_wrapper_targets(local_files)
           updated_files = working_files.dup
           SharedHelpers.in_a_temporary_directory do |temp_dir|
             populate_temp_directory(temp_dir, working_files, local_files)
@@ -269,47 +264,77 @@ module Dependabot
           ).void
         end
         def update_files_content(temp_dir, local_files, updated_files)
-          original_contents = T.let({}, T::Hash[String, T.nilable(String)])
-          local_files.each do |file|
-            real_path = real_file_path(file)
-            target_file = find_target_file(updated_files, real_path)
-            unless target_file
-              raise Dependabot::DependencyFileNotResolvable,
-                    "Could not find real wrapper file for #{file.name}"
-            end
-
-            original_contents[real_path] = target_file.content
-          end
+          original_contents = original_target_contents(local_files, updated_files)
 
           local_files.each do |file|
             real_path = real_file_path(file)
-            target_file = find_target_file(updated_files, real_path)
-            unless target_file
-              raise Dependabot::DependencyFileNotResolvable,
-                    "Could not find real wrapper file for #{file.name}"
-            end
-
-            target_path = File.join(temp_dir, real_path)
-            f_content = if target_file.binary?
-                          File.binread(target_path)
-                        else
-                          File.read(target_path)
-                        end
-            tmp_file = target_file.dup
-            tmp_file.content = tmp_file.binary? ? Base64.encode64(f_content) : f_content
-            updated_files[T.must(updated_files.index(target_file))] = tmp_file
+            update_target_file_content(temp_dir, file, real_path, updated_files)
 
             next unless file.type == "symlink"
 
-            alias_file = updated_files.find do |candidate|
-              candidate.type == "symlink" && candidate.path == file.path
-            end
-            next unless alias_file
-
-            tmp_alias = alias_file.dup
-            tmp_alias.content = original_contents[real_path]
-            updated_files[T.must(updated_files.index(alias_file))] = tmp_alias
+            restore_symlink_alias_content(file, original_contents[real_path], updated_files)
           end
+        end
+
+        sig do
+          params(
+            local_files: T::Array[Dependabot::DependencyFile],
+            files: T::Array[Dependabot::DependencyFile]
+          ).returns(T::Hash[String, T.nilable(String)])
+        end
+        def original_target_contents(local_files, files)
+          contents = T.let({}, T::Hash[String, T.nilable(String)])
+          local_files.each do |file|
+            real_path = real_file_path(file)
+            target_file = find_target_file(files, real_path)
+            unless target_file
+              raise Dependabot::DependencyFileNotResolvable,
+                    "Could not find real wrapper file for #{file.name}"
+            end
+
+            contents[real_path] = target_file.content
+          end
+          contents
+        end
+
+        sig do
+          params(
+            temp_dir: T.any(Pathname, String),
+            file: Dependabot::DependencyFile,
+            real_path: String,
+            files: T::Array[Dependabot::DependencyFile]
+          ).void
+        end
+        def update_target_file_content(temp_dir, file, real_path, files)
+          target_file = find_target_file(files, real_path)
+          unless target_file
+            raise Dependabot::DependencyFileNotResolvable,
+                  "Could not find real wrapper file for #{file.name}"
+          end
+
+          target_path = File.join(temp_dir, real_path)
+          f_content = target_file.binary? ? File.binread(target_path) : File.read(target_path)
+          updated_target = target_file.dup
+          updated_target.content = updated_target.binary? ? Base64.encode64(f_content) : f_content
+          files[T.must(files.index(target_file))] = updated_target
+        end
+
+        sig do
+          params(
+            file: Dependabot::DependencyFile,
+            content: T.nilable(String),
+            files: T::Array[Dependabot::DependencyFile]
+          ).void
+        end
+        def restore_symlink_alias_content(file, content, files)
+          alias_file = files.find do |candidate|
+            candidate.type == "symlink" && candidate.path == file.path
+          end
+          return unless alias_file
+
+          original_alias = alias_file.dup
+          original_alias.content = content
+          files[T.must(files.index(alias_file))] = original_alias
         end
 
         sig do
@@ -379,6 +404,18 @@ module Dependabot
         end
 
         sig do
+          params(local_files: T::Array[Dependabot::DependencyFile])
+            .returns(T::Array[Dependabot::DependencyFile])
+        end
+        def files_with_wrapper_targets(local_files)
+          files = dependency_files.dup
+          wrapper_target_files(local_files, files).each do |file|
+            files << file unless files.any? { |candidate| candidate.path == file.path }
+          end
+          files
+        end
+
+        sig do
           params(file: Dependabot::DependencyFile, real_path: String).returns(Dependabot::DependencyFile)
         end
         def build_target_file(file, real_path)
@@ -402,7 +439,7 @@ module Dependabot
           path = File.join(repo_contents_path, real_path)
           return unless File.file?(path)
 
-          executable = (File.stat(path).mode & 0o111).positive?
+          executable = File.stat(path).mode.anybits?(0o111)
           executable ? Dependabot::DependencyFile::Mode::EXECUTABLE : Dependabot::DependencyFile::Mode::FILE
         end
 
