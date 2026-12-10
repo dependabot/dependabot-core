@@ -78,8 +78,7 @@ module Dependabot
 
         T.must(buildfile.content)
          .gsub(%r{^\s*//.*$}, "")
-         .gsub(/^\s*\*.*$/, "")
-         .gsub(%r{^\s*/\*.*?\*/}m, "")
+         .gsub(%r{/\*.*?\*/}m, "")
          .scan(/apply(\(| )\s*from(\s+=|:)\s+['"]([^'"]+)['"]/)
          .map { |match| T.must(match[2]) }
       end
