@@ -9,8 +9,10 @@ require "dependabot/experiments"
 require "dependabot/dependency_graphers"
 require "dependabot/dependency_graphers/base"
 require "dependabot/npm_and_yarn/file_parser"
+require "dependabot/npm_and_yarn/package/registry_finder"
 require "dependabot/npm_and_yarn/package_manager"
 require "dependabot/npm_and_yarn/helpers"
+require "dependabot/npm_and_yarn/version"
 
 module Dependabot
   module NpmAndYarn
@@ -277,7 +279,9 @@ module Dependabot
       def metadata_for(dependency)
         return {} unless Dependabot::Experiments.enabled?(:dependency_submission_source_url)
 
-        url = sanitize_source_url(package_source_urls["#{dependency.name}@#{dependency.version}"])
+        raw_url = package_source_urls["#{dependency.name}@#{dependency.version}"] ||
+                  fallback_source_url(dependency)
+        url = sanitize_source_url(raw_url)
         url ? { "source_url" => url } : {}
       end
 
@@ -289,9 +293,49 @@ module Dependabot
         uri.user = nil
         uri.password = nil
         uri.query = nil
+        uri.fragment = nil
         uri.to_s
       rescue URI::InvalidURIError
         nil
+      end
+
+      sig { params(dependency: Dependabot::Dependency).returns(T.nilable(String)) }
+      def fallback_source_url(dependency)
+        return nil unless [YarnPackageManager::NAME, PNPMPackageManager::NAME].include?(detected_package_manager)
+
+        version = dependency.version
+        return nil unless version && Version.correct?(version)
+        return nil if non_registry_dependency?(dependency)
+
+        registry = registry_finder.registry_from_rc(dependency.name).delete_suffix("/")
+        scopeless_name = dependency.name.split("/").last
+        version_without_build_metadata = version.sub(/\+.*/, "")
+        "#{registry}/#{dependency.name}/-/#{scopeless_name}-#{version_without_build_metadata}.tgz"
+      rescue StandardError => e
+        Dependabot.logger.warn("Error resolving fallback source URL for #{dependency.name}: #{e.message}")
+        nil
+      end
+
+      sig { params(dependency: Dependabot::Dependency).returns(T::Boolean) }
+      def non_registry_dependency?(dependency)
+        dependency.requirements.any? do |req|
+          req.source_string("type") == "git" ||
+            req.requirement&.match?(/\A(?:file|link|workspace|portal|git|github|https?):/i)
+        end
+      end
+
+      sig { returns(Package::RegistryFinder) }
+      def registry_finder
+        @registry_finder ||= T.let(
+          Package::RegistryFinder.new(
+            dependency: nil,
+            credentials: file_parser.credentials,
+            npmrc_file: dependency_files.find { |f| File.basename(f.name) == NpmPackageManager::RC_FILENAME },
+            yarnrc_file: dependency_files.find { |f| File.basename(f.name) == YarnPackageManager::RC_FILENAME },
+            yarnrc_yml_file: dependency_files.find { |f| File.basename(f.name) == YarnPackageManager::RC_YML_FILENAME }
+          ),
+          T.nilable(Package::RegistryFinder)
+        )
       end
 
       sig { returns(T::Hash[String, String]) }
