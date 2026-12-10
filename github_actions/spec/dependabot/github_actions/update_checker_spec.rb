@@ -2653,7 +2653,11 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           name: dependency_name,
           version: nil,
           package_manager: "github_actions",
-          requirements: { "release.yml" => "v3.1.0", "ci.yml" => current_sha }.map do |file, ref|
+          requirements: {
+            "release.yml" => "v3.1.0",
+            "ci.yml" => current_sha,
+            "build.yml" => current_sha
+          }.map do |file, ref|
             {
               requirement: nil,
               groups: [],
@@ -2693,7 +2697,10 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
 
       it "resolves the SHA against its own source ref instead of the first requirement" do
-        expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(["v3.5.2", maintenance_head_sha])
+        expect(Dependabot::GithubActions::RepositoryCloner).to receive(:clone).once.and_call_original
+
+        expect(updated_requirements.map { |req| req.dig(:source, :ref) })
+          .to eq(["v3.5.2", maintenance_head_sha, maintenance_head_sha])
       end
     end
 

@@ -251,17 +251,21 @@ module Dependabot
           .returns(T.nilable(String))
       end
       def latest_commit_for_pinned_ref(source_checker)
-        @latest_commit_for_pinned_ref ||= T.let(
-          {},
-          T.nilable(T::Hash[Dependabot::GitCommitChecker, T.nilable(String)])
+        source_details = source_checker.dependency_source_details
+        cache_key = [source_details&.url, source_details&.ref]
+        cache = T.let(
+          @latest_commit_for_pinned_ref ||= {},
+          T::Hash[T::Array[T.nilable(String)], T.nilable(String)]
         )
-        @latest_commit_for_pinned_ref[source_checker] ||= T.let(
+        return cache.fetch(cache_key) if cache.key?(cache_key)
+
+        cache[cache_key] = T.let(
           begin
             head_commit_for_ref_sha = source_checker.head_commit_for_pinned_ref
             if head_commit_for_ref_sha
               head_commit_for_ref_sha
             else
-              url = source_checker.dependency_source_details&.url
+              url = source_details&.url
               source = T.must(Source.from_url(url))
 
               SharedHelpers.in_a_temporary_directory(File.dirname(source.repo)) do |temp_dir|
@@ -270,9 +274,7 @@ module Dependabot
                 RepositoryCloner.clone(url: T.must(url), path: repo_contents_path)
 
                 Dir.chdir(repo_contents_path) do
-                  ref_branch = ContainingBranchFinder.find(
-                    T.must(source_checker.dependency_source_details&.ref)
-                  )
+                  ref_branch = ContainingBranchFinder.find(T.must(source_details&.ref))
                   source_checker.head_commit_for_local_branch(ref_branch) if ref_branch
                 end
               end
