@@ -172,18 +172,23 @@ module Dependabot
 
       sig { returns(T.nilable(FileParser::PipfileDocument::Entry)) }
       def pipfile_dependency_entry
-        pipfile = dependency_files&.find { |file| file.name == "Pipfile" }
-        return unless pipfile
-
         group_keys = FileParser::PipfileFilesParser::DEPENDENCY_GROUP_KEYS
                      .find { |keys| keys.fetch(:lockfile) == lockfile_section }
         pipfile_group = group_keys&.fetch(:pipfile)
         return unless pipfile_group
 
+        document = pipfile_document
+        return unless document
+
         normalized_dependency_name = NameNormaliser.normalise(dependency_name)
-        document = FileParser::PipfileDocument.from_file(pipfile)
         document.entries(pipfile_group)
                 .find { |entry| NameNormaliser.normalise(entry.name) == normalized_dependency_name }
+      end
+
+      sig { returns(T.nilable(FileParser::PipfileDocument)) }
+      def pipfile_document
+        pipfile = dependency_files&.find { |file| file.name == "Pipfile" }
+        FileParser::PipfileDocument.from_file(pipfile) if pipfile
       end
 
       sig { returns(T.nilable(String)) }
@@ -199,7 +204,28 @@ module Dependabot
         return unless dependency_data
 
         index = dependency_data["index"]
-        index if index.is_a?(String)
+        return unless index.is_a?(String)
+
+        document = pipfile_document
+        return unless document
+
+        document.configured_source_name(name: index, url: dependency_lockfile_source_url(parsed_lockfile, index))
+      end
+
+      sig do
+        params(parsed_lockfile: T::Hash[String, T.untyped], index: String)
+          .returns(T.nilable(String))
+      end
+      def dependency_lockfile_source_url(parsed_lockfile, index)
+        metadata = parsed_lockfile["_meta"]
+        return unless metadata.is_a?(Hash)
+
+        sources = metadata["sources"]
+        return unless sources.is_a?(Array)
+
+        source = sources.find { |entry| entry.is_a?(Hash) && entry["name"] == index }
+        url = source&.[]("url")
+        url if url.is_a?(String)
       end
 
       sig do

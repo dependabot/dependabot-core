@@ -108,6 +108,17 @@ module Dependabot
           end
         end
 
+        sig { params(name: String, url: T.nilable(String)).returns(T.nilable(String)) }
+        def configured_source_name(name:, url:)
+          source_entries.each do |source|
+            source_name = PyprojectValueParser.optional_string(source["name"], "#{@context} source name")
+            next unless source_name
+            return source_name if source_name == name
+            return source_name if url && source_url(source) == url
+          end
+          nil
+        end
+
         sig { returns(T.nilable(String)) }
         def python_requirement
           value = @data["requires"]

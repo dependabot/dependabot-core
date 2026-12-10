@@ -160,9 +160,29 @@ RSpec.describe Dependabot::Python::PipenvRunner do
           )
         end
         let(:dependency_files) { [pipfile, lockfile] }
-        let(:pipfile) { Dependabot::DependencyFile.new(name: "Pipfile", content: "[packages]\nrequests = \"*\"\n") }
+        let(:pipfile) do
+          Dependabot::DependencyFile.new(
+            name: "Pipfile",
+            content: <<~PIPFILE
+              [[source]]
+              url = "https://test.pypi.org/simple/"
+              verify_ssl = true
+              name = "testpypi"
+
+              [packages]
+              requests = "*"
+            PIPFILE
+          )
+        end
         let(:lockfile_content) do
-          JSON.generate("default" => { "python-decouple" => { "version" => "==3.1", "index" => "testpypi" } })
+          JSON.generate(
+            "_meta" => {
+              "sources" => [
+                { "name" => "testpypi", "url" => "https://test.pypi.org/simple/" }
+              ]
+            },
+            "default" => { "python-decouple" => { "version" => "==3.1", "index" => "testpypi" } }
+          )
         end
 
         it "selects the section and index using the normalized name" do
@@ -173,6 +193,48 @@ RSpec.describe Dependabot::Python::PipenvRunner do
               ["pyenv", "exec", "pipenv", "upgrade", "--verbose", "--index", "testpypi", "python_decouple==3.2"],
               anything
             )
+        end
+
+        context "when the lockfile index has been renamed in the Pipfile" do
+          let(:pipfile) do
+            Dependabot::DependencyFile.new(
+              name: "Pipfile",
+              content: <<~PIPFILE
+                [[source]]
+                url = "https://test.pypi.org/simple/"
+                verify_ssl = true
+                name = "renamed-testpypi"
+
+                [packages]
+                requests = "*"
+              PIPFILE
+            )
+          end
+          let(:lockfile_content) do
+            JSON.generate(
+              "_meta" => {
+                "sources" => [
+                  { "name" => "testpypi", "url" => "https://test.pypi.org/simple/" }
+                ]
+              },
+              "default" => {
+                "python-decouple" => { "version" => "==3.1", "index" => "testpypi" }
+              }
+            )
+          end
+
+          it "uses the matching source name from the current Pipfile" do
+            runner.run_upgrade("==3.2")
+
+            expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+              .with(
+                [
+                  "pyenv", "exec", "pipenv", "upgrade", "--verbose",
+                  "--index", "renamed-testpypi", "python_decouple==3.2"
+                ],
+                anything
+              )
+          end
         end
       end
 
