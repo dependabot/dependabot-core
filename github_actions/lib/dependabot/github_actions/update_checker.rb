@@ -218,13 +218,13 @@ module Dependabot
       # without touching the shared combined dependency reported up to the rest of the
       # update.
       sig do
-        params(source: GitSource, ref: String)
+        params(source: GitSource, ref: T.nilable(String))
           .returns(Dependabot::Dependency)
       end
       def per_source_dependency(source, ref)
         Dependabot::Dependency.new(
           name: dependency.name,
-          version: Dependabot::GithubActions::Version.remove_leading_v(ref).to_s,
+          version: ref && Dependabot::GithubActions::Version.remove_leading_v(ref).to_s,
           requirements: [{ requirement: nil, groups: [], source: source, file: nil, metadata: {} }],
           package_manager: dependency.package_manager
         )
@@ -308,7 +308,7 @@ module Dependabot
 
         # Return the pinned git commit if one is available
         if source_git_commit_checker.pinned_ref_looks_like_commit_sha? &&
-           (new_commit_sha = latest_commit_sha(source_git_commit_checker, finder))
+           (new_commit_sha = latest_commit_sha(source_git_commit_checker, finder, git_source))
           if dependency.requirements.length > 1 &&
              (new_tag = finder.latest_version_tag_respecting_cooldown) &&
              release_would_downgrade_ref?(source_git_commit_checker, git_source, new_tag)
@@ -411,16 +411,25 @@ module Dependabot
       end
 
       sig do
-        params(source_checker: Dependabot::GitCommitChecker, finder: LatestVersionFinder)
-          .returns(T.nilable(String))
+        params(
+          source_checker: Dependabot::GitCommitChecker,
+          finder: LatestVersionFinder,
+          git_source: T.nilable(GitSource)
+        ).returns(T.nilable(String))
       end
-      def latest_commit_sha(source_checker, finder)
+      def latest_commit_sha(source_checker, finder, git_source = nil)
         latest_tag = finder.latest_version_tag
         return unless latest_tag
 
         if source_checker.local_tag_for_pinned_sha
           new_tag = finder.latest_version_tag_respecting_cooldown
           new_tag&.commit_sha
+        elsif dependency.requirements.length > 1 && git_source && (ref = git_source.fetch(:ref, nil))
+          commit = latest_commit_for_pinned_ref(source_checker)
+          return unless commit
+
+          source_finder = build_latest_version_finder(per_source_dependency(git_source, nil))
+          source_finder.branch_commit_respecting_cooldown(commit, ref)
         else
           # Keep SHA rewrites aligned with the checker decision (including cooldown filtering).
           latest = finder.latest_release_version

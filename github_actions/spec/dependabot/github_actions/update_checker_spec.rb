@@ -959,6 +959,65 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
   describe "#updated_requirements" do
     subject(:updated_requirements) { checker.updated_requirements }
 
+    context "when untagged SHA pins track different branches" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:first_ref) { "a" * 40 }
+      let(:second_ref) { "b" * 40 }
+      let(:first_head) { "c" * 40 }
+      let(:second_head) { "d" * 40 }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: nil,
+          package_manager: "github_actions",
+          requirements: [first_ref, second_ref].map do |ref|
+            {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              metadata: { declaration_string: "#{dependency_name}@#{ref}" },
+              source: { type: "git", url: "https://github.com/#{dependency_name}", ref: ref, branch: nil }
+            }
+          end
+        )
+      end
+
+      before do
+        allow(Dependabot::GitCommitChecker).to receive(:new).and_wrap_original do |method, **kwargs|
+          instance = method.call(**kwargs)
+          allow(instance).to receive(:head_commit_for_pinned_ref) do
+            { first_ref => first_head, second_ref => second_head }.fetch(instance.dependency_source_details.ref)
+          end
+          instance
+        end
+      end
+
+      it "updates each SHA to its own branch head" do
+        expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
+      end
+
+      context "when the second branch head is in cooldown" do
+        let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
+
+        before do
+          allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 31))
+          allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
+            .to receive(:new).and_wrap_original do |method, **kwargs|
+              finder = method.call(**kwargs)
+              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha:|
+                commit_sha == second_head ? "2025-01-30T00:00:00Z" : "2024-12-01T00:00:00Z"
+              end
+              finder
+            end
+        end
+
+        it "retains only the SHA whose own branch head is in cooldown" do
+          expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_ref])
+        end
+      end
+    end
+
     context "when the selected SHA is also tagged with an ignored version" do
       let(:reference) { "v1.0.0" }
       let(:upload_pack_fixture) { "checkout" }

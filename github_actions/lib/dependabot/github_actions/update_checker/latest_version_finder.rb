@@ -108,6 +108,14 @@ module Dependabot
           release
         end
 
+        sig { params(commit: String, current_ref: String).returns(String) }
+        def branch_commit_respecting_cooldown(commit, current_ref)
+          return commit unless cooldown_options&.included?(dependency.name)
+
+          date = fetch_date_from_git(nil, commit_sha: commit)
+          check_if_version_in_cooldown_period?(date) ? current_ref : commit
+        end
+
         sig { returns(T.nilable(Dependabot::GithubActions::Package::ReleaseCandidate)) }
         def lowest_security_fix_release
           lowest_security_fix_releases.first
@@ -349,8 +357,8 @@ module Dependabot
           nil
         end
 
-        sig { params(tag_name: T.nilable(String)).returns(T.nilable(String)) }
-        def fetch_date_from_git(tag_name)
+        sig { params(tag_name: T.nilable(String), commit_sha: T.nilable(String)).returns(T.nilable(String)) }
+        def fetch_date_from_git(tag_name, commit_sha: nil)
           url = cooldown_source_url
           source = T.must(Source.from_url(url))
 
@@ -371,7 +379,7 @@ module Dependabot
               # --no-mailmap: in a bare repository git log otherwise reads .mailmap from HEAD's tree,
               # which a tree:0 clone would have to fetch from the remote.
               date ||= SharedHelpers.run_shell_command(
-                "git log -1 --no-mailmap --format=\"%cd\" --date=iso #{commit_ref}",
+                "git log -1 --no-mailmap --format=\"%cd\" --date=iso #{commit_sha || commit_ref}",
                 fingerprint: "git log -1 --no-mailmap --format=\"%cd\" --date=iso <commit_ref>"
               ).strip
 
