@@ -382,6 +382,57 @@ RSpec.describe Dependabot::GithubActions::Package::PackageDetailsFetcher do
         )
       end
     end
+
+    context "when the preferred floating tag resolves to a vulnerable release" do
+      let(:dependency_version) { "3.6.0" }
+      let(:preferred_tag) do
+        Dependabot::GitTagDetails.new(
+          tag: "v4",
+          version: Dependabot::GithubActions::Version.new("4"),
+          commit_sha: "e" * 40
+        )
+      end
+      let(:vulnerable_release_tag) do
+        Dependabot::GitTagDetails.new(
+          tag: "v4.2.0",
+          version: Dependabot::GithubActions::Version.new("4.2.0"),
+          commit_sha: "e" * 40
+        )
+      end
+      let(:safe_full_precision_tag) do
+        Dependabot::GitTagDetails.new(
+          tag: "v5.0.0",
+          version: Dependabot::GithubActions::Version.new("5.0.0"),
+          commit_sha: "f" * 40
+        )
+      end
+      let(:security_advisories) do
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dependency_name,
+            package_manager: "github_actions",
+            vulnerable_versions: [
+              Dependabot::GithubActions::Requirement.new(">= 4.1.0, < 4.3.0")
+            ]
+          )
+        ]
+      end
+
+      before do
+        checker = instance_double(
+          Dependabot::GitCommitChecker,
+          git_dependency?: true,
+          local_tags_for_allowed_versions_matching_existing_precision: [preferred_tag],
+          local_tags_for_allowed_versions: [preferred_tag, vulnerable_release_tag, safe_full_precision_tag]
+        )
+        allow(fetcher).to receive(:git_commit_checker).and_return(checker)
+      end
+
+      it "keeps safe full-precision releases after preferred candidates" do
+        expect(fetcher.lowest_security_fix_version_tags.map { |candidate| candidate.details.tag })
+          .to eq(%w(v4 v5.0.0))
+      end
+    end
   end
 
   describe "#allowed_version_tags_with_release_dates" do

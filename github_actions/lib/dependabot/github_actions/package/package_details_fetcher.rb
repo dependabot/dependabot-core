@@ -119,12 +119,8 @@ module Dependabot
             begin
               tags_matching_precision = git_commit_checker.local_tags_for_allowed_versions_matching_existing_precision
               matching_precision_fixes = find_secure_versions(tags_matching_precision)
-              if matching_precision_fixes.any?
-                matching_precision_fixes
-              else
-                tags = git_commit_checker.local_tags_for_allowed_versions
-                find_secure_versions(tags)
-              end
+              tags = git_commit_checker.local_tags_for_allowed_versions
+              (matching_precision_fixes + find_secure_versions(tags)).uniq(&:tag)
             end,
             T.nilable(T::Array[ReleaseCandidate])
           )

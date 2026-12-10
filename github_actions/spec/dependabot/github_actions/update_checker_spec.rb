@@ -1963,7 +1963,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             )
           end
 
-          it "continues after rejecting the floating v3 tag that resolves to a vulnerable release" do
+          it "continues after rejecting the floating v4 tag that resolves to a vulnerable release" do
             expect(updated_requirements.map { |req| req.dig(:source, :ref) })
               .to eq(%w(v2.2.0 v5.0.0))
           end
