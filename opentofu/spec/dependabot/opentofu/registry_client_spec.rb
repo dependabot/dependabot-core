@@ -398,6 +398,22 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
         )
     end
 
+    it "returns empty arrays for missing, null and empty package hashes" do
+      stub_request(:get, download_url).and_return(
+        status: 200,
+        body: {
+          packages: {
+            "linux_amd64" => {},
+            "darwin_arm64" => { "hashes" => nil },
+            "freebsd_386" => { "hashes" => [] }
+          }
+        }.to_json
+      )
+
+      expect(client.all_provider_package_hashes(identifier: "hashicorp/aws", version: "3.42.0"))
+        .to eq("linux_amd64" => [], "darwin_arm64" => [], "freebsd_386" => [])
+    end
+
     it "returns nil when the registry response is a JSON string" do
       stub_request(:get, download_url).and_return(status: 200, body: "legacy response".to_json)
 
