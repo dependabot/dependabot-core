@@ -316,7 +316,26 @@ module Dependabot
         return false unless source_checker.pinned_ref_looks_like_version?
         return false unless current_ref && release.version && version_class.correct?(current_ref)
 
-        version_class.new(current_ref) > version_class.new(release.version.to_s)
+        version_class.new(current_ref) > concrete_release_version(release)
+      end
+
+      # Floating tags like `v3` are compared as `3.0.0`, so resolve them to the most
+      # specific version tag pointing at the same commit before comparing.
+      sig { params(release: Dependabot::GitTagDetails).returns(Dependabot::Version) }
+      def concrete_release_version(release)
+        version = version_class.new(T.must(release.version).to_s)
+        commit_sha = release.commit_sha
+        return version unless commit_sha
+
+        major = version.segments.first
+        matching_versions = git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
+          next unless ref.ref_type == Dependabot::RefType::Tag
+          next unless ref.commit_sha == commit_sha && version_class.correct?(ref.name)
+
+          tag_version = version_class.new(ref.name)
+          tag_version if tag_version.segments.first == major
+        end
+        T.must([version, *matching_versions].max)
       end
 
       sig { returns(T::Boolean) }
