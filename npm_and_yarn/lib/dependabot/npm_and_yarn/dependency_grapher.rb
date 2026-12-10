@@ -3,6 +3,7 @@
 
 require "json"
 require "sorbet-runtime"
+require "uri"
 
 require "dependabot/experiments"
 require "dependabot/dependency_graphers"
@@ -276,8 +277,21 @@ module Dependabot
       def metadata_for(dependency)
         return {} unless Dependabot::Experiments.enabled?(:dependency_submission_source_url)
 
-        url = package_source_urls["#{dependency.name}@#{dependency.version}"]
+        url = sanitize_source_url(package_source_urls["#{dependency.name}@#{dependency.version}"])
         url ? { "source_url" => url } : {}
+      end
+
+      sig { params(url: T.nilable(String)).returns(T.nilable(String)) }
+      def sanitize_source_url(url)
+        return nil unless url
+
+        uri = URI.parse(url)
+        uri.user = nil
+        uri.password = nil
+        uri.query = nil
+        uri.to_s
+      rescue URI::InvalidURIError
+        nil
       end
 
       sig { returns(T::Hash[String, String]) }

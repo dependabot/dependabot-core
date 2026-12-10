@@ -1292,6 +1292,39 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
           )
         end
       end
+
+      context "with authenticated URLs in the lockfile" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "package-lock.json",
+              content: JSON.generate(
+                name: "app",
+                lockfileVersion: 3,
+                packages: {
+                  "" => { name: "app", dependencies: { "my-pkg" => "1.0.0" } },
+                  "node_modules/my-pkg" => {
+                    version: "1.0.0",
+                    resolved: "https://user:secret@private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz?token=abc"
+                  }
+                }
+              )
+            )
+          ]
+        end
+
+        it "strips credentials and query parameters from source_url" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/my-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz"
+          )
+        end
+      end
     end
   end
 
