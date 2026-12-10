@@ -65,6 +65,26 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
     )
   end
 
+  it "matches credentials to named sources using normalized URLs" do
+    source_document = described_class.new(
+      data: {
+        "source" => [{ "name" => "internal", "url" => "https://Private.example.com/simple/" }]
+      },
+      context: "Pipfile"
+    )
+    credential = Dependabot::Credential.new(
+      "type" => "python_index",
+      "index-url" => "https://private.example.com/simple",
+      "token" => "username:password"
+    )
+
+    sources = TomlRB.parse(source_document.with_sources([credential]))["source"]
+
+    expect(sources).to eq(
+      [{ "name" => "internal", "url" => "https://username:password@private.example.com/simple" }]
+    )
+  end
+
   it "retains sources without matching credentials" do
     source_document = described_class.new(
       data: {

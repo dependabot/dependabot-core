@@ -182,9 +182,9 @@ module Dependabot
           if index
             existing_source = sources.fetch(index)
             updated_source = existing_source.merge(source)
-            if existing_source["url"] != source["url"] && !source.key?("verify_ssl")
+            unless source_urls_match?(existing_source, source, source_document) || source.key?("verify_ssl")
               url = source["url"]
-              updated_source["verify_ssl"] = url.is_a?(String) && url.include?("https://")
+              updated_source["verify_ssl"] = url.is_a?(String) && url.match?(%r{\Ahttps://}i)
             end
             sources[index] = updated_source
           else

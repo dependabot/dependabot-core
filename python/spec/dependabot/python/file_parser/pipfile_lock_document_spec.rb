@@ -245,6 +245,64 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
       )
     end
 
+    it "uses the URL-based TLS default for an uppercase HTTPS scheme" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [{ "name" => "internal", "url" => "http://old.example/simple", "verify_ssl" => false }]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: { "default" => { "package" => { "index" => "internal" } } },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [{ "name" => "internal", "url" => "HTTPS://new.example/simple" }]
+      )
+
+      expect(result.sources).to eq(
+        [{ "name" => "internal", "url" => "HTTPS://new.example/simple", "verify_ssl" => true }]
+      )
+    end
+
+    it "preserves omitted fields when source URLs differ only by normalization" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [
+              { "name" => "internal", "url" => "https://Private.example.com/simple", "verify_ssl" => false }
+            ]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: { "default" => { "package" => { "index" => "internal" } } },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [{ "name" => "internal", "url" => "https://private.example.com/simple/" }]
+      )
+
+      expect(result.sources).to eq(
+        [
+          {
+            "name" => "internal",
+            "url" => "https://private.example.com/simple/",
+            "verify_ssl" => false
+          }
+        ]
+      )
+    end
+
     it "matches renamed sources using normalized URLs" do
       original_metadata = described_class.new(
         data: {
@@ -266,7 +324,7 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
       )
 
       expect(result.sources).to eq(
-        [{ "name" => "renamed", "url" => "https://packages.example/simple/", "verify_ssl" => true }]
+        [{ "name" => "renamed", "url" => "https://packages.example/simple/" }]
       )
     end
 

@@ -155,7 +155,9 @@ module Dependabot
             base_url = url.sub(/\${.*}@/, "")
             credential = index_credentials
                          .select { |entry| entry["index-url"] }
-                         .find { |entry| T.must(entry["index-url"]).sub(/\${.*}@/, "") == base_url }
+                         .find do |entry|
+                           source_urls_match?(T.must(entry["index-url"]).sub(/\${.*}@/, ""), base_url)
+                         end
             if credential
               used_credentials << credential
               next source.merge("url" => AuthedUrlBuilder.authed_url(credential: credential))
