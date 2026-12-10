@@ -342,7 +342,7 @@ module Dependabot
       # combined version would be.
       sig { returns(T.nilable(Dependabot::Version)) }
       def applied_security_fix_version
-        return unless vulnerable?
+        return unless vulnerable? && T.must(latest_version_finder).lowest_security_fix_release
 
         applied_security_fixes.clear
         combined_version_for_requirements(updated_requirements + applied_security_fixes)

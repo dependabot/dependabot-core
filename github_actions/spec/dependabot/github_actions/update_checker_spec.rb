@@ -792,6 +792,25 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(lowest_security_fix_version).to eq(Dependabot::GithubActions::Version.new("2.0.0"))
       end
     end
+
+    context "when every available release is vulnerable" do
+      let(:reference) { "v0.4.0" }
+
+      let(:security_advisories) do
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dependency_name,
+            package_manager: "github_actions",
+            vulnerable_versions: [Dependabot::GithubActions::Requirement.new("< 9.0.0")]
+          )
+        ]
+      end
+
+      it "does not report the ordinary latest release as a security fix" do
+        expect(checker.vulnerable?).to be(true)
+        expect(lowest_security_fix_version).to be_nil
+      end
+    end
   end
 
   describe "#lowest_resolvable_security_fix_version" do
