@@ -202,13 +202,26 @@ module Dependabot
 
         uv_lock_files.each do |file|
           document = LockfileDocument.from_file(file)
-          workspace_packages = (document.workspace_members + workspace_sourced_names).map { |n| normalised_name(n) }
+          workspace_members = document.workspace_members.map { |name| normalised_name(name) }
+          workspace_manifests = [pyproject, *pyproject_files_parser.workspace_member_pyproject_files].compact
+          sources_by_file = source_tables_for(workspace_manifests)
 
           document.each_dependency do |package|
             name = normalised_name(package.name)
             # The project and its workspace packages are built from a checkout, with no index
             # release to update to. Path dependencies are still reported, as they are from manifests.
-            next if package.project_source || (package.local_source && workspace_packages.include?(name))
+            next if package.project_source
+
+            if package.local_source
+              next if workspace_members.include?(name)
+              next if SourcesTable.workspace_checkout?(
+                workspace_manifests,
+                package.name,
+                package.source_path,
+                file,
+                sources_by_file
+              )
+            end
 
             dependency_set << Dependency.new(
               name: name,
@@ -224,13 +237,14 @@ module Dependabot
         dependency_set
       end
 
-      sig { returns(T::Array[String]) }
-      def workspace_sourced_names
-        manifests = [pyproject, *pyproject_files_parser.workspace_member_pyproject_files].compact
-        path_names = manifests.flat_map { |f| SourcesTable.path_names_for(f) }.map { |n| normalised_name(n) }
-        manifests.flat_map { |f| SourcesTable.workspace_names_for(f) }
-                 .map { |n| normalised_name(n) }
-                 .reject { |n| path_names.include?(n) }
+      sig do
+        params(manifests: T::Array[DependencyFile])
+          .returns(T::Hash[DependencyFile, T::Hash[String, Object]])
+      end
+      def source_tables_for(manifests)
+        tables = T.let({}.compare_by_identity, T::Hash[DependencyFile, T::Hash[String, Object]])
+        manifests.each { |manifest| tables[manifest] = SourcesTable.sources(manifest) }
+        tables
       end
 
       sig { returns(DependencySet) }

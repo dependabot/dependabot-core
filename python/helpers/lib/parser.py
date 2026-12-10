@@ -56,9 +56,7 @@ def parse_pep621_pep735_dependencies(pyproject_path):
 
         return remainder
 
-    def parse_requirement(
-        entry, pyproject_path, requirement_type=None, optional_dependency_group=None
-    ):
+    def parse_requirement(entry, pyproject_path, requirement_type=None):
         try:
             req = Requirement(entry)
         except InvalidRequirement as e:
@@ -75,24 +73,17 @@ def parse_pep621_pep735_dependencies(pyproject_path):
                     original_requirement_from_entry(entry, req),
                 "extras": sorted(list(req.extras)),
                 "requirement_type": requirement_type,
-                "optional_dependency_group": optional_dependency_group,
             }
             return data
 
     def parse_toml_section_pep621_dependencies(
-        pyproject_path,
-        dependencies,
-        requirement_type=None,
-        optional_dependency_group=None,
+        pyproject_path, dependencies, requirement_type=None
     ):
         requirement_packages = []
 
         for dependency in dependencies:
             parsed_dependency = parse_requirement(
-                dependency,
-                pyproject_path,
-                requirement_type,
-                optional_dependency_group,
+                dependency, pyproject_path, requirement_type
             )
             requirement_packages.append(parsed_dependency)
 
@@ -155,8 +146,7 @@ def parse_pep621_pep735_dependencies(pyproject_path):
                 group_dependencies = parse_toml_section_pep621_dependencies(
                     pyproject_path,
                     optional_dependencies_toml[group],
-                    group,
-                    optional_dependency_group=group,
+                    group
                 )
                 dependencies.extend(group_dependencies)
 

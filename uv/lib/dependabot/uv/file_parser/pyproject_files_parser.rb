@@ -90,15 +90,15 @@ module Dependabot
           # undesirable. Leave PDM alone until properly supported
           return dependencies if using_pdm?
 
-          skipped_names = SourcesTable.skipped_names(pyproject_file, root: pyproject).map { |name| normalise(name) }
+          root_file = pyproject
+          parsed_dependencies = parse_pep621_pep735_dependencies(pyproject_file)
+          filtered_dependencies = SourcesTable.filter_requirements(pyproject_file, parsed_dependencies, root: root_file)
           git_tag_sources = SourcesTable.writable_for(pyproject_file)
 
-          parse_pep621_pep735_dependencies(pyproject_file).each do |dep|
+          filtered_dependencies.each do |dep|
             # If a requirement has a `<` or `<=` marker then updating it is
             # probably blocked. Ignore it.
             next if dep.markers&.include?("<")
-
-            next if SourcesTable.skip_requirement?(pyproject_file, dep, skipped_names, pyproject)
 
             git_source = git_source_for(git_tag_sources, dep.name)
 

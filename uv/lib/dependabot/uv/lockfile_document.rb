@@ -31,6 +31,7 @@ module Dependabot
         const :local_source, T::Boolean, default: false
         # The project uv locked from the lockfile's own directory.
         const :project_source, T::Boolean, default: false
+        const :source_path, T.nilable(String), default: nil
       end
 
       sig { params(file: Dependabot::DependencyFile).returns(LockfileDocument) }
@@ -91,7 +92,8 @@ module Dependabot
             name: string(name, "package[#{index}].name"),
             version: string(version, "package[#{index}].version"),
             local_source: source.is_a?(Hash) && LOCAL_SOURCE_KEYS.any? { |key| source.key?(key) },
-            project_source: source.is_a?(Hash) && PROJECT_SOURCE_KEYS.any? { |key| T.cast(source[key], Object) == "." }
+            project_source: source.is_a?(Hash) && PROJECT_SOURCE_KEYS.any? { |key| T.cast(source[key], Object) == "." },
+            source_path: local_source_path(source)
           ))
         end
       end
@@ -152,6 +154,15 @@ module Dependabot
         return value if value.is_a?(String)
 
         raise TypeError, "#{@context} #{field} must be a string"
+      end
+
+      sig { params(source: Object).returns(T.nilable(String)) }
+      def local_source_path(source)
+        return unless source.is_a?(Hash)
+
+        %w(editable directory).filter_map do |key|
+          string_or_nil(T.cast(source[key], Object))
+        end.first
       end
 
       sig { params(entries: Object).returns(T::Array[String]) }

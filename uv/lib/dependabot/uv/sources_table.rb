@@ -5,8 +5,10 @@ require "sorbet-runtime"
 require "toml-rb"
 
 require "dependabot/dependency_file"
+require "dependabot/shared_helpers"
 require "dependabot/python/file_parser/pep_dependency"
 require "dependabot/python/file_parser/pyproject_document"
+require "dependabot/uv/native_helpers"
 require "dependabot/uv/name_normaliser"
 
 module Dependabot
@@ -57,16 +59,21 @@ module Dependabot
       # resolve, and packages built from a workspace. A member also takes the workspace sources of
       # the root manifest for any name it doesn't source itself.
       sig do
-        params(file: Dependabot::DependencyFile, root: T.nilable(Dependabot::DependencyFile)).returns(T::Array[String])
+        params(
+          file: Dependabot::DependencyFile,
+          sources: T::Hash[String, Object],
+          root: T.nilable(Dependabot::DependencyFile),
+          root_sources: T.nilable(T::Hash[String, Object])
+        ).returns(T::Array[String])
       end
-      def self.skipped_names(file, root: nil)
+      def self.skipped_names(file, sources:, root: nil, root_sources: nil)
         names = Dependabot::Python::FileParser::PyprojectDocument.from_file(file).unresolvable_uv_source_names
-        own_sources = sources(file)
-        names += workspace_names(own_sources)
+        names += workspace_names(sources)
         return names if root.nil? || root.name == file.name
 
-        own_keys = own_sources.keys.map { |name| NameNormaliser.normalise(name) }
-        names + workspace_names(sources(root)).reject { |name| own_keys.include?(NameNormaliser.normalise(name)) }
+        own_keys = sources.keys.map { |name| NameNormaliser.normalise(name) }
+        root_sources = T.must(root_sources)
+        names + workspace_names(root_sources).reject { |name| own_keys.include?(NameNormaliser.normalise(name)) }
       end
 
       sig do
@@ -74,28 +81,84 @@ module Dependabot
           file: Dependabot::DependencyFile,
           dependency: Dependabot::Python::FileParser::PepDependency,
           skipped_names: T::Array[String],
-          root: T.nilable(Dependabot::DependencyFile)
+          root: T.nilable(Dependabot::DependencyFile),
+          sources: T::Hash[String, Object],
+          root_sources: T.nilable(T::Hash[String, Object])
         ).returns(T::Boolean)
       end
-      def self.skip_requirement?(file, dependency, skipped_names, root)
+      def self.skip_requirement?(file, dependency, skipped_names, root, sources:, root_sources: nil)
         normalised_name = NameNormaliser.normalise(dependency.name)
         return true if skipped_names.include?(normalised_name)
 
-        source = source_for(file, normalised_name)
-        source ||= source_for(root, normalised_name) if root && root.name != file.name
+        source = source_for(sources, normalised_name)
+        source ||= source_for(T.must(root_sources), normalised_name) if root && root.name != file.name
         return false unless source
 
         workspace_only_source_for?(source, dependency)
       end
 
       sig do
-        params(file: T.nilable(Dependabot::DependencyFile), name: String)
-          .returns(T.nilable(Object))
+        params(
+          file: Dependabot::DependencyFile,
+          dependencies: T::Array[Dependabot::Python::FileParser::PepDependency],
+          root: T.nilable(Dependabot::DependencyFile)
+        ).returns(T::Array[Dependabot::Python::FileParser::PepDependency])
       end
-      def self.source_for(file, name)
-        return unless file
+      def self.filter_requirements(file, dependencies, root: nil)
+        own_sources = sources(file)
+        root_sources = root && root.name != file.name ? sources(root) : own_sources
+        unresolved_names = skipped_names(
+          file,
+          sources: own_sources,
+          root: root,
+          root_sources: root_sources
+        )
+        skipped = unresolved_names.map { |name| NameNormaliser.normalise(name) }
 
-        sources(file).find { |source_name, _value| NameNormaliser.normalise(source_name) == name }&.last
+        dependencies.reject do |dependency|
+          skip_requirement?(
+            file,
+            dependency,
+            skipped,
+            root,
+            sources: own_sources,
+            root_sources: root_sources
+          )
+        end
+      end
+
+      sig do
+        params(
+          manifest_files: T::Array[Dependabot::DependencyFile],
+          dependency_name: String,
+          source_path: T.nilable(String),
+          lockfile: Dependabot::DependencyFile,
+          sources_by_file: T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]]
+        ).returns(T::Boolean)
+      end
+      def self.workspace_checkout?(manifest_files, dependency_name, source_path, lockfile, sources_by_file)
+        normalised_name = NameNormaliser.normalise(dependency_name)
+        sources_for_name = manifest_files.filter_map do |file|
+          file_sources = sources_by_file[file]
+          source_for(file_sources, normalised_name) if file_sources
+        end
+        return false unless sources_for_name.any? do |source|
+          source_entries(source).any? { |entry| workspace_source?(entry["workspace"]) }
+        end
+        return true unless source_path
+
+        manifest_files.none? do |file|
+          file_sources = sources_by_file[file]
+          config = source_for(file_sources, normalised_name) if file_sources
+          path_source_matches?(file, config, source_path, lockfile)
+        end
+      end
+
+      sig do
+        params(sources: T::Hash[String, Object], name: String).returns(T.nilable(Object))
+      end
+      def self.source_for(sources, name)
+        sources.find { |source_name, _value| NameNormaliser.normalise(source_name) == name }&.last
       end
 
       sig do
@@ -122,18 +185,23 @@ module Dependabot
         ).returns(T::Boolean)
       end
       def self.source_entry_matches_requirement?(entry, dependency)
-        return false if entry.key?("group") && entry["group"] != dependency.requirement_type
-        return false if entry.key?("extra") && entry["extra"] != dependency.optional_dependency_group
+        return false if entry.key?("group") && !selector_matches?(entry["group"], dependency.dependency_group)
+        return false if entry.key?("extra") && !selector_matches?(entry["extra"], dependency.optional_dependency_group)
 
         source_marker = entry["marker"]
         requirement_marker = dependency.markers
         return true unless entry.key?("marker")
         return false unless source_marker.is_a?(String) && requirement_marker
 
-        source_marker.tr("'", '"') == requirement_marker.tr("'", '"')
+        source_marker == requirement_marker
       end
 
-      private_class_method :source_for, :workspace_only_source_for?, :source_entry_matches_requirement?
+      sig { params(source_selector: Object, requirement_group: T.nilable(String)).returns(T::Boolean) }
+      def self.selector_matches?(source_selector, requirement_group)
+        return false unless source_selector.is_a?(String) && requirement_group
+
+        NameNormaliser.normalise(source_selector) == NameNormaliser.normalise(requirement_group)
+      end
 
       # The names sourced only from a workspace, either this one (`workspace = true`) or another one
       # given by path. uv builds those from a checkout, never from an index. Where an index is also
@@ -178,6 +246,40 @@ module Dependabot
         value == true || (value.is_a?(String) && !value.empty?)
       end
 
+      sig { params(config: Object).returns(T::Array[T::Hash[String, Object]]) }
+      def self.source_entries(config)
+        entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
+        entries.grep(Hash)
+      end
+
+      sig do
+        params(
+          file: Dependabot::DependencyFile,
+          config: T.nilable(Object),
+          source_path: String,
+          lockfile: Dependabot::DependencyFile
+        ).returns(T::Boolean)
+      end
+      def self.path_source_matches?(file, config, source_path, lockfile)
+        return false unless config
+
+        source_entries(config).any? do |entry|
+          path = entry["path"]
+          path.is_a?(String) &&
+            File.expand_path(path, File.dirname(file.name)) ==
+              File.expand_path(source_path, File.dirname(lockfile.name))
+        end
+      end
+
+      private_class_method(
+        :source_for,
+        :workspace_only_source_for?,
+        :source_entry_matches_requirement?,
+        :selector_matches?,
+        :source_entries,
+        :path_source_matches?
+      )
+
       # The manifest's [tool.uv.sources] table, keyed by name as written.
       sig { params(file: Dependabot::DependencyFile).returns(T::Hash[String, Object]) }
       def self.sources(file)
@@ -194,7 +296,46 @@ module Dependabot
           name = T.cast(raw_name, Object)
           result[name] = T.cast(config, Object) if name.is_a?(String)
         end
-        result
+        canonicalize_source_markers(result)
+      end
+
+      sig { params(sources: T::Hash[String, Object]).returns(T::Hash[String, Object]) }
+      def self.canonicalize_source_markers(sources)
+        entries = sources.values.flat_map { |config| source_entries(config) }
+        markers = entries.filter_map do |entry|
+          marker = entry["marker"]
+          marker if marker.is_a?(String)
+        end
+        return sources if markers.empty?
+
+        normalized_markers = normalize_markers(markers)
+        marker_index = 0
+        entries.each do |entry|
+          next unless entry["marker"].is_a?(String)
+
+          entry["marker"] = T.must(normalized_markers[marker_index])
+          marker_index += 1
+        end
+        sources
+      end
+
+      sig { params(markers: T::Array[String]).returns(T::Array[String]) }
+      def self.normalize_markers(markers)
+        result = SharedHelpers.run_helper_subprocess(
+          command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
+          function: "normalize_markers",
+          args: [markers]
+        )
+        unless valid_marker_result?(result, markers.length)
+          raise TypeError, "Normalized uv source markers must be strings"
+        end
+
+        T.cast(result, T::Array[String])
+      end
+
+      sig { params(result: Object, marker_count: Integer).returns(T::Boolean) }
+      def self.valid_marker_result?(result, marker_count)
+        result.is_a?(Array) && result.length == marker_count && result.all?(String)
       end
 
       # The entries of `sources` this file can rewrite. Reporting a moved ref for one it cannot reach
