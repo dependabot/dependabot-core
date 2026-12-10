@@ -601,13 +601,13 @@ RSpec.describe Dependabot::Gradle::FileFetcher do
         before do
           stub_content_request("?ref=sha", "contents_java_with_settings.json")
           stub_content_request("settings.gradle?ref=sha", "contents_java_settings_1_included_build.json")
-          stub_content_request("build.gradle?ref=sha", "contents_java_buildfile_with_script_plugins.json")
+          stub_content_request("build.gradle?ref=sha", "contents_java_buildfile.json")
           stub_no_content_request("gradle.lockfile?ref=sha")
           stub_content_request("gradle/dependencies.gradle?ref=sha", "contents_java_simple_settings.json")
           stub_content_request("app/build.gradle?ref=sha", "contents_java_basic_buildfile.json")
           stub_no_content_request("app/gradle.lockfile?ref=sha")
           stub_content_request("included?ref=sha", "contents_java.json")
-          stub_content_request("included/build.gradle?ref=sha", "contents_java_buildfile_with_script_plugins.json")
+          stub_content_request("included/build.gradle?ref=sha", "contents_java_buildfile.json")
           stub_no_content_request("included/gradle.lockfile?ref=sha")
           stub_content_request("included/gradle/dependencies.gradle?ref=sha", "contents_java_simple_settings.json")
           stub_no_wrapper_files("included/")
@@ -694,7 +694,7 @@ RSpec.describe Dependabot::Gradle::FileFetcher do
     before do
       stub_no_content_request("gradle?ref=sha")
       stub_content_request("?ref=sha", "contents_java.json")
-      stub_content_request("build.gradle?ref=sha", "contents_java_buildfile_with_script_plugins.json")
+      stub_content_request("build.gradle?ref=sha", "contents_java_buildfile.json")
       stub_content_request("gradle/dependencies.gradle?ref=sha", "contents_java_simple_settings.json")
       stub_no_wrapper_files
     end
