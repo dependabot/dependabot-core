@@ -324,6 +324,7 @@ module Dependabot
             raise Dependabot::UpdateNotPossible, [dependency.name] unless security_fix
           end
 
+          applied_security_fixes << security_fix.version
           return ref_for_release(security_fix.details, current_ref: current_ref)
         end
 
@@ -343,22 +344,32 @@ module Dependabot
       def applied_security_fix_version
         return unless vulnerable?
 
-        combined_version_for_requirements(updated_requirements)
+        applied_security_fixes.clear
+        combined_version_for_requirements(updated_requirements + applied_security_fixes)
       rescue Dependabot::UpdateNotPossible
         nil
       end
 
       sig do
-        params(requirements: T::Array[Dependabot::DependencyRequirement])
+        params(requirements: T::Array[T.any(Dependabot::DependencyRequirement, Dependabot::Version)])
           .returns(T.nilable(Dependabot::Version))
       end
       def combined_version_for_requirements(requirements)
         requirements.filter_map do |requirement|
-          ref = requirement.source_string("ref")
+          ref = if requirement.is_a?(Dependabot::DependencyRequirement)
+                  requirement.source_string("ref")
+                else
+                  requirement
+                end
           next unless ref && version_class.correct?(ref)
 
           version_class.new(ref)
         end.min
+      end
+
+      sig { returns(T::Array[Dependabot::Version]) }
+      def applied_security_fixes
+        @applied_security_fixes ||= T.let([], T.nilable(T::Array[Dependabot::Version]))
       end
 
       # A SHA ending in eight date-like digits also matches the version pattern.

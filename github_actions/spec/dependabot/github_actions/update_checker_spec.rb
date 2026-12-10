@@ -1748,6 +1748,15 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
             .to eq(%w(v2.7.0 v3.6.0))
         end
 
+        context "when SHA pinning is enabled" do
+          let(:options) { { github_actions_pin_to_sha: true } }
+
+          it "reports the selected security fix version instead of the SHA" do
+            expect(checker.lowest_security_fix_version.to_s).to eq("2.7.0")
+            expect(checker.lowest_resolvable_security_fix_version.to_s).to eq("2.7.0")
+          end
+        end
+
         context "when the newer ref is a floating tag" do
           let(:security_advisories) do
             [
