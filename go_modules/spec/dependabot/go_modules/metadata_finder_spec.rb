@@ -91,6 +91,54 @@ RSpec.describe Dependabot::GoModules::MetadataFinder do
       end
     end
 
+    context "when the module path names the repository with a .git suffix" do
+      let(:dependency_name) { "github.com/satori/go.uuid.git/v2" }
+
+      it "reads content without checking visibility" do
+        finder.changelog_url
+        expect(WebMock).not_to have_requested(:get, repo_api_url)
+        expect(WebMock).to have_requested(:get, %r{\A#{Regexp.escape(repo_api_url)}/contents})
+      end
+    end
+
+    context "when the module path names an Azure DevOps repository" do
+      let(:dependency_name) { "dev.azure.com/org/project/repo.git" }
+      let(:azure_repo_api_url) { "https://dev.azure.com/org/project/_apis/git/repositories/repo" }
+
+      before do
+        allow(Dependabot::GoModules::PathConverter)
+          .to receive(:git_url_for_path).and_return("https://dev.azure.com/org/project/_git/repo")
+        stub_request(:get, %r{\A#{Regexp.escape(azure_repo_api_url)}/})
+          .to_return(status: 200, body: { objectId: "abc123", treeEntries: [] }.to_json, headers: json_headers)
+        stub_request(:get, "https://dev.azure.com/org/project/_git/repo/info/refs?service=git-upload-pack")
+          .to_return(status: 404)
+      end
+
+      it "reads content from the repository" do
+        finder.changelog_url
+        expect(WebMock).to have_requested(:get, "#{azure_repo_api_url}/items?path=/")
+      end
+
+      context "when the module path includes the _git segment" do
+        let(:dependency_name) { "dev.azure.com/org/project/_git/repo.git" }
+
+        it "reads content from the repository" do
+          finder.changelog_url
+          expect(WebMock).to have_requested(:get, "#{azure_repo_api_url}/items?path=/")
+        end
+      end
+    end
+
+    context "when the module path's host ends in .git" do
+      let(:dependency_name) { "github.com.git/satori/go.uuid" }
+
+      it "checks visibility before reading content" do
+        finder.changelog_url
+        expect(WebMock).to have_requested(:get, repo_api_url)
+        expect(WebMock).not_to have_requested(:get, %r{\A#{Regexp.escape(repo_api_url)}/})
+      end
+    end
+
     context "when a vanity import path resolves to a private repository" do
       let(:dependency_name) { "example.com/uuid" }
 

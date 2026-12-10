@@ -7,6 +7,7 @@ require "spec_helper"
 require "dependabot/dependency"
 require "dependabot/swift/metadata_finder"
 require_common_spec "metadata_finders/shared_examples_for_metadata_finders"
+require_common_spec "metadata_finders/shared_examples_for_package_metadata_sources"
 
 RSpec.describe Dependabot::Swift::MetadataFinder do
   let(:finder) do
@@ -74,4 +75,14 @@ RSpec.describe Dependabot::Swift::MetadataFinder do
       end
     end
   end
+
+  it_behaves_like "a metadata finder with package metadata and manifest sources",
+                  package_manager: "swift",
+                  package_metadata_source: { type: "registry" },
+                  manifest_source: {
+                    type: "git",
+                    url: "https://github.com/example-org/example-package",
+                    branch: nil,
+                    ref: "main"
+                  }
 end
