@@ -727,6 +727,211 @@ RSpec.describe Dependabot::Docker::FileParser do
         end
       end
     end
+
+    context "with global ARG defaults" do
+      def reported(body)
+        file = Dependabot::DependencyFile.new(name: "Dockerfile", content: body)
+        described_class.new(dependency_files: [file], source: source).parse.map do |dependency|
+          [dependency.name, dependency.version, dependency.requirements]
+        end
+      end
+
+      def expect_reported(cases)
+        expect(cases.transform_values { |body, _| reported(body) }).to eq(
+          cases.transform_values do |_, expected|
+            expected.map do |name, version, image_sources|
+              requirements = [image_sources].flatten.map do |image_source|
+                { requirement: nil, groups: [], file: "Dockerfile", source: image_source }
+              end
+              [name, version, requirements]
+            end
+          end
+        )
+      end
+
+      it "reports nothing for ARG references while the experiment is off" do
+        expect(reported("ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:17.04\n")).to be_empty
+      end
+
+      context "when the experiment is on" do
+        before { Dependabot::Experiments.register(:docker_global_args, true) }
+
+        it "reports the images it can write updates back for" do
+          digest = "2695d3e10e69cc500a16eae6d6629c803c43ab075fa5ce60813a0fc49c47e859"
+          expect_reported(
+            {
+              "a registry prefix" => [
+                "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:18.04@sha256:#{digest}\n",
+                [["ubuntu", "18.04", { tag: "18.04", digest: digest }]]
+              ],
+              "a private registry in a bare reference" => [
+                "ARG REGISTRY=registry-host.io:5000\nFROM $REGISTRY/myreg/ubuntu:17.04\n",
+                [["myreg/ubuntu", "17.04", { registry: "registry-host.io:5000", tag: "17.04" }]]
+              ],
+              "a registry ARG shared by two images" => [
+                "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:17.04\nFROM ${REGISTRY}/python:3.12\n",
+                [["ubuntu", "17.04", { tag: "17.04" }], ["python", "3.12", { tag: "3.12" }]]
+              ],
+              "the version in an ARG" => [
+                "ARG NODE_VERSION=14.20\nFROM node:${NODE_VERSION}-alpine as code\n",
+                [["node", "14.20-alpine", { tag: "14.20-alpine" }]]
+              ],
+              "a quoted default" => [
+                "ARG NODE_VERSION=\"24.22.1-alpine3.23\"\nFROM node:${NODE_VERSION}\n",
+                [["node", "24.22.1-alpine3.23", { tag: "24.22.1-alpine3.23" }]]
+              ],
+              "an ARG redeclared with a new default, then without one" => [
+                "ARG TAG=17.04\nARG TAG=17.10\nARG TAG\nFROM ubuntu:${TAG}\n",
+                [["ubuntu", "17.10", { tag: "17.10" }]]
+              ],
+              "one ARG for several stages of the same image" => [
+                "ARG FROM_IMAGE=osrf/ros2:testing-20210605003201\nFROM $FROM_IMAGE AS cacher\nFROM $FROM_IMAGE\n",
+                [["osrf/ros2", "testing-20210605003201", { tag: "testing-20210605003201" }]]
+              ],
+              "lowercase instructions" => [
+                "arg TAG=17.04\nfrom ubuntu:${TAG}\n",
+                [["ubuntu", "17.04", { tag: "17.04" }]]
+              ],
+              "a build platform placeholder" => [
+                "ARG NODE_VERSION=10-alpine\nFROM --platform=$BUILDPLATFORM node:${NODE_VERSION}\n",
+                [["node", "10-alpine", { tag: "10-alpine", platform: "$BUILDPLATFORM" }]]
+              ],
+              "a continued RUN line that starts with from" => [
+                "ARG VERSION=3.12\nFROM python:${VERSION}\nRUN python -c \"\\\nfrom os import path; \\\n" \
+                "print(path)\"\n",
+                [["python", "3.12", { tag: "3.12" }]]
+              ],
+              "a commented-out ARG" => [
+                "ARG REGISTRY=docker.io\n#ARG REGISTRY=mirror.example/docker.io\nFROM ${REGISTRY}/ubuntu:17.04\n",
+                [["ubuntu", "17.04", { tag: "17.04" }]]
+              ],
+              "digits in a suffix after the version" => [
+                "ARG NODE_VERSION=20.10.0\nFROM node:${NODE_VERSION}-alpine3.20\n",
+                [["node", "20.10.0-alpine3.20", { tag: "20.10.0-alpine3.20" }]]
+              ],
+              "text before the version digits" => [
+                "ARG HUGO_VERSION=0.168.0\nFROM ghcr.io/gohugoio/hugo:v${HUGO_VERSION}\n",
+                [["gohugoio/hugo", "v0.168.0", { registry: "ghcr.io", tag: "v0.168.0" }]]
+              ],
+              "one image in two stages, one with a platform" => [
+                "ARG NODE_VERSION=14\nFROM --platform=$BUILDPLATFORM node:${NODE_VERSION} AS build\n" \
+                "FROM node:${NODE_VERSION}\n",
+                [["node", "14", [{ tag: "14", platform: "$BUILDPLATFORM" }, { tag: "14" }]]]
+              ],
+              "a comment ending in a backslash before the first FROM" => [
+                "#   docker build \\\n#     --build-arg TAG=17.10 .\nARG TAG=17.04\nFROM ubuntu:${TAG}\n",
+                [["ubuntu", "17.04", { tag: "17.04" }]]
+              ]
+            }
+          )
+        end
+
+        it "skips the images it cannot write updates back for and reports the rest" do
+          expect_reported(
+            {
+              "an ARG declared after the first FROM" => [
+                "FROM ubuntu:17.04 AS base\nARG PYTHON_VERSION=3.12\nFROM python:${PYTHON_VERSION}\n",
+                [["ubuntu", "17.04", { tag: "17.04" }]]
+              ],
+              "a version split over two ARGs" => [
+                "ARG MAJOR=14\nARG MINOR=19\nFROM node:${MAJOR}.${MINOR}\n",
+                []
+              ],
+              "a version ARG shared with another image" => [
+                "ARG VERSION=3.12\nFROM python:${VERSION}\nFROM my-fork/python:${VERSION}\n",
+                []
+              ],
+              "a version ARG used with a modifier by another image" => [
+                "ARG VERSION=3.12\nFROM python:${VERSION} AS build\nFROM my-fork/python:${VERSION:-3.11} AS runtime\n",
+                []
+              ],
+              "a version ARG in the platform of another FROM line" => [
+                "ARG V=14\nFROM node:${V}\nFROM --platform=$V alpine:3.19\n",
+                [["alpine", "3.19", { tag: "3.19", platform: "$V" }]]
+              ],
+              "a version ARG in the default of another global ARG" => [
+                "ARG VERSION=3.12\nARG FORK=my-fork/python:${VERSION}\nFROM python:${VERSION}\nFROM ${FORK}\n",
+                []
+              ],
+              "a version ARG shared with another image on a continued FROM line" => [
+                "ARG VERSION=3.12\nFROM python:${VERSION} AS build\n" \
+                "FROM --platform=linux/amd64 \\\n    my-fork/python:${VERSION} AS runtime\n",
+                []
+              ],
+              "a version ARG shared by a pinned and an unpinned image" => [
+                "ARG GO_VERSION=1.25.6\nFROM golang:${GO_VERSION}@sha256:#{'a' * 64} AS build\n" \
+                "FROM golang:${GO_VERSION}\n",
+                []
+              ],
+              "a version ARG that is also part of the image name" => [
+                "ARG PY=3\nFROM ghcr.io/org/python${PY}:${PY}\n",
+                []
+              ],
+              "a reference without a default after the version" => [
+                "ARG NODE_VERSION=14.19\nARG VARIANT\nFROM node:${NODE_VERSION}${VARIANT}\n",
+                []
+              ],
+              "a registry the parser would read as the image name" => [
+                "ARG REGISTRY=localhost:5000\nFROM ${REGISTRY}/app:1.0\n",
+                []
+              ],
+              "an ARG redeclared in a form that is not supported" => [
+                "ARG TAG=17.04\nARG TAG=17.10 OTHER=1\nFROM ubuntu:${TAG}\n",
+                []
+              ],
+              "an ARG redeclared on a continued line" => [
+                "ARG NODE_VERSION=14.19\nARG REGISTRY=docker.io \\\n    NODE_VERSION=16.0\nFROM node:${NODE_VERSION}\n",
+                []
+              ],
+              "an escape directive" => [
+                "# escape=`\nARG NODE_VERSION=14.19\nFROM node:${NODE_VERSION}\n",
+                []
+              ],
+              "a commit hash without digits in an ARG after the version" => [
+                "ARG SHA=gabcdefa\nFROM img:v3.10.0-169-${SHA}\n",
+                [["img", "v3.10.0-169-", { tag: "v3.10.0-169-" }]]
+              ],
+              "a digest split between the FROM line and an ARG" => [
+                "ARG DIGEST=#{'a' * 64}\nFROM node:14@sha256:${DIGEST}\n",
+                [["node", "14", { tag: "14" }]]
+              ]
+            }
+          )
+        end
+
+        it "skips unpinned images with a tag from an ARG while digests are pinned" do
+          Dependabot::Experiments.register(:docker_pin_digests, true)
+          digest = "2695d3e10e69cc500a16eae6d6629c803c43ab075fa5ce60813a0fc49c47e859"
+          expect_reported(
+            {
+              "a version in an ARG" => ["ARG NODE_VERSION=20\nFROM node:${NODE_VERSION}-alpine\n", []],
+              "the whole image in an ARG" => ["ARG BASE=ubuntu:22.04\nFROM $BASE\n", []],
+              "a version in an ARG, already pinned" => [
+                "ARG NODE_VERSION=20\nFROM node:${NODE_VERSION}@sha256:#{digest}\n",
+                [["node", "20", { tag: "20", digest: digest }]]
+              ],
+              "a registry in an ARG" => [
+                "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:22.04\n",
+                [["ubuntu", "22.04", { tag: "22.04" }]]
+              ]
+            }
+          )
+        end
+
+        it "logs why it leaves a FROM line as written" do
+          allow(Dependabot.logger).to receive(:info)
+          reported("ARG VERSION=3.12\nFROM python:${VERSION}\nFROM my-fork/python:${VERSION}\nFROM ${OTHER}\n")
+          expect(Dependabot.logger).to have_received(:info).with(
+            "Not substituting global ARGs on line 2 of /Dockerfile: " \
+            "an ARG in its version or digest is also used elsewhere"
+          )
+          expect(Dependabot.logger).to have_received(:info).with(
+            "Not substituting global ARGs on line 4 of /Dockerfile: " \
+            "it uses no global ARG with a default that can be substituted"
+          )
+        end
+      end
+    end
   end
 
   describe "YAML parse" do
