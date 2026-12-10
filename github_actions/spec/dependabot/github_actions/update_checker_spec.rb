@@ -622,13 +622,18 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
 
         before do
-          # Stub commit_metadata_details to return a date outside cooldown
+          # Stub the branch-head date to return an old date (outside cooldown)
           finder = checker.send(:latest_version_finder)
-          allow(finder).to receive(:commit_metadata_details).and_return("2022-06-01T00:00:00+00:00")
+          allow(finder).to receive(:fetch_date_from_git)
+            .with(nil, commit_sha: latest_commit_in_main)
+            .and_return("2022-06-01T00:00:00+00:00")
         end
 
         it "returns the expected value" do
           expect(latest_version).to eq(latest_commit_in_main)
+          expect(checker.send(:latest_version_finder))
+            .to have_received(:fetch_date_from_git).with(nil, commit_sha: latest_commit_in_main).once
+          expect(a_request(:get, service_pack_url)).to have_been_made.once
         end
       end
 
@@ -674,13 +679,18 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
 
         before do
-          # Stub commit_metadata_details to return a date outside cooldown
+          # Stub the branch-head date to return an old date (outside cooldown)
           finder = checker.send(:latest_version_finder)
-          allow(finder).to receive(:commit_metadata_details).and_return("2022-06-01T00:00:00+00:00")
+          allow(finder).to receive(:fetch_date_from_git)
+            .with(nil, commit_sha: latest_commit_in_devel)
+            .and_return("2022-06-01T00:00:00+00:00")
         end
 
         it "returns the expected value" do
           expect(latest_version).to eq(latest_commit_in_devel)
+          expect(checker.send(:latest_version_finder))
+            .to have_received(:fetch_date_from_git).with(nil, commit_sha: latest_commit_in_devel).once
+          expect(a_request(:get, service_pack_url)).to have_been_made.once
         end
       end
 
@@ -1061,6 +1071,13 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         it "reuses one clone for both branch lookups" do
           expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
+          expect(clone_urls).to eq(["https://github.com/actions/checkout"])
+        end
+
+        it "reuses its branch checkout between latest_version and updated_requirements" do
+          checker.latest_version
+          expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
+
           expect(clone_urls).to eq(["https://github.com/actions/checkout"])
         end
 
