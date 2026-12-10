@@ -160,6 +160,13 @@ module Dependabot
           )
         end
 
+        sig { params(source_checker: Dependabot::GitCommitChecker).returns(T.nilable(Dependabot::GitTagDetails)) }
+        def latest_version_tag_for_pinned_sha_respecting_cooldown(source_checker)
+          return unless source_checker.local_tag_for_pinned_sha
+
+          latest_version_tag_respecting_cooldown
+        end
+
         sig { override.returns(T.nilable(String)) }
         def cooldown_source_url
           @git_helper.git_commit_checker.dependency_source_details&.url

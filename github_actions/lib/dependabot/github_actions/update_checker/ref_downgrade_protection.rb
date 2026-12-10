@@ -148,7 +148,7 @@ module Dependabot
           ).void
         end
         def remember_selected_sha_release_version(source_checker, finder, git_source, commit_sha)
-          return unless source_checker.pinned_ref_looks_like_commit_sha?
+          return unless source_checker.local_tag_for_pinned_sha
 
           release = finder.latest_version_tag_respecting_cooldown
           return unless release && release.commit_sha == commit_sha

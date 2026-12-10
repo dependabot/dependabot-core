@@ -997,6 +997,34 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
       end
 
+      context "when the SHA commit is not tagged" do
+        let(:second_ref) { first_ref }
+        let(:second_head) { first_head }
+        let(:clone_calls) { [] }
+
+        before do
+          allow(Dependabot::GitCommitChecker).to receive(:new).and_wrap_original do |method, **kwargs|
+            instance = method.call(**kwargs)
+            allow(instance).to receive_messages(
+              head_commit_for_pinned_ref: nil,
+              head_commit_for_local_branch: first_head
+            )
+            instance
+          end
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |url:, path:, **_options|
+            clone_calls << url
+            FileUtils.mkdir_p(path)
+          end
+          allow(Dependabot::GithubActions::ContainingBranchFinder).to receive(:find).and_return("main")
+        end
+
+        it "looks up the branch head with one clone" do
+          updated_requirements
+
+          expect(clone_calls).to contain_exactly("https://github.com/actions/checkout")
+        end
+      end
+
       context "when the branch commit date lookup fails" do
         let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
 

@@ -310,7 +310,7 @@ module Dependabot
         if source_git_commit_checker.pinned_ref_looks_like_commit_sha? &&
            (new_commit_sha = latest_commit_sha(source_git_commit_checker, finder, git_source))
           if dependency.requirements.length > 1 &&
-             (new_tag = finder.latest_version_tag_respecting_cooldown) &&
+             (new_tag = finder.latest_version_tag_for_pinned_sha_respecting_cooldown(source_git_commit_checker)) &&
              release_would_downgrade_ref?(source_git_commit_checker, git_source, new_tag)
             return current_ref
           end
