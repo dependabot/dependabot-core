@@ -1,6 +1,55 @@
 {
-  "require": {
-      "erusev/parsedown": "^1.6.0",
-      "illuminate/support": "^6.0.0"
-  }
+    "license": "MIT",
+    "require": {
+        "example/root-package": "^1.0.0"
+    },
+    "repositories": [
+        {
+            "type": "package",
+            "package": [
+                {
+                    "name": "example/root-package",
+                    "version": "1.0.0",
+                    "type": "metapackage",
+                    "require": {
+                        "example/transitive-package": "^1.0.0"
+                    }
+                },
+                {
+                    "name": "example/root-package",
+                    "version": "1.1.0",
+                    "type": "metapackage",
+                    "require": {
+                        "example/transitive-package": "^1.0.0"
+                    }
+                },
+                {
+                    "name": "example/root-package",
+                    "version": "1.2.0",
+                    "type": "metapackage",
+                    "require": {
+                        "example/transitive-package": "^2.0.0"
+                    }
+                },
+                {
+                    "name": "example/transitive-package",
+                    "version": "1.0.0",
+                    "type": "metapackage"
+                },
+                {
+                    "name": "example/transitive-package",
+                    "version": "1.1.0",
+                    "type": "metapackage"
+                },
+                {
+                    "name": "example/transitive-package",
+                    "version": "2.0.0",
+                    "type": "metapackage"
+                }
+            ]
+        },
+        {
+            "packagist.org": false
+        }
+    ]
 }
