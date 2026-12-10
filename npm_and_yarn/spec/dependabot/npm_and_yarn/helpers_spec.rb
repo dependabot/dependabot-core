@@ -383,6 +383,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         end
 
         before do
+          allow(ENV).to receive(:key?).and_call_original
+          allow(ENV).to receive(:key?).with("COREPACK_INTEGRITY_KEYS").and_return(false)
           described_class.credentials = [
             Dependabot::Credential.new(
               "type" => "npm_registry",
