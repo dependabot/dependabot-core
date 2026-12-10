@@ -6,6 +6,7 @@ require "sorbet-runtime"
 require "dependabot/dependency"
 require "dependabot/dependency_group"
 require "dependabot/utils"
+require "dependabot/updater/update_type_helper"
 
 module Dependabot
   class Updater
@@ -18,6 +19,7 @@ module Dependabot
     # The caller supplies the "requirements to unlock" calculation as a block so it is only performed for
     # the ecosystems that need it, since it is an expensive operation.
     class SemverGroupingRules
+      include UpdateTypeHelper
       extend T::Sig
 
       sig { params(job: Dependabot::Job).void }
@@ -65,6 +67,9 @@ module Dependabot
         return update_types.include?("major") if T.must(latest[:major]) > T.must(current[:major])
         return update_types.include?("minor") if T.must(latest[:minor]) > T.must(current[:minor])
         return update_types.include?("patch") if T.must(latest[:patch]) > T.must(current[:patch])
+        if current == latest && extra_segment_update?(version, latest_version)
+          return update_types.include?("patch")
+        end
 
         # some ecosystems don't do semver exactly, so anything lower gets individual for now
         false
