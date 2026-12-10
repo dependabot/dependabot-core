@@ -19,6 +19,40 @@ module Dependabot
         private
 
         sig do
+          params(requirements: T::Array[T.any(Dependabot::DependencyRequirement, Dependabot::Version)])
+            .returns(T.nilable(Dependabot::Version))
+        end
+        def combined_version_for_requirements(requirements)
+          requirements.filter_map do |requirement|
+            ref = if requirement.is_a?(Dependabot::DependencyRequirement)
+                    requirement.source_string("ref")
+                  else
+                    requirement
+                  end
+            next unless ref && version_class.correct?(ref)
+
+            version_class.new(ref)
+          end.min
+        end
+
+        # A ref that would be downgraded by the dependency-wide fix moves to its own
+        # newer fix, so report the combined version of all resulting requirements.
+        sig { returns(T.nilable(Dependabot::Version)) }
+        def applied_security_fix_version
+          return unless vulnerable? && T.must(latest_version_finder).lowest_security_fix_release
+
+          applied_security_fixes.clear
+          combined_version_for_requirements(updated_requirements + applied_security_fixes)
+        rescue Dependabot::UpdateNotPossible
+          nil
+        end
+
+        sig { returns(T::Array[Dependabot::Version]) }
+        def applied_security_fixes
+          @applied_security_fixes ||= T.let([], T.nilable(T::Array[Dependabot::Version]))
+        end
+
+        sig do
           params(
             source_checker: Dependabot::GitCommitChecker,
             current_ref: T.nilable(String),

@@ -253,10 +253,11 @@ module Dependabot
       def latest_commit_for_pinned_ref(source_checker)
         source_details = source_checker.dependency_source_details
         cache_key = [source_details&.url, source_details&.ref]
-        cache = T.let(
-          @latest_commit_for_pinned_ref ||= {},
-          T::Hash[T::Array[T.nilable(String)], T.nilable(String)]
+        @latest_commit_for_pinned_ref ||= T.let(
+          {},
+          T.nilable(T::Hash[T::Array[T.nilable(String)], T.nilable(String)])
         )
+        cache = @latest_commit_for_pinned_ref
         return cache.fetch(cache_key) if cache.key?(cache_key)
 
         cache[cache_key] = T.let(
@@ -346,41 +347,6 @@ module Dependabot
         return current_ref if release_downgrades_ref?(source_checker, current_ref, latest_tag)
 
         ref_for_release(latest_tag, current_ref: current_ref)
-      end
-
-      # A ref that would be downgraded by the dependency-wide fix moves to its own, newer
-      # fix instead, so report the lowest fix the refs actually move to, as the refs'
-      # combined version would be.
-      sig { returns(T.nilable(Dependabot::Version)) }
-      def applied_security_fix_version
-        return unless vulnerable? && T.must(latest_version_finder).lowest_security_fix_release
-
-        applied_security_fixes.clear
-        combined_version_for_requirements(updated_requirements + applied_security_fixes)
-      rescue Dependabot::UpdateNotPossible
-        nil
-      end
-
-      sig do
-        params(requirements: T::Array[T.any(Dependabot::DependencyRequirement, Dependabot::Version)])
-          .returns(T.nilable(Dependabot::Version))
-      end
-      def combined_version_for_requirements(requirements)
-        requirements.filter_map do |requirement|
-          ref = if requirement.is_a?(Dependabot::DependencyRequirement)
-                  requirement.source_string("ref")
-                else
-                  requirement
-                end
-          next unless ref && version_class.correct?(ref)
-
-          version_class.new(ref)
-        end.min
-      end
-
-      sig { returns(T::Array[Dependabot::Version]) }
-      def applied_security_fixes
-        @applied_security_fixes ||= T.let([], T.nilable(T::Array[Dependabot::Version]))
       end
 
       # A SHA ending in eight date-like digits also matches the version pattern.

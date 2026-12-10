@@ -187,7 +187,6 @@ module Dependabot
             T.must(package_details_fetcher).lowest_security_fix_version_tags,
             T.nilable(T::Array[Dependabot::GithubActions::Package::ReleaseCandidate])
           )
-          T.must(@available_security_fix_releases)
         end
 
         sig { returns(T.nilable(Dependabot::GitTagDetails)) }

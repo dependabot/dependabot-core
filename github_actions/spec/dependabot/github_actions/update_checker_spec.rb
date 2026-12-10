@@ -172,10 +172,12 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
 
         before do
-          allow(checker).to receive(:vulnerable?).and_return(true)
-          allow(checker).to receive(:latest_version).and_return(Dependabot::GithubActions::Version.new("3"))
-          allow(checker).to receive(:lowest_security_fix_version).and_return(Dependabot::GithubActions::Version.new("3"))
-          allow(checker).to receive(:updated_requirements).and_return(updated_requirements)
+          allow(checker).to receive_messages(
+            vulnerable?: true,
+            latest_version: Dependabot::GithubActions::Version.new("3"),
+            lowest_security_fix_version: Dependabot::GithubActions::Version.new("3"),
+            updated_requirements: updated_requirements
+          )
         end
 
         it "allows the security update and preserves the combined version" do
@@ -1953,10 +1955,12 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
               body: body,
               headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
             )
-            allow(checker).to receive(:latest_version_finder).and_return(latest_finder)
-            allow(checker).to receive(:build_latest_version_finder).and_return(per_ref_finder)
-            allow(checker).to receive(:git_metadata_fetcher).and_return(git_metadata_fetcher)
-            allow(checker).to receive(:vulnerable?).and_return(true)
+            allow(checker).to receive_messages(
+              latest_version_finder: latest_finder,
+              build_latest_version_finder: per_ref_finder,
+              git_metadata_fetcher: git_metadata_fetcher,
+              vulnerable?: true
+            )
           end
 
           it "continues after rejecting the floating v3 tag that resolves to a vulnerable release" do

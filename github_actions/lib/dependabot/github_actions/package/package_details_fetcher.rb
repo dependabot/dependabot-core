@@ -51,6 +51,10 @@ module Dependabot
           @ignored_versions = ignored_versions
           @security_advisories = security_advisories
           @git_metadata_fetcher = git_metadata_fetcher
+          @lowest_security_fix_version_tags = T.let(
+            nil,
+            T.nilable(T::Array[ReleaseCandidate])
+          )
 
           @git_helper = T.let(git_helper, Dependabot::GithubActions::Helpers::Githelper)
         end
@@ -122,8 +126,9 @@ module Dependabot
                 find_secure_versions(tags)
               end
             end,
-            T::Array[ReleaseCandidate]
+            T.nilable(T::Array[ReleaseCandidate])
           )
+          @lowest_security_fix_version_tags
         end
 
         sig { returns(T.nilable(Dependabot::GitTagDetails)) }
