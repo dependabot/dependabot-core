@@ -109,6 +109,49 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
   end
 
+  describe "with another exact pin in the same constraints file" do
+    subject(:latest_resolvable_version) { resolver.latest_resolvable_version }
+
+    let(:dependency_files) { [pyproject_file, constraints_file, python_version_file] }
+    let(:pyproject_file) do
+      Dependabot::DependencyFile.new(
+        name: "pyproject.toml",
+        content: "[project]\nname = \"example\"\nversion = \"0.1.0\"\ndependencies = [\"requests\"]\n"
+      )
+    end
+    let(:constraints_file) do
+      Dependabot::DependencyFile.new(
+        name: "constraints.txt",
+        content: "requests==2.31.0 \\\n    --hash=sha256:abc\n    # via example\ndjango==1.2.4\n    # via requests\n"
+      )
+    end
+    let(:dependency_requirements) do
+      [{ file: "constraints.txt", requirement: "==1.2.4", groups: [], source: nil }]
+    end
+    let(:requires_dist) { ["django==1.2.4", "idna<4,>=2.5"] }
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
+        .to_return(status: 200, body: { info: { requires_dist: requires_dist } }.to_json)
+    end
+
+    it "does not propose a version the pinned package does not allow" do
+      expect(latest_resolvable_version).to be_nil
+    end
+
+    context "when the pinned package metadata uses parenthesized requirements" do
+      let(:requires_dist) { ["django (<2)"] }
+
+      it { is_expected.to be_nil }
+    end
+
+    context "when the pinned package allows the latest version" do
+      let(:requires_dist) { ["django>=1.2"] }
+
+      it { is_expected.to eq(Gem::Version.new("3.2.4")) }
+    end
+  end
+
   describe "#latest_resolvable_version_with_no_unlock" do
     subject { resolver.latest_resolvable_version_with_no_unlock }
 
