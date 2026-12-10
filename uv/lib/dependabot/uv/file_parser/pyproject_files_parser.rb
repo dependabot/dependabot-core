@@ -30,7 +30,7 @@ module Dependabot
         UNSUPPORTED_DEPENDENCY_TYPES = %w(git path url).freeze
 
         sig { params(dependency_files: T::Array[Dependabot::DependencyFile], source_tables: SourcesTable::Cache).void }
-        def initialize(dependency_files:, source_tables:)
+        def initialize(dependency_files:, source_tables: {}.compare_by_identity)
           @dependency_files = dependency_files
           @source_tables = source_tables
           @pyproject_document = T.let(nil, T.nilable(PyprojectDocument))
