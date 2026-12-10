@@ -34,7 +34,8 @@ module Dependabot
             ignored_versions: T::Array[String],
             raise_on_ignored: T::Boolean,
             security_advisories: T::Array[Dependabot::SecurityAdvisory],
-            git_metadata_fetcher: T.nilable(Dependabot::GitMetadataFetcher)
+            git_metadata_fetcher: T.nilable(Dependabot::GitMetadataFetcher),
+            branch_head_cache: T.nilable(T.proc.params(path: String, source_url: String).void)
           ).void
         end
         def initialize(
@@ -43,7 +44,8 @@ module Dependabot
           ignored_versions: [],
           raise_on_ignored: false,
           security_advisories: [],
-          git_metadata_fetcher: nil
+          git_metadata_fetcher: nil,
+          branch_head_cache: nil
         )
           @dependency = dependency
           @credentials = credentials
@@ -51,6 +53,7 @@ module Dependabot
           @ignored_versions = ignored_versions
           @security_advisories = security_advisories
           @git_metadata_fetcher = git_metadata_fetcher
+          @branch_head_cache = branch_head_cache
           @lowest_security_fix_version_tags = T.let(
             nil,
             T.nilable(T::Array[ReleaseCandidate])
@@ -253,6 +256,7 @@ module Dependabot
                   repo_contents_path = File.join(temp_dir, File.basename(source.repo))
 
                   RepositoryCloner.clone(url: T.must(url), path: repo_contents_path)
+                  @branch_head_cache&.call(repo_contents_path, T.must(url))
 
                   Dir.chdir(repo_contents_path) do
                     ref_branch = ContainingBranchFinder.find(

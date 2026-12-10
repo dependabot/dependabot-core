@@ -55,6 +55,38 @@ module Dependabot
           )
         end
 
+        sig { params(path: String, source_url: String).void }
+        def cache_branch_heads_in_repository(path, source_url)
+          return unless dependency.requirements.length > 1
+
+          @latest_commit_for_pinned_ref ||= T.let(
+            {},
+            T.nilable(T::Hash[T::Array[T.nilable(String)], T.nilable(String)])
+          )
+          cache = @latest_commit_for_pinned_ref
+          dependency.requirements.each do |requirement|
+            source = git_source_for(requirement.source_hash)
+            next unless source && source[:url] == source_url
+
+            ref = source[:ref]
+            next unless ref
+
+            source_checker = git_helper.git_commit_checker_for(source)
+            next unless source_checker.pinned_ref_looks_like_commit_sha?
+
+            cache_key = [source_url, ref]
+            next if cache.key?(cache_key)
+
+            cache[cache_key] = T.let(
+              Dir.chdir(path) do
+                branch = ContainingBranchFinder.find(ref)
+                source_checker.head_commit_for_local_branch(branch) if branch
+              end,
+              T.nilable(String)
+            )
+          end
+        end
+
         sig { params(path: String, source_checker: Dependabot::GitCommitChecker).returns(T.nilable(String)) }
         def branch_head_in_repository(path, source_checker)
           Dir.chdir(path) do

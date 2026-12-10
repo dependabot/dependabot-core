@@ -204,7 +204,11 @@ module Dependabot
           ignored_versions: ignored_versions,
           raise_on_ignored: raise_on_ignored,
           cooldown_options: update_cooldown,
-          git_metadata_fetcher: git_metadata_fetcher_for(source_url)
+          git_metadata_fetcher: git_metadata_fetcher_for(source_url),
+          branch_head_cache: T.cast(
+            method(:cache_branch_heads_in_repository).to_proc,
+            T.proc.params(path: String, source_url: String).void
+          )
         )
       end
 
