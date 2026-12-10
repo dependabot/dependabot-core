@@ -15,6 +15,7 @@ module Dependabot
         extend T::Sig
 
         requires_ancestor { Dependabot::GithubActions::UpdateChecker }
+        include FinderCache
 
         private
 
@@ -158,17 +159,6 @@ module Dependabot
             commit_sha,
             release_version_for_downgrade(release)
           )
-        end
-
-        sig { params(source: GitSource, ref: String, commit: String).returns(String) }
-        def branch_commit_after_cooldown(source, ref, commit)
-          @branch_commit_cooldowns ||= T.let({}, T.nilable(T::Hash[T::Array[T.nilable(String)], T::Boolean]))
-          key = [source.fetch(:url, nil), commit]
-          in_cooldown = @branch_commit_cooldowns.fetch(key) do
-            finder = build_latest_version_finder(per_source_dependency(source, nil))
-            @branch_commit_cooldowns[key] = finder.branch_commit_in_cooldown?(commit)
-          end
-          in_cooldown ? ref : commit
         end
 
         sig do
@@ -368,8 +358,7 @@ module Dependabot
           ref_version = version_class.correct?(current_ref) ? current_ref : current_version
           source_url = git_source.fetch(:url, nil)
           [ref_version, current_version].uniq.each do |floor|
-            fixes = build_latest_version_finder(per_source_dependency(git_source, floor))
-                    .lowest_security_fix_releases
+            fixes = ref_security_fix_finder(git_source, floor).lowest_security_fix_releases
             fix = fixes.find do |candidate|
               release_fixes_ref?(source_checker, current_ref, candidate.details, source_url: source_url)
             end

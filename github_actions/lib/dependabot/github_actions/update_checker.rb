@@ -22,6 +22,7 @@ module Dependabot
 
       GitSource = T.type_alias { T::Hash[Symbol, String] }
 
+      require_relative "update_checker/finder_cache"
       require_relative "update_checker/latest_version_finder"
       require_relative "update_checker/ref_downgrade_protection"
       include RefDowngradeProtection
@@ -78,15 +79,16 @@ module Dependabot
 
       sig { override.returns(T::Array[Dependabot::DependencyRequirement]) }
       def updated_requirements
-        updated_reqs = dependency.requirements.map do |req|
-          source = req.source_hash
-          updated = updated_ref(source, onboarded: onboarded_requirement?(req))
-          next req unless updated
+        with_branch_commit_cooldown_repository_cache do
+          dependency.requirements.map do |req|
+            source = req.source_hash
+            updated = updated_ref(source, onboarded: onboarded_requirement?(req))
+            next req unless updated
 
-          new_source = source_with_ref(T.must(source), updated)
-          Dependabot::DependencyRequirement.create(req.merge(source: new_source))
+            new_source = source_with_ref(T.must(source), updated)
+            Dependabot::DependencyRequirement.create(req.merge(source: new_source))
+          end
         end
-        updated_reqs
       end
 
       private

@@ -610,9 +610,11 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
 
         before do
-          # Stub commit_metadata_details to return a recent date (within cooldown)
+          # Stub the branch-head date to return a recent date (within cooldown)
           finder = checker.send(:latest_version_finder)
-          allow(finder).to receive(:commit_metadata_details).and_return("2022-09-05T00:00:00+00:00")
+          allow(finder).to receive(:fetch_date_from_git)
+            .with(nil, commit_sha: latest_commit_in_main)
+            .and_return("2022-09-05T00:00:00+00:00")
         end
 
         it "returns the current version" do
@@ -660,9 +662,11 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
 
         before do
-          # Stub commit_metadata_details to return a recent date (within cooldown)
+          # Stub the branch-head date to return a recent date (within cooldown)
           finder = checker.send(:latest_version_finder)
-          allow(finder).to receive(:commit_metadata_details).and_return("2022-09-05T00:00:00+00:00")
+          allow(finder).to receive(:fetch_date_from_git)
+            .with(nil, commit_sha: latest_commit_in_devel)
+            .and_return("2022-09-05T00:00:00+00:00")
         end
 
         it "returns the expected value" do
@@ -1032,6 +1036,9 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         before do
           allow(Dependabot.logger).to receive(:warn)
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |path:, **_options|
+            FileUtils.mkdir_p(path)
+          end
           allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
             .to receive(:new).and_wrap_original do |method, **kwargs|
               finder = method.call(**kwargs)
@@ -1055,10 +1062,13 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         let(:looked_up_commits) { [] }
 
         before do
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |path:, **_options|
+            FileUtils.mkdir_p(path)
+          end
           allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
             .to receive(:new).and_wrap_original do |method, **kwargs|
               finder = method.call(**kwargs)
-              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha: nil|
+              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha: nil, **_options|
                 looked_up_commits << commit_sha if commit_sha
                 "2024-12-01T00:00:00Z"
               end
@@ -1081,10 +1091,13 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         before do
           allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 31))
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |path:, **_options|
+            FileUtils.mkdir_p(path)
+          end
           allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
             .to receive(:new).and_wrap_original do |method, **kwargs|
               finder = method.call(**kwargs)
-              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha: nil|
+              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha: nil, **_options|
                 looked_up_commits << commit_sha if commit_sha
                 "2025-01-30T00:00:00Z"
               end
@@ -1103,10 +1116,13 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         before do
           allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 31))
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |path:, **_options|
+            FileUtils.mkdir_p(path)
+          end
           allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
             .to receive(:new).and_wrap_original do |method, **kwargs|
               finder = method.call(**kwargs)
-              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha:|
+              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha:, **_options|
                 commit_sha == second_head ? "2025-01-30T00:00:00Z" : "2024-12-01T00:00:00Z"
               end
               finder
@@ -1121,11 +1137,13 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       context "when branch heads have different commit dates from the latest tag" do
         let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
         let(:git_log_commands) { [] }
+        let(:clone_urls) { [] }
         let(:tag_head) { "8e5e7e5ab8b370d6c329ec480221332ada57f0ab" }
 
         before do
           allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 31))
-          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |path:, **_options|
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |url:, path:, **_options|
+            clone_urls << url
             FileUtils.mkdir_p(path)
           end
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
@@ -1149,6 +1167,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         it "checks the date of each resolved branch head" do
           expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_ref])
           expect(git_log_commands).to include(end_with(first_head), end_with(second_head))
+          expect(clone_urls).to eq(["https://github.com/actions/checkout"])
         end
       end
     end
@@ -2624,6 +2643,21 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(%w(v3.7.0))
         expect(checker.lowest_security_fix_version.to_s).to eq("3.7.0")
         expect(checker.updated_dependencies(requirements_to_unlock: :own).first.version).to eq("3.7.0")
+      end
+
+      it "reuses the security-fix finder when requirements are recalculated" do
+        finder_count = 0
+        allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
+          .to receive(:new).and_wrap_original do |method, **kwargs|
+            finder_count += 1
+            method.call(**kwargs)
+          end
+
+        checker.updated_requirements
+        finder_count_after_first_call = finder_count
+        checker.updated_requirements
+
+        expect(finder_count).to eq(finder_count_after_first_call)
       end
 
       context "when a safe ref is retained" do

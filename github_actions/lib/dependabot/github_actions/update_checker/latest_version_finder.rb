@@ -24,6 +24,8 @@ module Dependabot
         extend T::Sig
         include Dependabot::GitCooldownDateResolver
 
+        require_relative "latest_version_finder/git_date_lookup"
+
         sig do
           params(
             dependency: Dependabot::Dependency,
@@ -113,12 +115,16 @@ module Dependabot
           T.must(package_details_fetcher).latest_commit_for_source(source_url, source_ref)
         end
 
-        sig { params(commit: String).returns(T::Boolean) }
-        def branch_commit_in_cooldown?(commit)
+        sig { params(commit: String, repository_path: T.nilable(String)).returns(T::Boolean) }
+        def branch_commit_in_cooldown?(commit, repository_path: nil)
           return false unless cooldown_options&.included?(dependency.name)
 
           date = begin
-            fetch_date_from_git(nil, commit_sha: commit)
+            if repository_path
+              fetch_date_from_git(nil, commit_sha: commit, repository_path: repository_path)
+            else
+              fetch_date_from_git(nil, commit_sha: commit)
+            end
           rescue StandardError => e
             Dependabot.logger.warn(
               "Error (github actions) while checking release date for #{dependency.name}: #{e.message}"
@@ -242,7 +248,7 @@ module Dependabot
           # If the proposed release is a commit SHA (String), check its date against cooldown
           if release.is_a?(String)
             Dependabot.logger.info("Checking cooldown for commit SHA: #{release}")
-            return release unless check_if_version_in_cooldown_period?(commit_metadata_details)
+            return release unless branch_commit_in_cooldown?(release)
 
             # Proposed SHA is in cooldown; for a SHA-based proposal, return nil (don't fall back to tags)
             Dependabot.logger.info("Proposed commit SHA is in cooldown, returning nil")
@@ -376,36 +382,20 @@ module Dependabot
           nil
         end
 
-        sig { params(tag_name: T.nilable(String), commit_sha: T.nilable(String)).returns(T.nilable(String)) }
-        def fetch_date_from_git(tag_name, commit_sha: nil)
-          url = cooldown_source_url
-          source = T.must(Source.from_url(url))
-
-          SharedHelpers.in_a_temporary_directory(File.dirname(source.repo)) do |temp_dir|
-            repo_contents_path = File.join(temp_dir, File.basename(source.repo))
-
-            RepositoryCloner.clone(url: T.must(url), path: repo_contents_path, bare: true)
-            Dir.chdir(repo_contents_path) do
-              date = if tag_name
-                       tag_date = SharedHelpers.run_shell_command(
-                         "git for-each-ref --format=\"%(creatordate:iso)\" " \
-                         "\"refs/tags/#{tag_name}\"",
-                         fingerprint: "git for-each-ref --format=\"%(creatordate:iso)\" \"refs/tags/<tag_name>\""
-                       ).strip
-                       tag_date.empty? ? nil : tag_date
-                     end
-
-              # --no-mailmap: in a bare repository git log otherwise reads .mailmap from HEAD's tree,
-              # which a tree:0 clone would have to fetch from the remote.
-              date ||= SharedHelpers.run_shell_command(
-                "git log -1 --no-mailmap --format=\"%cd\" --date=iso #{commit_sha || commit_ref}",
-                fingerprint: "git log -1 --no-mailmap --format=\"%cd\" --date=iso <commit_ref>"
-              ).strip
-
-              Dependabot.logger.info("Found release date : #{Time.parse(date)}")
-              date
-            end
-          end
+        sig do
+          params(
+            tag_name: T.nilable(String),
+            commit_sha: T.nilable(String),
+            repository_path: T.nilable(String)
+          ).returns(T.nilable(String))
+        end
+        def fetch_date_from_git(tag_name, commit_sha: nil, repository_path: nil)
+          GitDateLookup.fetch_date_from_git(
+            url: cooldown_source_url,
+            tag_name: tag_name,
+            commit_ref: commit_sha || commit_ref,
+            repository_path: repository_path
+          )
         end
 
         sig { params(release_date: T.nilable(String)).returns(T::Boolean) }

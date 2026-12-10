@@ -130,6 +130,22 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker::LatestVersionFinder do
       it { is_expected.to eq(tip_of_master) }
     end
 
+    context "when a branch head is in cooldown" do
+      let(:reference) { "master" }
+
+      before do
+        allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 31))
+        allow(finder).to receive(:commit_metadata_details).and_return("2024-01-01T00:00:00Z")
+        allow(finder).to receive(:fetch_date_from_git)
+          .with(nil, commit_sha: tip_of_master)
+          .and_return("2025-01-30T00:00:00Z")
+      end
+
+      it "keeps the branch ref instead of reporting its recently updated head" do
+        expect(latest_release_version).to eq("master")
+      end
+    end
+
     context "when a dependency has a tag reference and a branch similar to the tag" do
       let(:upload_pack_fixture) { "download-artifact" }
       let(:reference) { "v2" }
