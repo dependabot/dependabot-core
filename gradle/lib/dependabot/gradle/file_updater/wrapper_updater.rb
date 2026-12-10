@@ -21,10 +21,17 @@ module Dependabot
         require_relative "wrapper/properties_document"
         require_relative "wrapper/properties_reconciler"
 
-        sig { params(dependency_files: T::Array[Dependabot::DependencyFile], dependency: Dependabot::Dependency).void }
-        def initialize(dependency_files:, dependency:)
+        sig do
+          params(
+            dependency_files: T::Array[Dependabot::DependencyFile],
+            dependency: Dependabot::Dependency,
+            repo_contents_path: T.nilable(String)
+          ).void
+        end
+        def initialize(dependency_files:, dependency:, repo_contents_path: nil)
           @dependency_files = dependency_files
           @dependency = dependency
+          @repo_contents_path = repo_contents_path
           @target_files = T.let(
             %w(
               /gradlew
@@ -63,9 +70,15 @@ module Dependabot
           end
           return [] unless target_requirements.any?
 
-          updated_files = dependency_files.dup
+          working_files = dependency_files.dup
+          wrapper_target_files(local_files, working_files).each do |file|
+            next if working_files.any? { |candidate| candidate.path == file.path }
+
+            working_files << file
+          end
+          updated_files = working_files.dup
           SharedHelpers.in_a_temporary_directory do |temp_dir|
-            populate_temp_directory(temp_dir)
+            populate_temp_directory(temp_dir, working_files, local_files)
             cwd = File.join(temp_dir, base_path(build_file))
 
             has_local_script = File.exist?(File.join(cwd, "./gradlew"))
@@ -223,12 +236,19 @@ module Dependabot
 
         # Gradle builds can be complex, to maximize the chances of a successful we just keep related wrapper files
         # and produce a minimal build for it to run (losing any customisations of the `wrapper` task in the process)
-        sig { returns(T::Array[Dependabot::DependencyFile]) }
-        def files_to_populate
-          @dependency_files.filter_map do |f|
+        sig do
+          params(
+            files: T::Array[Dependabot::DependencyFile],
+            local_files: T::Array[Dependabot::DependencyFile]
+          ).returns(T::Array[Dependabot::DependencyFile])
+        end
+        def files_to_populate(files, local_files = [])
+          wrapper_targets = wrapper_target_files(local_files, files)
+          populated_files = files.filter_map do |f|
             next f if target_file?(f)
             next Dependabot::DependencyFile.new(directory: f.directory, name: f.name, content: "") if build_file?(f)
           end
+          (populated_files + wrapper_targets).uniq(&:path)
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
@@ -249,11 +269,21 @@ module Dependabot
           ).void
         end
         def update_files_content(temp_dir, local_files, updated_files)
+          original_contents = T.let({}, T::Hash[String, T.nilable(String)])
           local_files.each do |file|
             real_path = real_file_path(file)
-            target_file = updated_files.find do |candidate|
-              candidate.type != "symlink" && real_file_path(candidate) == real_path
+            target_file = find_target_file(updated_files, real_path)
+            unless target_file
+              raise Dependabot::DependencyFileNotResolvable,
+                    "Could not find real wrapper file for #{file.name}"
             end
+
+            original_contents[real_path] = target_file.content
+          end
+
+          local_files.each do |file|
+            real_path = real_file_path(file)
+            target_file = find_target_file(updated_files, real_path)
             unless target_file
               raise Dependabot::DependencyFileNotResolvable,
                     "Could not find real wrapper file for #{file.name}"
@@ -268,12 +298,29 @@ module Dependabot
             tmp_file = target_file.dup
             tmp_file.content = tmp_file.binary? ? Base64.encode64(f_content) : f_content
             updated_files[T.must(updated_files.index(target_file))] = tmp_file
+
+            next unless file.type == "symlink"
+
+            alias_file = updated_files.find do |candidate|
+              candidate.type == "symlink" && candidate.path == file.path
+            end
+            next unless alias_file
+
+            tmp_alias = alias_file.dup
+            tmp_alias.content = original_contents[real_path]
+            updated_files[T.must(updated_files.index(alias_file))] = tmp_alias
           end
         end
 
-        sig { params(temp_dir: T.any(Pathname, String)).void }
-        def populate_temp_directory(temp_dir)
-          files_to_populate.sort_by { |file| file.type == "symlink" ? 1 : 0 }.each do |file|
+        sig do
+          params(
+            temp_dir: T.any(Pathname, String),
+            files: T::Array[Dependabot::DependencyFile],
+            local_files: T::Array[Dependabot::DependencyFile]
+          ).void
+        end
+        def populate_temp_directory(temp_dir, files = dependency_files, local_files = [])
+          files_to_populate(files, local_files).sort_by { |file| file.type == "symlink" ? 1 : 0 }.each do |file|
             in_path_name = File.join(temp_dir, file.directory, file.name)
             FileUtils.mkdir_p(File.dirname(in_path_name))
             if file.type == "symlink"
@@ -288,7 +335,75 @@ module Dependabot
 
         sig { params(file: Dependabot::DependencyFile).returns(String) }
         def real_file_path(file)
-          Pathname.new(file.realpath).cleanpath.to_path.delete_prefix("/")
+          path = if file.type == "symlink" && repo_contents_path
+                   target = Pathname.new(T.must(file.symlink_target))
+                   if target.absolute?
+                     raise Dependabot::DependencyFileNotResolvable, "Absolute wrapper symlink targets are unsupported"
+                   end
+
+                   Pathname.new(file.path.delete_prefix("/")).dirname.join(target)
+                 else
+                   Pathname.new(file.realpath)
+                 end
+          path = path.cleanpath.to_path.delete_prefix("/")
+          if path == ".." || path.start_with?("../")
+            raise Dependabot::DependencyFileNotResolvable, "Wrapper symlink target is outside the repository"
+          end
+
+          path
+        end
+
+        sig do
+          params(files: T::Array[Dependabot::DependencyFile], real_path: String)
+            .returns(T.nilable(Dependabot::DependencyFile))
+        end
+        def find_target_file(files, real_path)
+          files.find do |candidate|
+            candidate.type != "symlink" && real_file_path(candidate) == real_path
+          end
+        end
+
+        sig do
+          params(
+            local_files: T::Array[Dependabot::DependencyFile],
+            files: T::Array[Dependabot::DependencyFile]
+          ).returns(T::Array[Dependabot::DependencyFile])
+        end
+        def wrapper_target_files(local_files, files)
+          local_files.filter_map do |file|
+            next unless file.type == "symlink"
+
+            real_path = real_file_path(file)
+            find_target_file(files, real_path) || build_target_file(file, real_path)
+          end.uniq(&:path)
+        end
+
+        sig do
+          params(file: Dependabot::DependencyFile, real_path: String).returns(Dependabot::DependencyFile)
+        end
+        def build_target_file(file, real_path)
+          source_directory = file.directory == "/" ? "." : file.directory.delete_prefix("/")
+          target_name = Pathname.new(real_path).relative_path_from(Pathname.new(source_directory)).to_path
+          mode = target_file_mode(real_path)
+
+          Dependabot::DependencyFile.new(
+            name: target_name,
+            directory: file.directory,
+            content: file.content,
+            content_encoding: file.content_encoding,
+            mode: mode
+          )
+        end
+
+        sig { params(real_path: String).returns(T.nilable(String)) }
+        def target_file_mode(real_path)
+          return unless repo_contents_path
+
+          path = File.join(repo_contents_path, real_path)
+          return unless File.file?(path)
+
+          executable = (File.stat(path).mode & 0o111).positive?
+          executable ? Dependabot::DependencyFile::Mode::EXECUTABLE : Dependabot::DependencyFile::Mode::FILE
         end
 
         sig { params(path: T.any(Pathname, String)).returns(T.nilable(String)) }
@@ -334,6 +449,9 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :dependency_files
+
+        sig { returns(T.nilable(String)) }
+        attr_reader :repo_contents_path
 
         sig { returns(Dependabot::Dependency) }
         attr_reader :dependency

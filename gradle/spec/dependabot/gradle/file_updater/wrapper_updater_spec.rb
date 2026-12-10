@@ -289,7 +289,8 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
     let(:root_properties_file) do
       Dependabot::DependencyFile.new(
         name: "gradle/wrapper/gradle-wrapper.properties",
-        content: original_properties
+        content: original_properties,
+        mode: Dependabot::DependencyFile::Mode::FILE
       )
     end
     let(:root_jar_file) do
@@ -361,6 +362,96 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
         .to eq(alias_properties_file)
       expect(updated_files.find { |file| file.name == alias_jar_file.name })
         .to eq(alias_jar_file)
+      expect(updated_files.find { |file| file.name == root_properties_file.name }.mode)
+        .to eq(Dependabot::DependencyFile::Mode::FILE)
+    end
+
+    it "does not return a modified symlink alias alongside its real target" do
+      pre_updated_alias = alias_properties_file.dup
+      pre_updated_alias.content = updated_properties
+      unrelated_alias = Dependabot::DependencyFile.new(
+        name: "anotherProject/gradle/wrapper/gradle-wrapper.properties",
+        content: original_properties,
+        type: "symlink",
+        symlink_target: "wrapper-data/shared.properties"
+      )
+      files = [root_properties_file, root_jar_file, pre_updated_alias, alias_jar_file, unrelated_alias]
+      updater = described_class.new(dependency_files: files, dependency: dependency)
+
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, cwd:, **|
+        next "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
+
+        File.write(File.join(cwd, "gradle/wrapper/gradle-wrapper.properties"), updated_properties)
+        ""
+      end
+
+      updated_files = updater.update_files(pre_updated_alias)
+
+      expect(updated_files.find { |file| file.name == root_properties_file.name }.content)
+        .to eq(updated_properties)
+      expect(updated_files.find { |file| file.name == alias_properties_file.name }.content)
+        .to eq(original_properties)
+      expect(updated_files.map(&:name)).not_to include("wrapper-data/shared.properties")
+    end
+
+    it "resolves cloned symlink targets relative to the alias directory" do
+      cloned_alias = Dependabot::DependencyFile.new(
+        name: alias_properties_file.name,
+        content: original_properties,
+        type: "symlink",
+        symlink_target: "../../../gradle/wrapper/gradle-wrapper.properties"
+      )
+      files = [root_properties_file, cloned_alias]
+      updater = described_class.new(
+        dependency_files: files,
+        dependency: dependency,
+        repo_contents_path: "/cloned-repository"
+      )
+
+      observed_symlink_targets = []
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, cwd:, **|
+        next "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
+
+        alias_path = File.join(cwd, "gradle/wrapper/gradle-wrapper.properties")
+        observed_symlink_targets << File.realpath(alias_path)
+        File.write(alias_path, updated_properties)
+        ""
+      end
+
+      updated_files = updater.update_files(cloned_alias)
+
+      expect(observed_symlink_targets).to all(end_with("/gradle/wrapper/gradle-wrapper.properties"))
+      expect(updated_files.find { |file| file.name == root_properties_file.name }.content)
+        .to eq(updated_properties)
+    end
+
+    it "adds a missing target file when only a wrapper symlink was fetched" do
+      alias_only_file = Dependabot::DependencyFile.new(
+        name: alias_properties_file.name,
+        content: original_properties,
+        type: "symlink",
+        symlink_target: "../../../gradle/wrapper/shared.properties"
+      )
+      updater = described_class.new(
+        dependency_files: [alias_only_file],
+        dependency: dependency,
+        repo_contents_path: "/cloned-repository"
+      )
+
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, cwd:, **|
+        next "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
+
+        File.write(File.join(cwd, "gradle/wrapper/gradle-wrapper.properties"), updated_properties)
+        ""
+      end
+
+      updated_files = updater.update_files(alias_only_file)
+      target_file = updated_files.find { |file| file.name == "gradle/wrapper/shared.properties" }
+
+      expect(target_file).not_to be_nil
+      expect(target_file.type).to eq("file")
+      expect(target_file.content).to eq(updated_properties)
+      expect(target_file.content_encoding).to eq(Dependabot::DependencyFile::ContentEncoding::UTF_8)
     end
   end
 
