@@ -160,7 +160,7 @@ module Dependabot
       def local_source_path(source)
         return unless source.is_a?(Hash)
 
-        %w(editable directory).filter_map do |key|
+        LOCAL_SOURCE_KEYS.filter_map do |key|
           string_or_nil(T.cast(source[key], Object))
         end.first
       end

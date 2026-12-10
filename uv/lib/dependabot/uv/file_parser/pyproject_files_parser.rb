@@ -29,9 +29,10 @@ module Dependabot
         # https://python-poetry.org/docs/dependency-specification/
         UNSUPPORTED_DEPENDENCY_TYPES = %w(git path url).freeze
 
-        sig { params(dependency_files: T::Array[Dependabot::DependencyFile]).void }
-        def initialize(dependency_files:)
+        sig { params(dependency_files: T::Array[Dependabot::DependencyFile], source_tables: SourcesTable::Cache).void }
+        def initialize(dependency_files:, source_tables:)
           @dependency_files = dependency_files
+          @source_tables = source_tables
           @pyproject_document = T.let(nil, T.nilable(PyprojectDocument))
           @poetry_lock_document = T.let(nil, T.nilable(PoetryLock))
         end
@@ -90,9 +91,10 @@ module Dependabot
           # undesirable. Leave PDM alone until properly supported
           return dependencies if using_pdm?
 
-          root_file = pyproject
           parsed_dependencies = parse_pep621_pep735_dependencies(pyproject_file)
-          filtered_dependencies = SourcesTable.filter_requirements(pyproject_file, parsed_dependencies, root: root_file)
+          filtered_dependencies = SourcesTable.filter_requirements(
+            pyproject_file, parsed_dependencies, root: pyproject, source_tables: @source_tables
+          )
           git_tag_sources = SourcesTable.writable_for(pyproject_file)
 
           filtered_dependencies.each do |dep|
@@ -371,10 +373,8 @@ module Dependabot
         # git_requirement). Keeping the PEP 508 constraint makes requirements_up_to_date? compare it
         # against the newest tag, so a `>=` floor above that tag reports the pin as current.
         sig do
-          params(
-            requirement: T.nilable(String),
-            git_source: T.nilable(T::Hash[Symbol, String])
-          ).returns(T.nilable(String))
+          params(requirement: T.nilable(String), git_source: T.nilable(T::Hash[Symbol, String]))
+            .returns(T.nilable(String))
         end
         def requirement_for(requirement, git_source)
           return nil if git_source

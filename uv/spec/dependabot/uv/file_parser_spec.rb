@@ -2076,6 +2076,72 @@ RSpec.describe Dependabot::Uv::FileParser do
       end
     end
 
+    context "when workspace members share root source markers" do
+      let(:files) { [pyproject, member_a, member_b, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "root"
+            version = "0.1.0"
+            dependencies = []
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "sys_platform == 'linux'" }
+
+            [tool.uv.workspace]
+            members = ["packages/*"]
+          TOML
+        )
+      end
+      let(:member_a) do
+        Dependabot::DependencyFile.new(
+          name: "packages/a/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "a"
+            version = "0.1.0"
+            dependencies = ["shared-lib; sys_platform == 'linux'"]
+          TOML
+        )
+      end
+      let(:member_b) do
+        Dependabot::DependencyFile.new(
+          name: "packages/b/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "b"
+            version = "0.1.0"
+            dependencies = ["shared-lib; sys_platform == 'linux'"]
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            [[package]]
+            name = "shared-lib"
+            version = "1.0.0"
+            source = { editable = "packages/shared" }
+          TOML
+        )
+      end
+
+      it "normalizes the root source markers once across members and lockfile parsing" do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_call_original
+
+        expect(dependencies).to be_empty
+        expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess)
+          .with(hash_including(function: "normalize_markers"))
+          .once
+      end
+    end
+
     context "with a workspace source limited to an extra" do
       let(:files) { [pyproject] }
       let(:pyproject) do
@@ -2397,6 +2463,22 @@ RSpec.describe Dependabot::Uv::FileParser do
 
       it "reports the path dependency with its lock version" do
         expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["shared-lib", "1.0.0"]])
+      end
+
+      context "when the path dependency is a virtual project" do
+        let(:uv_lock) do
+          Dependabot::DependencyFile.new(
+            name: "uv.lock",
+            content: super().content.sub(
+              'source = { editable = "vendor/shared-lib" }',
+              'source = { virtual = "vendor/shared-lib" }'
+            )
+          )
+        end
+
+        it "retains its locked version" do
+          expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["shared-lib", "1.0.0"]])
+        end
       end
     end
 

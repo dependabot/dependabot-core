@@ -25,6 +25,7 @@ module Dependabot
       NEXT_TABLE = /^[ \t]*\[/
       # Keys that limit a source to some environments, extras or dependency groups.
       SELECTOR_KEYS = %w(marker extra group).freeze
+      Cache = T.type_alias { T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]] }
 
       # What the rewrite anchors on: the key verbatim at the start of its line, and the tag it is
       # expected to carry. Both sides use this, so what the parser accepts is exactly what can be
@@ -101,15 +102,16 @@ module Dependabot
         params(
           file: Dependabot::DependencyFile,
           dependencies: T::Array[Dependabot::Python::FileParser::PepDependency],
-          root: T.nilable(Dependabot::DependencyFile)
+          root: T.nilable(Dependabot::DependencyFile),
+          source_tables: T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]]
         ).returns(T::Array[Dependabot::Python::FileParser::PepDependency])
       end
-      def self.filter_requirements(file, dependencies, root: nil)
-        own_sources = sources(file)
-        root_sources = root && root.name != file.name ? sources(root) : own_sources
+      def self.filter_requirements(file, dependencies, root:, source_tables:)
+        sources = cached_sources(file, source_tables)
+        root_sources = root && cached_sources(root, source_tables)
         unresolved_names = skipped_names(
           file,
-          sources: own_sources,
+          sources: sources,
           root: root,
           root_sources: root_sources
         )
@@ -121,7 +123,7 @@ module Dependabot
             dependency,
             skipped,
             root,
-            sources: own_sources,
+            sources: sources,
             root_sources: root_sources
           )
         end
@@ -281,6 +283,16 @@ module Dependabot
       )
 
       # The manifest's [tool.uv.sources] table, keyed by name as written.
+      sig do
+        params(
+          file: Dependabot::DependencyFile,
+          source_tables: T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]]
+        ).returns(T::Hash[String, Object])
+      end
+      def self.cached_sources(file, source_tables)
+        source_tables[file] ||= sources(file)
+      end
+
       sig { params(file: Dependabot::DependencyFile).returns(T::Hash[String, Object]) }
       def self.sources(file)
         table = T.let(T.cast(TomlRB.parse(T.must(file.content)), Object), Object)

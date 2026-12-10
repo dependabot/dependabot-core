@@ -243,8 +243,13 @@ module Dependabot
       end
       def source_tables_for(manifests)
         tables = T.let({}.compare_by_identity, T::Hash[DependencyFile, T::Hash[String, Object]])
-        manifests.each { |manifest| tables[manifest] = SourcesTable.sources(manifest) }
+        manifests.each { |manifest| tables[manifest] = SourcesTable.cached_sources(manifest, source_tables) }
         tables
+      end
+
+      sig { returns(T::Hash[DependencyFile, T::Hash[String, Object]]) }
+      def source_tables
+        @source_tables ||= T.let({}.compare_by_identity, T.nilable(T::Hash[DependencyFile, T::Hash[String, Object]]))
       end
 
       sig { returns(DependencySet) }
@@ -258,7 +263,7 @@ module Dependabot
       sig { returns(FileParser::PyprojectFilesParser) }
       def pyproject_files_parser
         @pyproject_files_parser ||= T.let(
-          PyprojectFilesParser.new(dependency_files: dependency_files),
+          PyprojectFilesParser.new(dependency_files: dependency_files, source_tables: source_tables),
           T.nilable(PyprojectFilesParser)
         )
       end
