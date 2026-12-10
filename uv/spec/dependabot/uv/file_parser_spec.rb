@@ -2078,6 +2078,28 @@ RSpec.describe Dependabot::Uv::FileParser do
       end
     end
 
+    context "when the dependency marker is narrower than the workspace source marker" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "sys_platform == 'linux'" }
+          TOML
+        )
+      end
+
+      it "does not report the workspace package as a standalone dependency" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
     context "when equivalent workspace source and requirement markers use different formatting" do
       let(:files) { [pyproject] }
       let(:pyproject) do

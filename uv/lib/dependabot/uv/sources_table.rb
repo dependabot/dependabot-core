@@ -195,7 +195,13 @@ module Dependabot
         return true unless entry.key?("marker")
         return false unless source_marker.is_a?(String) && requirement_marker
 
-        source_marker == requirement_marker
+        marker_implies?(requirement_marker, source_marker)
+      end
+
+      sig { params(requirement_marker: String, source_marker: String).returns(T::Boolean) }
+      def self.marker_implies?(requirement_marker, source_marker)
+        requirement_clauses = requirement_marker.split(/\s+and\s+/)
+        source_marker.split(/\s+and\s+/).all? { |clause| requirement_clauses.include?(clause) }
       end
 
       sig { params(source_selector: Object, requirement_group: T.nilable(String)).returns(T::Boolean) }
