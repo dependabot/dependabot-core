@@ -2125,6 +2125,28 @@ RSpec.describe Dependabot::Uv::FileParser do
       end
     end
 
+    context "when the dependency marker conjunction contains 'and' inside a value" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0; platform_release == 'a and b' and sys_platform == 'linux'"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "platform_release == 'a and b'" }
+          TOML
+        )
+      end
+
+      it "matches the source condition without splitting the value" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
     context "when the dependency marker includes an alternative outside the workspace source marker" do
       let(:files) { [pyproject] }
       let(:pyproject) do

@@ -201,13 +201,51 @@ module Dependabot
       sig { params(requirement_marker: String, source_marker: String).returns(T::Boolean) }
       def self.marker_implies?(requirement_marker, source_marker)
         return true if requirement_marker == source_marker
-        return false if [requirement_marker, source_marker].any? { |marker| marker.match?(/\bor\b|[()]/) }
-        return false if [requirement_marker, source_marker].any? do |marker|
-          marker.scan(/"[^"]*"/).any? { |value| value.is_a?(String) && value.match?(/\s+and\s+/) }
+
+        requirement_clauses = marker_conjunctions(requirement_marker)
+        source_clauses = marker_conjunctions(source_marker)
+        return false unless requirement_clauses && source_clauses
+
+        source_clauses.all? { |clause| requirement_clauses.include?(clause) }
+      end
+
+      sig { params(marker: String).returns(T.nilable(T::Array[String])) }
+      def self.marker_conjunctions(marker)
+        clauses = T.let([], T::Array[String])
+        clause_start = 0
+        quote = T.let(nil, T.nilable(Integer))
+        index = 0
+
+        while index < marker.bytesize
+          byte = T.must(marker.getbyte(index))
+          if quote
+            quote = nil if byte == quote
+            index += 1 if byte == 92
+          elsif byte == 34 || byte == 39
+            quote = byte
+          elsif unsupported_marker_logic?(marker, index, byte)
+            return nil
+          elsif marker_conjunction_at?(marker, index)
+            clauses << T.must(marker.byteslice(clause_start, index - clause_start))
+            index += 5
+            clause_start = index
+            next
+          end
+          index += 1
         end
 
-        requirement_clauses = requirement_marker.split(/\s+and\s+/)
-        source_marker.split(/\s+and\s+/).all? { |clause| requirement_clauses.include?(clause) }
+        clauses << T.must(marker.byteslice(clause_start, marker.bytesize - clause_start))
+        clauses
+      end
+
+      sig { params(marker: String, index: Integer, byte: Integer).returns(T::Boolean) }
+      def self.unsupported_marker_logic?(marker, index, byte)
+        byte == 40 || byte == 41 || marker.byteslice(index, 4) == " or "
+      end
+
+      sig { params(marker: String, index: Integer).returns(T::Boolean) }
+      def self.marker_conjunction_at?(marker, index)
+        marker.byteslice(index, 5) == " and "
       end
 
       sig { params(source_selector: Object, requirement_group: T.nilable(String)).returns(T::Boolean) }
