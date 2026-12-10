@@ -953,10 +953,11 @@ module Dependabot
       # are passed: they include npm's own, and the registry stays with pnpm's config and Corepack's default.
       sig { params(env: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
       def self.merge_pnpm_integrity_keys(env)
-        keys = build_corepack_env_variables&.fetch(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV, nil)
-        return env unless keys
         return env if env&.key?(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV)
         return env if ENV.key?(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV)
+
+        keys = build_corepack_env_variables&.fetch(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV, nil)
+        return env unless keys
 
         { RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV => keys }.merge(env || {})
       end

@@ -414,6 +414,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
         it "preserves process-level integrity keys" do
           stub_const("ENV", ENV.to_hash.merge("COREPACK_INTEGRITY_KEYS" => "operator-provided-keys"))
+          expect(described_class).not_to receive(:build_corepack_env_variables)
 
           described_class.run_pnpm_command("install", env: env)
 
@@ -421,6 +422,19 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
             "pnpm install",
             fingerprint: "pnpm install",
             env: env
+          )
+        end
+
+        it "does not build registry keys when the pnpm environment already defines integrity keys" do
+          pnpm_env = env.merge("COREPACK_INTEGRITY_KEYS" => "caller-provided-keys")
+          expect(described_class).not_to receive(:build_corepack_env_variables)
+
+          described_class.run_pnpm_command("install", env: pnpm_env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install",
+            fingerprint: "pnpm install",
+            env: pnpm_env
           )
         end
 
