@@ -237,6 +237,48 @@ RSpec.describe Dependabot::Python::PipenvRunner do
           end
         end
 
+        context "when a renamed source URL differs only by a trailing slash" do
+          let(:pipfile) do
+            Dependabot::DependencyFile.new(
+              name: "Pipfile",
+              content: <<~PIPFILE
+                [[source]]
+                url = "https://packages.example/simple/"
+                verify_ssl = true
+                name = "renamed"
+
+                [packages]
+                requests = "*"
+              PIPFILE
+            )
+          end
+          let(:lockfile_content) do
+            JSON.generate(
+              "_meta" => {
+                "sources" => [
+                  { "name" => "legacy", "url" => "HTTPS://PACKAGES.EXAMPLE/simple" }
+                ]
+              },
+              "default" => {
+                "python-decouple" => { "version" => "==3.1", "index" => "legacy" }
+              }
+            )
+          end
+
+          it "passes the renamed source index to Pipenv" do
+            runner.run_upgrade("==3.2")
+
+            expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+              .with(
+                [
+                  "pyenv", "exec", "pipenv", "upgrade", "--verbose",
+                  "--index", "renamed", "python_decouple==3.2"
+                ],
+                anything
+              )
+          end
+        end
+
         context "when the original index name is still configured after a URL move" do
           let(:pipfile) do
             Dependabot::DependencyFile.new(

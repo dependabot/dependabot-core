@@ -121,7 +121,7 @@ module Dependabot
           end
           return PyprojectValueParser.optional_string(source["name"], "#{@context} source name") if source
 
-          source = sources.find { |entry| url && source_url(entry) == url }
+          source = sources.find { |entry| url && source_urls_match?(source_url(entry), url) }
           return unless source
 
           PyprojectValueParser.optional_string(source["name"], "#{@context} source name")
@@ -217,6 +217,29 @@ module Dependabot
           return value if value.is_a?(String)
 
           raise DependencyFileNotParseable.new(@context, "source.url must be a string or nil")
+        end
+
+        sig { params(left: T.nilable(String), right: String).returns(T::Boolean) }
+        def source_urls_match?(left, right)
+          return false unless left
+
+          normalize_source_url(left) == normalize_source_url(right)
+        end
+
+        sig { params(url: String).returns(String) }
+        def normalize_source_url(url)
+          parts = url.split("://", 2)
+          return url.sub(%r{/+\z}, "") unless parts.length == 2
+
+          scheme = parts.fetch(0)
+          remainder = parts.fetch(1)
+          authority = remainder.split(%r{[/?#]}, 2).first
+          return url.sub(%r{/+\z}, "") if authority.nil? || authority.empty?
+
+          userinfo, separator, host = authority.rpartition("@")
+          normalized_authority = "#{userinfo}#{separator}#{host.downcase}"
+          normalized_url = "#{scheme.downcase}://#{normalized_authority}#{remainder.delete_prefix(authority)}"
+          normalized_url.sub(%r{/+\z}, "")
         end
 
         sig { params(value: Object, field: String).returns(T.nilable(String)) }
