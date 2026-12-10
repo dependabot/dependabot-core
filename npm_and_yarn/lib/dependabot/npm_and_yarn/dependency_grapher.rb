@@ -4,6 +4,7 @@
 require "json"
 require "sorbet-runtime"
 
+require "dependabot/experiments"
 require "dependabot/dependency_graphers"
 require "dependabot/dependency_graphers/base"
 require "dependabot/npm_and_yarn/file_parser"
@@ -19,6 +20,7 @@ module Dependabot
       require_relative "dependency_grapher/npm_relationship_resolver"
       require_relative "dependency_grapher/yarn_relationship_resolver"
       require_relative "dependency_grapher/pnpm_relationship_resolver"
+      require_relative "dependency_grapher/source_url_resolver"
 
       sig { override.returns(Dependabot::DependencyFile) }
       def relevant_dependency_file
@@ -48,7 +50,8 @@ module Dependabot
               package_url: purl,
               direct: version_dep.top_level? || !version_dep.metadata[:alias].nil?,
               runtime: version_dep.production?,
-              dependencies: subdependency_purls_for(version_dep)
+              dependencies: subdependency_purls_for(version_dep),
+              metadata: metadata_for(version_dep)
             )
           end
         end
@@ -268,6 +271,40 @@ module Dependabot
         else
           {}
         end
+      end
+
+      sig { params(dependency: Dependabot::Dependency).returns(T::Hash[String, String]) }
+      def metadata_for(dependency)
+        return {} unless Dependabot::Experiments.enabled?(:dependency_submission_source_url)
+
+        url = package_source_urls["#{dependency.name}@#{dependency.version}"]
+        url ? { "source_url" => url } : {}
+      end
+
+      sig { returns(T::Hash[String, String]) }
+      def package_source_urls
+        @package_source_urls ||= T.let(
+          fetch_package_source_urls,
+          T.nilable(T::Hash[String, String])
+        )
+      rescue StandardError => e
+        Dependabot.logger.warn("Error resolving package source URLs: #{e.message}")
+        @package_source_urls = {}
+      end
+
+      sig { returns(T::Hash[String, String]) }
+      def fetch_package_source_urls
+        target_lockfile = case detected_package_manager
+                          when NpmPackageManager::NAME then lockfiles_hash[:npm]
+                          when YarnPackageManager::NAME then lockfiles_hash[:yarn]
+                          when PNPMPackageManager::NAME then lockfiles_hash[:pnpm]
+                          end
+        return {} unless target_lockfile
+
+        SourceUrlResolver.new(
+          lockfile: target_lockfile,
+          package_manager: detected_package_manager
+        ).source_urls
       end
 
       sig { override.params(_dependency: Dependabot::Dependency).returns(String) }

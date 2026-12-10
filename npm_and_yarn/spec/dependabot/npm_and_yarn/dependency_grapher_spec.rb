@@ -1225,6 +1225,26 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
         expect(scoped_purl).to include("%40scope/package")
       end
     end
+
+    context "when dependency_submission_source_url experiment is toggled" do
+      let(:dependency_files) { project_dependency_files("grapher/npm_with_lockfile") }
+
+      after { Dependabot::Experiments.reset! }
+
+      it "omits source_url metadata by default" do
+        is_number = grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0")
+        expect(is_number.metadata).to eq({})
+      end
+
+      it "includes source_url metadata when the experiment is enabled" do
+        Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+        is_number = grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0")
+        expect(is_number.metadata).to eq(
+          "source_url" => "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"
+        )
+      end
+    end
   end
 
   describe "registration" do
