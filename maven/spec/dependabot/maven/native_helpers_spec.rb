@@ -282,7 +282,7 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
         )
 
         settings = Nokogiri::XML(settings_xml)
-        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("central")
+        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*")
         expect(settings.at_xpath("/settings/mirrors/mirror/url").text).to eq("https://replacement.example.test/maven")
         expect(settings.at_xpath("//pluginRepository/url").text).to eq("https://resolved.example.test/maven")
       end
@@ -393,7 +393,7 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
         )
 
         settings = Nokogiri::XML(settings_xml)
-        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("central")
+        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*")
         expect(settings.at_xpath("/settings/mirrors/mirror/url").text).to eq("https://replacement.example.test/maven")
       end
 

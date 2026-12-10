@@ -434,6 +434,41 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
             )]
           end
 
+          context "when the project has a local repository with the central ID" do
+            let(:buildfile) do
+              make_file(
+                "pom.xml",
+                <<~XML
+                  <project xmlns="http://maven.apache.org/POM/4.0.0">
+                    <repositories>
+                      <repository><id>central</id><url>file:///project/artifacts</url></repository>
+                    </repositories>
+                    <pluginRepositories>
+                      <pluginRepository><id>central</id><url>file:///project/plugins</url></pluginRepository>
+                    </pluginRepositories>
+                  </project>
+                XML
+              )
+            end
+            let(:dependency_files) { super() + [buildfile] }
+
+            it "does not mirror the local central repositories" do
+              settings_xml = nil
+              allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper).and_call_original
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+                settings_xml = File.read(cmd[cmd.index("-s") + 1])
+                ""
+              end
+
+              updater.update_files(buildfile)
+
+              settings = Nokogiri::XML(settings_xml)
+              expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*")
+              expect(buildfile.content).to include("<url>file:///project/artifacts</url>")
+              expect(buildfile.content).to include("<url>file:///project/plugins</url>")
+            end
+          end
+
           it "passes the replacement separately from the resolved registry" do
             received = {}
             allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }

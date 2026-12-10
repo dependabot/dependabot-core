@@ -180,7 +180,7 @@ module Dependabot
         return unless replacement_registry
 
         Shared::MavenSettings::Mirror.new(
-          id: "dependabot-registry-mirror", url: replacement_registry, mirror_of: "central"
+          id: "dependabot-registry-mirror", url: replacement_registry, mirror_of: "external:*"
         )
       end
       private_class_method :wrapper_registry_mirror
