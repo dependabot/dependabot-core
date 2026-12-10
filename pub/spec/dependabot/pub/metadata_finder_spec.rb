@@ -5,6 +5,7 @@ require "spec_helper"
 require "dependabot/dependency"
 require "dependabot/pub/metadata_finder"
 require_common_spec "metadata_finders/shared_examples_for_metadata_finders"
+require_common_spec "metadata_finders/shared_examples_for_package_metadata_sources"
 
 RSpec.describe Dependabot::Pub::MetadataFinder do
   let(:finder) do
@@ -168,4 +169,20 @@ RSpec.describe Dependabot::Pub::MetadataFinder do
       end
     end
   end
+
+  it_behaves_like "a metadata finder with package metadata and manifest sources",
+                  package_manager: "pub",
+                  dependency_name: "retry",
+                  package_metadata_source: {
+                    type: "hosted",
+                    description: { "name" => "retry", "url" => "https://pub.dev" }
+                  },
+                  manifest_source: {
+                    type: "git",
+                    description: {
+                      "url" => "https://github.com/example-org/example-package",
+                      "ref" => "main",
+                      "path" => "."
+                    }
+                  }
 end

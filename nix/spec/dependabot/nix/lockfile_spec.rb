@@ -67,7 +67,9 @@ RSpec.describe Dependabot::Nix::Lockfile do
               "root": {
                 "inputs": {
                   "alias": ["parent", "nested"],
-                  "parent": "parent-node"
+                  "chained-alias": ["alias"],
+                  "parent": "parent-node",
+                  "parent-alias": ["parent"]
                 }
               }
             },
@@ -82,6 +84,13 @@ RSpec.describe Dependabot::Nix::Lockfile do
         expect(lockfile.locked_revision("alias")).to eq("target-revision")
         expect(lockfile.original_source("alias"))
           .to include("type" => "gitlab", "ref" => "main")
+      end
+
+      it "reports which inputs follow a path through another input" do
+        expect(lockfile.follows_upstream?("alias")).to be(true)
+        expect(lockfile.follows_upstream?("chained-alias")).to be(true)
+        expect(lockfile.follows_upstream?("parent")).to be(false)
+        expect(lockfile.follows_upstream?("parent-alias")).to be(false)
       end
     end
 
@@ -105,6 +114,7 @@ RSpec.describe Dependabot::Nix::Lockfile do
       end
 
       it "returns nil for the cycle" do
+        expect(lockfile.follows_upstream?("first")).to be(false)
         expect(lockfile.input_node("first")).to be_nil
         expect(lockfile.locked_revision("first")).to be_nil
       end

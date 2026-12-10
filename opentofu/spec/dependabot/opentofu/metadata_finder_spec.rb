@@ -5,6 +5,7 @@ require "spec_helper"
 require "dependabot/dependency"
 require "dependabot/opentofu/metadata_finder"
 require_common_spec "metadata_finders/shared_examples_for_metadata_finders"
+require_common_spec "metadata_finders/shared_examples_for_package_metadata_sources"
 
 RSpec.describe Dependabot::Opentofu::MetadataFinder do
   subject(:finder) do
@@ -185,6 +186,24 @@ RSpec.describe Dependabot::Opentofu::MetadataFinder do
       it do
         expect(source_url).to eq("https://ghcr.io/diofeher/test-module")
       end
+
+      it "doesn't read release notes from the registry" do
+        expect(finder.releases_text).to be_nil
+      end
     end
   end
+
+  it_behaves_like "a metadata finder with package metadata and manifest sources",
+                  package_manager: "opentofu",
+                  package_metadata_source: {
+                    type: "registry",
+                    registry_hostname: "registry.opentofu.org",
+                    module_identifier: "example-org/example-package/aws"
+                  },
+                  manifest_source: {
+                    type: "git",
+                    url: "https://github.com/example-org/example-package",
+                    branch: nil,
+                    ref: "main"
+                  }
 end

@@ -1429,6 +1429,34 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
+  describe "#deduce_updated_dependency" do
+    let(:original_dependency) do
+      Dependabot::Dependency.new(
+        name: "example",
+        version: "1.0.0",
+        requirements: [],
+        package_manager: "bundler",
+        metadata: { follows_upstream: true }
+      )
+    end
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "example",
+        version: "1.1.0",
+        requirements: [],
+        package_manager: "bundler",
+        metadata: { follows_upstream: true }
+      )
+    end
+
+    it "keeps the dependency's metadata" do
+      updated_dependency = test_instance.send(:deduce_updated_dependency, dependency, original_dependency)
+
+      expect(updated_dependency.previous_version).to eq("1.0.0")
+      expect(updated_dependency.metadata).to eq(follows_upstream: true)
+    end
+  end
+
   describe "#skip_dependency? directory filtering" do
     let(:group) do
       instance_double(

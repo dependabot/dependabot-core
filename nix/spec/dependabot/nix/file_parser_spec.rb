@@ -228,7 +228,9 @@ RSpec.describe Dependabot::Nix::FileParser do
               "root": {
                 "inputs": {
                   "alias": ["parent", "nested"],
-                  "parent": "parent-node"
+                  "chained-alias": ["alias"],
+                  "parent": "parent-node",
+                  "parent-alias": ["parent"]
                 }
               }
             },
@@ -248,6 +250,17 @@ RSpec.describe Dependabot::Nix::FileParser do
             url: "https://gitlab.com/example/target",
             ref: "main"
           )
+      end
+
+      it "marks only inputs that follow a nested path" do
+        metadata = dependencies.to_h { |item| [item.name, item.metadata] }
+
+        expect(metadata).to eq(
+          "alias" => { follows_upstream: true },
+          "chained-alias" => { follows_upstream: true },
+          "parent" => {},
+          "parent-alias" => {}
+        )
       end
     end
 

@@ -18,7 +18,7 @@ module Dependabot
 
       sig { override.returns(T.nilable(Dependabot::Source)) }
       def look_up_source
-        source = RequirementSource.new(dependency.requirements.first)
+        source = requirement_source
         if source.type == "git"
           result = T.must(Source.from_url(source.description_string("url")))
           result.directory = source.description_string("path")
@@ -31,6 +31,19 @@ module Dependabot
         return nil unless repo
 
         Source.from_url(repo)
+      end
+
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        requirement_source.type != "git"
+      end
+
+      sig { returns(RequirementSource) }
+      def requirement_source
+        @requirement_source ||= T.let(
+          RequirementSource.new(dependency.requirements.first),
+          T.nilable(RequirementSource)
+        )
       end
 
       sig { params(repository_url: String).returns(Package::RegistryPackage) }

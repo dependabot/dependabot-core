@@ -26,6 +26,19 @@ module Dependabot
         end
       end
 
+      # Git and default sources come from the package URL in Package.swift or the
+      # Xcode project. Indirect packages, and ones only pinned in Package.resolved,
+      # may have been declared by another package.
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        return true if new_source_type == "registry"
+
+        dependency.requirements.none? do |requirement|
+          file = requirement.file
+          !file.nil? && File.basename(file) != "Package.resolved"
+        end
+      end
+
       sig { returns(T.nilable(String)) }
       def new_source_type
         dependency.source_type

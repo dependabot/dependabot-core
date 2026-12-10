@@ -54,6 +54,11 @@ module Dependabot
         end
       end
 
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        new_source_type != "git"
+      end
+
       sig { override.returns(T.nilable(String)) }
       def suggested_changelog_url
         case new_source_type

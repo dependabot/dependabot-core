@@ -721,4 +721,77 @@ RSpec.describe Dependabot::Bun::MetadataFinder do
       end
     end
   end
+
+  context "when the npm registry names a GitHub repository" do
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: dependency_name,
+        version: "2.0.0",
+        previous_version: "1.0.0",
+        requirements: [
+          { file: "package.json", requirement: "^2.0", groups: [], source: requirement_source }
+        ],
+        previous_requirements: [
+          { file: "package.json", requirement: "^1.0", groups: [], source: requirement_source }
+        ],
+        package_manager: "bun"
+      )
+    end
+    let(:requirement_source) { nil }
+    let(:repo_api_url) { "https://api.github.com/repos/example-org/example-package" }
+    let(:upgrade_guide_api_url) { "#{repo_api_url}/contents/UPGRADE.md?ref=main" }
+
+    before do
+      stub_request(:get, "https://registry.npmjs.org/etag/latest").to_return(
+        status: 200,
+        body: {
+          name: "etag",
+          version: "2.0.0",
+          repository: { type: "git", url: "https://github.com/example-org/example-package" }
+        }.to_json
+      )
+      stub_request(:get, repo_api_url).to_return(
+        status: 200,
+        body: { full_name: "example-org/example-package", private: true }.to_json,
+        headers: { "Content-Type" => "application/json" }
+      )
+      stub_request(:get, "#{repo_api_url}/contents/").to_return(
+        status: 200,
+        body: [{
+          name: "UPGRADE.md",
+          path: "UPGRADE.md",
+          type: "file",
+          size: 30,
+          url: upgrade_guide_api_url,
+          html_url: "https://github.com/example-org/example-package/blob/main/UPGRADE.md",
+          download_url: "https://raw.githubusercontent.com/example-org/example-package/main/UPGRADE.md"
+        }].to_json,
+        headers: { "Content-Type" => "application/json" }
+      )
+      stub_request(:get, upgrade_guide_api_url).to_return(
+        status: 200,
+        body: { content: Base64.encode64("UPGRADE-GUIDE-MARKER") }.to_json,
+        headers: { "Content-Type" => "application/json" }
+      )
+    end
+
+    context "when the repository is private" do
+      it "doesn't read content from the repository" do
+        expect(finder.source_url).to eq("https://github.com/example-org/example-package")
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(WebMock).not_to have_requested(:get, %r{\A#{Regexp.escape(repo_api_url)}/})
+      end
+    end
+
+    context "when the dependency has a git source in the manifest" do
+      let(:requirement_source) do
+        { type: "git", url: "https://github.com/example-org/example-package", branch: nil, ref: "main" }
+      end
+
+      it "reads the upgrade guide without checking visibility" do
+        expect(finder.upgrade_guide_text).to eq("UPGRADE-GUIDE-MARKER")
+        expect(WebMock).not_to have_requested(:get, repo_api_url)
+      end
+    end
+  end
 end

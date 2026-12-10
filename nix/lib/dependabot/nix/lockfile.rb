@@ -74,6 +74,23 @@ module Dependabot
         FollowsPath.from_value(reference)&.segments
       end
 
+      # Whether a root input's follows chain passes through another input, in
+      # which case its source was chosen by that input's flake.
+      sig { params(input_name: String).returns(T::Boolean) }
+      def follows_upstream?(input_name)
+        reference = T.let(root_inputs[input_name], Object)
+        visited = T.let(Set.new, T::Set[String])
+
+        loop do
+          path = FollowsPath.from_value(reference)
+          return false unless path
+          return true unless path.tail.empty?
+          return false unless visited.add?(path.head)
+
+          reference = root_inputs[path.head]
+        end
+      end
+
       sig { params(input_name: String).returns(T.nilable(Node)) }
       def input_node(input_name)
         label = resolve_reference(root_inputs[input_name], T.let(Set.new, T::Set[String]))

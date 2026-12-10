@@ -42,7 +42,11 @@ RSpec.describe Dependabot::MetadataFinders::Base do
     }]
   end
 
-  before { allow(finder).to receive(:source).and_return(source) }
+  before do
+    allow(finder).to receive(:source).and_return(source)
+    stub_request(:get, "https://api.github.com/repos/gocardless/business")
+      .to_return(status: 200, body: { private: false }.to_json, headers: { "Content-Type" => "application/json" })
+  end
 
   describe "#source_url" do
     subject(:source_url) { finder.source_url }
@@ -290,31 +294,71 @@ RSpec.describe Dependabot::MetadataFinders::Base do
     end
   end
 
-  describe "reading content from a directory named by package metadata" do
-    let(:changelog_finder_source) do
-      captured = T.let(nil, T.nilable(Dependabot::Source))
+  describe "reading content from a source named by package metadata" do
+    let(:json_headers) { { "Content-Type" => "application/json" } }
+
+    def changelog_finder_args
+      args = T.let(nil, T.nilable(T::Hash[Symbol, Object]))
       allow(Dependabot::MetadataFinders::Base::ChangelogFinder).to receive(:new) do |**kwargs|
-        captured = kwargs[:source]
+        args = kwargs
         instance_double(Dependabot::MetadataFinders::Base::ChangelogFinder, changelog_url: nil)
       end
       finder.changelog_url
-      captured
+      args
     end
 
-    before do
-      allow(finder).to receive(:source_from_package_metadata?).and_return(true)
-      stub_request(:get, "https://api.github.com/repos/gocardless/business").to_return(
-        status: 200,
-        body: { private: false }.to_json,
-        headers: { "Content-Type" => "application/json" }
-      )
+    context "when the repository is private" do
+      before do
+        stub_request(:get, "https://api.github.com/repos/gocardless/business")
+          .to_return(status: 200, body: { private: true }.to_json, headers: json_headers)
+      end
+
+      it "doesn't read changelogs, releases or commits from it" do
+        allow(Dependabot::MetadataFinders::Base::ReleaseFinder)
+          .to receive(:new)
+          .and_return(instance_double(Dependabot::MetadataFinders::Base::ReleaseFinder, releases_url: nil))
+        allow(Dependabot::MetadataFinders::Base::CommitsFinder)
+          .to receive(:new)
+          .and_return(instance_double(Dependabot::MetadataFinders::Base::CommitsFinder, commits_url: nil))
+
+        expect(changelog_finder_args).to include(source: nil)
+        finder.releases_url
+        finder.commits_url
+        expect(Dependabot::MetadataFinders::Base::ReleaseFinder)
+          .to have_received(:new).with(hash_including(source: nil))
+        expect(Dependabot::MetadataFinders::Base::CommitsFinder)
+          .to have_received(:new).with(hash_including(source: nil))
+      end
+
+      it "still links to it" do
+        expect(finder.source_url).to eq("https://github.com/gocardless/business")
+      end
+
+      context "when the finder's source comes from the repository being updated" do
+        before { allow(finder).to receive(:source_from_package_metadata?).and_return(false) }
+
+        it "reads content without checking visibility" do
+          expect(changelog_finder_args).to include(source: source)
+          expect(a_request(:get, "https://api.github.com/repos/gocardless/business")).not_to have_been_made
+        end
+      end
     end
 
-    context "when the directory is inside the repository" do
-      before { source.directory = "packages/business" }
+    context "when the repository's visibility can't be determined" do
+      before do
+        stub_request(:get, "https://api.github.com/repos/gocardless/business").to_return(status: 404)
+      end
 
-      it "reads content from it" do
-        expect(changelog_finder_source).to eq(source)
+      it "doesn't read content from it" do
+        expect(changelog_finder_args).to include(source: nil)
+      end
+    end
+
+    context "when the repository isn't on github.com" do
+      let(:source) { Dependabot::Source.new(provider: "gitlab", repo: "gocardless/business") }
+
+      it "doesn't read content from it" do
+        expect(changelog_finder_args).to include(source: nil)
       end
     end
 
@@ -322,7 +366,7 @@ RSpec.describe Dependabot::MetadataFinders::Base do
       before { source.directory = "../../../other-org/other-repo/contents" }
 
       it "doesn't read content from it" do
-        expect(changelog_finder_source).to be_nil
+        expect(changelog_finder_args).to include(source: nil)
         expect(a_request(:get, "https://api.github.com/repos/gocardless/business")).not_to have_been_made
       end
     end
@@ -331,7 +375,7 @@ RSpec.describe Dependabot::MetadataFinders::Base do
       before { source.directory = "%2e%2e/%2e%2e/other-org/other-repo" }
 
       it "doesn't read content from it" do
-        expect(changelog_finder_source).to be_nil
+        expect(changelog_finder_args).to include(source: nil)
       end
     end
 
@@ -339,7 +383,82 @@ RSpec.describe Dependabot::MetadataFinders::Base do
       before { source.directory = "..\\..\\other-org\\other-repo" }
 
       it "doesn't read content from it" do
-        expect(changelog_finder_source).to be_nil
+        expect(changelog_finder_args).to include(source: nil)
+      end
+    end
+
+    context "when the directory is inside the repository" do
+      before { source.directory = "packages/business" }
+
+      it "reads content from it" do
+        expect(changelog_finder_args).to include(source: source)
+      end
+    end
+
+    context "with a suggested changelog URL whose fragment names another repository" do
+      before do
+        allow(finder).to receive(:suggested_changelog_url).and_return(
+          "https://ghe.example.com/other-org/other-repo/blob/main/CHANGELOG.md#https://github.com/gocardless/business"
+        )
+      end
+
+      it "doesn't read the suggested changelog" do
+        expect(changelog_finder_args).to include(source: source, suggested_changelog_url: nil)
+        expect(a_request(:get, /ghe\.example\.com/)).not_to have_been_made
+      end
+    end
+
+    context "with a suggested changelog URL" do
+      before do
+        allow(finder).to receive(:suggested_changelog_url).and_return(
+          "https://github.com/other-org/other-repo/blob/main/CHANGELOG.md"
+        )
+      end
+
+      context "when the suggested repository is private" do
+        before do
+          stub_request(:get, "https://api.github.com/repos/other-org/other-repo")
+            .to_return(status: 200, body: { private: true }.to_json, headers: json_headers)
+        end
+
+        it "doesn't read the suggested changelog" do
+          expect(changelog_finder_args).to include(source: source, suggested_changelog_url: nil)
+        end
+      end
+
+      context "when the suggested repository is public" do
+        before do
+          stub_request(:get, "https://api.github.com/repos/other-org/other-repo")
+            .to_return(status: 200, body: { private: false }.to_json, headers: json_headers)
+        end
+
+        it "reads the suggested changelog" do
+          expect(changelog_finder_args).to include(
+            suggested_changelog_url: "https://github.com/other-org/other-repo/blob/main/CHANGELOG.md"
+          )
+        end
+      end
+    end
+
+    context "with a suggested changelog URL without a scheme" do
+      let(:suggested_url) { "github.com/other-org/other-repo/blob/main/CHANGELOG.md" }
+
+      before do
+        allow(finder).to receive(:suggested_changelog_url).and_return(suggested_url)
+        stub_request(:get, "https://api.github.com/repos/other-org/other-repo")
+          .to_return(status: 200, body: { private: false }.to_json, headers: json_headers)
+      end
+
+      it "reads the suggested changelog when the repository is public" do
+        expect(changelog_finder_args).to include(suggested_changelog_url: suggested_url)
+      end
+
+      context "when it is protocol-relative" do
+        let(:suggested_url) { "//github.com/other-org/other-repo/blob/main/CHANGELOG.md" }
+
+        it "reads the suggested changelog when the repository is public" do
+          expect(changelog_finder_args).to include(suggested_changelog_url: suggested_url)
+        end
       end
     end
   end

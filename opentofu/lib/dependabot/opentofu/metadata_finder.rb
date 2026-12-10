@@ -26,6 +26,12 @@ module Dependabot
         end
       end
 
+      # Only git sources name the repository directly in the configuration
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        new_source_type != "git"
+      end
+
       sig { returns(T.nilable(String)) }
       def new_source_type
         dependency.source_type

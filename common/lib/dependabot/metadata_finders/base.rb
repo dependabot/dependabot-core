@@ -57,7 +57,7 @@ module Dependabot
             dependency: dependency,
             source: content_source,
             credentials: credentials,
-            suggested_changelog_url: suggested_changelog_url
+            suggested_changelog_url: content_suggested_changelog_url
           ),
           T.nilable(ChangelogFinder)
         )
@@ -71,7 +71,7 @@ module Dependabot
             dependency: dependency,
             source: content_source,
             credentials: credentials,
-            suggested_changelog_url: suggested_changelog_url
+            suggested_changelog_url: content_suggested_changelog_url
           ),
           T.nilable(ChangelogFinder)
         )
@@ -85,7 +85,7 @@ module Dependabot
             dependency: dependency,
             source: content_source,
             credentials: credentials,
-            suggested_changelog_url: suggested_changelog_url
+            suggested_changelog_url: content_suggested_changelog_url
           ),
           T.nilable(ChangelogFinder)
         )
@@ -99,7 +99,7 @@ module Dependabot
             dependency: dependency,
             source: content_source,
             credentials: credentials,
-            suggested_changelog_url: suggested_changelog_url
+            suggested_changelog_url: content_suggested_changelog_url
           ),
           T.nilable(ChangelogFinder)
         )
@@ -192,12 +192,14 @@ module Dependabot
         raise NotImplementedError
       end
 
-      # Whether the source was chosen by package metadata (e.g. a registry's
-      # repository field), which the package publisher controls rather than
-      # the repository being updated.
+      # Whether the source (and suggested changelog URL) could have been chosen
+      # by package metadata, such as a registry's repository field, which the
+      # package publisher controls rather than the repository being updated.
+      # Finders whose source always comes from the repository being updated
+      # (e.g. a git URL in its manifest) override this to return false.
       sig { overridable.returns(T::Boolean) }
       def source_from_package_metadata?
-        false
+        true
       end
 
       # The source to read changelogs, release notes and commits from. Package
@@ -213,6 +215,31 @@ module Dependabot
           candidate && content_readable?(candidate) ? candidate : nil,
           T.nilable(Dependabot::Source)
         )
+      end
+
+      sig { returns(T.nilable(String)) }
+      def content_suggested_changelog_url
+        return @content_suggested_changelog_url if defined?(@content_suggested_changelog_url)
+
+        url = suggested_changelog_url&.split("#")&.first
+        @content_suggested_changelog_url = T.let(
+          url && suggested_changelog_readable?(url) ? url : nil,
+          T.nilable(String)
+        )
+      end
+
+      sig { params(url: String).returns(T::Boolean) }
+      def suggested_changelog_readable?(url)
+        return true unless source_from_package_metadata?
+
+        # Package metadata sometimes leaves the scheme off, e.g. "github.com/org/repo/..."
+        absolute_url = url.match?(%r{\A[a-z][a-z0-9+.-]*://}i) ? url : "https://#{url.delete_prefix('//')}"
+        return false unless URI.parse(absolute_url).host&.downcase == "github.com"
+
+        suggested_source = Source.from_url(url)
+        !suggested_source.nil? && content_readable?(suggested_source)
+      rescue URI::InvalidURIError
+        false
       end
 
       sig { params(candidate: Dependabot::Source).returns(T::Boolean) }
@@ -236,6 +263,18 @@ module Dependabot
       def public_repository?(candidate)
         return false unless candidate.provider == "github" && candidate.hostname == "github.com"
 
+        public_repositories.fetch(candidate.repo.downcase) do |repo|
+          public_repositories[repo] = fetch_public_repository?(candidate)
+        end
+      end
+
+      sig { returns(T::Hash[String, T::Boolean]) }
+      def public_repositories
+        @public_repositories ||= T.let({}, T.nilable(T::Hash[String, T::Boolean]))
+      end
+
+      sig { params(candidate: Dependabot::Source).returns(T::Boolean) }
+      def fetch_public_repository?(candidate)
         Dependabot::Clients::GithubWithRetries
           .for_source(source: candidate, credentials: credentials)
           .public_repository?(candidate.repo)

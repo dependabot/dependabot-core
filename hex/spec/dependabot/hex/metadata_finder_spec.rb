@@ -7,6 +7,7 @@ require "spec_helper"
 require "dependabot/dependency"
 require "dependabot/hex/metadata_finder"
 require_common_spec "metadata_finders/shared_examples_for_metadata_finders"
+require_common_spec "metadata_finders/shared_examples_for_package_metadata_sources"
 
 RSpec.describe Dependabot::Hex::MetadataFinder do
   subject(:finder) do
@@ -140,4 +141,14 @@ RSpec.describe Dependabot::Hex::MetadataFinder do
       end
     end
   end
+
+  it_behaves_like "a metadata finder with package metadata and manifest sources",
+                  package_manager: "hex",
+                  package_metadata_source: nil,
+                  manifest_source: {
+                    type: "git",
+                    url: "https://github.com/example-org/example-package",
+                    branch: nil,
+                    ref: "main"
+                  }
 end

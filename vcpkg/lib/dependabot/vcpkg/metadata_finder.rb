@@ -27,6 +27,12 @@ module Dependabot
 
       private
 
+      # The source is the git URL in the manifest or the vcpkg baseline
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        false
+      end
+
       sig { override.returns(T.nilable(Dependabot::Source)) }
       def look_up_source
         # Check if this is a Git dependency with a specific source

@@ -5,6 +5,7 @@ require "spec_helper"
 require "dependabot/credential"
 require "dependabot/dependency"
 require "dependabot/nix/metadata_finder"
+require "dependabot/nix/version"
 require_common_spec "metadata_finders/shared_examples_for_metadata_finders"
 
 RSpec.describe Dependabot::Nix::MetadataFinder do
@@ -29,6 +30,8 @@ RSpec.describe Dependabot::Nix::MetadataFinder do
   end
   sig { returns(String) }
   let(:url) { "https://github.com/NixOS/nixpkgs" }
+  sig { returns(T::Hash[Symbol, T::Boolean]) }
+  let(:dependency_metadata) { {} }
   sig { returns(Dependabot::Dependency) }
   let(:dependency) do
     Dependabot::Dependency.new(
@@ -47,7 +50,8 @@ RSpec.describe Dependabot::Nix::MetadataFinder do
         groups: [],
         source: { type: "git", url: url, branch: "nixos-unstable", ref: "nixos-unstable" }
       }],
-      package_manager: "nix"
+      package_manager: "nix",
+      metadata: dependency_metadata
     )
   end
   # rubocop:enable RSpec/ScatteredLet
@@ -103,6 +107,45 @@ RSpec.describe Dependabot::Nix::MetadataFinder do
       end
 
       it { is_expected.to eq("https://github.com/NixOS/nixpkgs") }
+    end
+  end
+
+  describe "#releases_url" do
+    sig { returns(T.nilable(String)) }
+    subject(:releases_url) { finder.releases_url }
+
+    # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+    sig { returns(String) }
+    let(:url) { "https://github.com/example-org/example-flake" }
+    sig { returns(String) }
+    let(:repo_api_url) { "https://api.github.com/repos/example-org/example-flake" }
+    sig { returns(T::Hash[String, String]) }
+    let(:json_headers) { { "Content-Type" => "application/json" } }
+    # rubocop:enable RSpec/ScatteredLet
+
+    before do
+      stub_request(:get, repo_api_url)
+        .to_return(status: 200, body: { private: true }.to_json, headers: json_headers)
+      stub_request(:get, "#{repo_api_url}/releases?per_page=100")
+        .to_return(status: 200, body: [{ tag_name: "v1.0.0" }].to_json, headers: json_headers)
+    end
+
+    context "when flake.nix names the input" do
+      it "reads releases without checking visibility" do
+        expect(releases_url).to eq("https://github.com/example-org/example-flake/releases")
+        expect(WebMock).not_to have_requested(:get, repo_api_url)
+      end
+    end
+
+    context "when the input follows another input's flake" do
+      sig { returns(T::Hash[Symbol, T::Boolean]) }
+      let(:dependency_metadata) { { follows_upstream: true } }
+
+      it "doesn't read releases from a private repository" do
+        expect(releases_url).to be_nil
+        expect(WebMock).to have_requested(:get, repo_api_url)
+        expect(WebMock).not_to have_requested(:get, "#{repo_api_url}/releases?per_page=100")
+      end
     end
   end
 end
