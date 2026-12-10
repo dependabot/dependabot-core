@@ -79,7 +79,7 @@ module Dependabot
 
       sig { override.returns(T::Array[Dependabot::DependencyRequirement]) }
       def updated_requirements
-        with_branch_commit_cooldown_repository_cache do
+        with_branch_repository_cache do
           dependency.requirements.map do |req|
             source = req.source_hash
             updated = updated_ref(source, onboarded: onboarded_requirement?(req))
@@ -252,45 +252,6 @@ module Dependabot
       end
 
       sig do
-        params(source_checker: Dependabot::GitCommitChecker)
-          .returns(T.nilable(String))
-      end
-      def latest_commit_for_pinned_ref(source_checker)
-        source_details = source_checker.dependency_source_details
-        cache_key = [source_details&.url, source_details&.ref]
-        @latest_commit_for_pinned_ref ||= T.let(
-          {},
-          T.nilable(T::Hash[T::Array[T.nilable(String)], T.nilable(String)])
-        )
-        cache = @latest_commit_for_pinned_ref
-        return cache.fetch(cache_key) if cache.key?(cache_key)
-
-        cache[cache_key] = T.let(
-          begin
-            head_commit_for_ref_sha = source_checker.head_commit_for_pinned_ref
-            if head_commit_for_ref_sha
-              head_commit_for_ref_sha
-            else
-              url = source_details&.url
-              source = T.must(Source.from_url(url))
-
-              SharedHelpers.in_a_temporary_directory(File.dirname(source.repo)) do |temp_dir|
-                repo_contents_path = File.join(temp_dir, File.basename(source.repo))
-
-                RepositoryCloner.clone(url: T.must(url), path: repo_contents_path)
-
-                Dir.chdir(repo_contents_path) do
-                  ref_branch = ContainingBranchFinder.find(T.must(source_details&.ref))
-                  source_checker.head_commit_for_local_branch(ref_branch) if ref_branch
-                end
-              end
-            end
-          end,
-          T.nilable(String)
-        )
-      end
-
-      sig do
         params(
           source: T.nilable(Dependabot::DependencyRequirement::ObjectHash),
           onboarded: T::Boolean
@@ -426,7 +387,7 @@ module Dependabot
 
         if dependency.requirements.length > 1 && (ref = git_source&.fetch(:ref, nil))
           url = git_source.fetch(:url, nil)
-          commit = finder.latest_commit_for_source(T.must(url), ref)
+          commit = finder.latest_commit_for_source(T.must(url), ref) { latest_commit_for_pinned_ref(source_checker) }
           commit ||= latest_commit_for_pinned_ref(source_checker)
           return unless commit
 

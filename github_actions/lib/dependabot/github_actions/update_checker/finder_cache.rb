@@ -20,22 +20,65 @@ module Dependabot
 
         private
 
+        sig { params(source_checker: Dependabot::GitCommitChecker).returns(T.nilable(String)) }
+        def latest_commit_for_pinned_ref(source_checker)
+          source_details = source_checker.dependency_source_details
+          cache_key = [source_details&.url, source_details&.ref]
+          @latest_commit_for_pinned_ref ||= T.let(
+            {},
+            T.nilable(T::Hash[T::Array[T.nilable(String)], T.nilable(String)])
+          )
+          cache = @latest_commit_for_pinned_ref
+          return cache.fetch(cache_key) if cache.key?(cache_key)
+
+          cache[cache_key] = T.let(
+            begin
+              head_commit_for_ref_sha = source_checker.head_commit_for_pinned_ref
+              if head_commit_for_ref_sha
+                head_commit_for_ref_sha
+              else
+                url = source_details&.url
+                path = branch_repository_path({ url: T.must(url) })
+                if path
+                  branch_head_in_repository(path, source_checker)
+                else
+                  repository = T.must(Source.from_url(url))
+                  SharedHelpers.in_a_temporary_directory(File.dirname(repository.repo)) do |temp_dir|
+                    repo_contents_path = File.join(temp_dir, File.basename(repository.repo))
+                    RepositoryCloner.clone(url: T.must(url), path: repo_contents_path)
+                    branch_head_in_repository(repo_contents_path, source_checker)
+                  end
+                end
+              end
+            end,
+            T.nilable(String)
+          )
+        end
+
+        sig { params(path: String, source_checker: Dependabot::GitCommitChecker).returns(T.nilable(String)) }
+        def branch_head_in_repository(path, source_checker)
+          Dir.chdir(path) do
+            ref_branch = ContainingBranchFinder.find(T.must(source_checker.dependency_source_details&.ref))
+            source_checker.head_commit_for_local_branch(ref_branch) if ref_branch
+          end
+        end
+
         sig do
           params(
             block: T.proc.returns(T::Array[Dependabot::DependencyRequirement])
           ).returns(T::Array[Dependabot::DependencyRequirement])
         end
-        def with_branch_commit_cooldown_repository_cache(&block)
-          return yield unless dependency.requirements.length > 1 && update_cooldown&.included?(dependency.name)
+        def with_branch_repository_cache(&block)
+          return yield unless dependency.requirements.length > 1
 
           SharedHelpers.in_a_temporary_directory do |directory|
-            @branch_commit_cooldown_temp_dir = T.let(directory.to_s, T.nilable(String))
-            @branch_commit_cooldown_repository_paths = T.let({}, T.nilable(T::Hash[String, String]))
+            @branch_repository_temp_dir = T.let(directory.to_s, T.nilable(String))
+            @branch_repository_paths = T.let({}, T.nilable(T::Hash[String, String]))
             begin
               yield
             ensure
-              @branch_commit_cooldown_temp_dir = nil
-              @branch_commit_cooldown_repository_paths = nil
+              @branch_repository_temp_dir = nil
+              @branch_repository_paths = nil
             end
           end
         end
@@ -65,7 +108,7 @@ module Dependabot
           repository_path = if finder.branch_commit_cooldown_cached?(commit)
                               nil
                             else
-                              branch_commit_cooldown_repository_path(source)
+                              branch_repository_path(source)
                             end
           finder.branch_commit_in_cooldown?(commit, repository_path: repository_path)
         rescue StandardError => e
@@ -101,20 +144,20 @@ module Dependabot
         end
 
         sig { params(source: GitSource).returns(T.nilable(String)) }
-        def branch_commit_cooldown_repository_path(source)
-          directory = @branch_commit_cooldown_temp_dir
+        def branch_repository_path(source)
+          directory = @branch_repository_temp_dir
           return unless directory
 
           url = T.must(source.fetch(:url, nil))
-          @branch_commit_cooldown_repository_paths ||= T.let(
+          @branch_repository_paths ||= T.let(
             {},
             T.nilable(T::Hash[String, String])
           )
-          return @branch_commit_cooldown_repository_paths[url] if @branch_commit_cooldown_repository_paths.key?(url)
+          return @branch_repository_paths[url] if @branch_repository_paths.key?(url)
 
-          path = File.join(directory, "repository-#{@branch_commit_cooldown_repository_paths.length}")
-          Dependabot::GithubActions::RepositoryCloner.clone(url: url, path: path, bare: true)
-          @branch_commit_cooldown_repository_paths[url] = path
+          path = File.join(directory, "repository-#{@branch_repository_paths.length}")
+          Dependabot::GithubActions::RepositoryCloner.clone(url: url, path: path)
+          @branch_repository_paths[url] = path
         end
 
         sig do

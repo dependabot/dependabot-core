@@ -116,9 +116,15 @@ module Dependabot
           release
         end
 
-        sig { params(source_url: String, source_ref: String).returns(T.nilable(String)) }
-        def latest_commit_for_source(source_url, source_ref)
-          T.must(package_details_fetcher).latest_commit_for_source(source_url, source_ref)
+        sig do
+          params(
+            source_url: String,
+            source_ref: String,
+            block: T.nilable(T.proc.returns(T.nilable(String)))
+          ).returns(T.nilable(String))
+        end
+        def latest_commit_for_source(source_url, source_ref, &block)
+          T.must(package_details_fetcher).latest_commit_for_source(source_url, source_ref, &block)
         end
 
         sig { returns(T.nilable(Dependabot::GithubActions::Package::ReleaseCandidate)) }

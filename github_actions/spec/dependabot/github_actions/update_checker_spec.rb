@@ -1038,6 +1038,51 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
       end
 
+      context "when different untagged SHAs require a branch lookup" do
+        let(:clone_urls) { [] }
+
+        before do
+          allow(Dependabot::GitCommitChecker).to receive(:new).and_wrap_original do |method, **kwargs|
+            instance = method.call(**kwargs)
+            allow(instance).to receive(:head_commit_for_pinned_ref).and_return(nil)
+            allow(instance).to receive(:head_commit_for_local_branch) do |branch|
+              { "first" => first_head, "second" => second_head }.fetch(branch)
+            end
+            instance
+          end
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |url:, path:, **_options|
+            clone_urls << url
+            FileUtils.mkdir_p(path)
+          end
+          allow(Dependabot::GithubActions::ContainingBranchFinder).to receive(:find) do |ref|
+            { first_ref => "first", second_ref => "second" }.fetch(ref)
+          end
+        end
+
+        it "reuses one clone for both branch lookups" do
+          expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
+          expect(clone_urls).to eq(["https://github.com/actions/checkout"])
+        end
+
+        context "with a cooldown" do
+          let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
+
+          before do
+            allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
+              .to receive(:new).and_wrap_original do |method, **kwargs|
+                finder = method.call(**kwargs)
+                allow(finder).to receive(:fetch_date_from_git).and_return("2020-01-01T00:00:00Z")
+                finder
+              end
+          end
+
+          it "shares the clone with the commit date lookups" do
+            expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_head])
+            expect(clone_urls).to eq(["https://github.com/actions/checkout"])
+          end
+        end
+      end
+
       context "when the SHA commit is not tagged" do
         let(:second_ref) { first_ref }
         let(:second_head) { first_head }
@@ -1426,7 +1471,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       it "reports a fingerprint without the repository URL or the temporary clone path" do
         expect { updated_requirements }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed) do |error|
           expect(error.backtrace.join("\n"))
-            .to match(/update_checker\.rb:\d+:in .*UpdateChecker#latest_commit_for_pinned_ref/)
+            .to match(%r{update_checker/finder_cache\.rb:\d+:in .*#latest_commit_for_pinned_ref})
           expect(error.sentry_context[:fingerprint])
             .to eq(["git clone --no-recurse-submodules <url> <path>"])
         end

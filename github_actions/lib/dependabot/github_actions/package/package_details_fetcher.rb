@@ -190,13 +190,19 @@ module Dependabot
           result.sort_by(&:version).reverse
         end
 
-        sig { params(source_url: String, source_ref: String).returns(T.nilable(String)) }
-        def latest_commit_for_source(source_url, source_ref)
+        sig do
+          params(
+            source_url: String,
+            source_ref: String,
+            block: T.nilable(T.proc.returns(T.nilable(String)))
+          ).returns(T.nilable(String))
+        end
+        def latest_commit_for_source(source_url, source_ref, &block)
           requirement = dependency.requirements.first
           return unless requirement &&
                         [requirement.source_string("url"), requirement.source_string("ref")] == [source_url, source_ref]
 
-          latest_commit_for_pinned_ref
+          latest_commit_for_pinned_ref(&block)
         end
 
         private
@@ -230,13 +236,15 @@ module Dependabot
           @current_version ||= T.let(dependency.numeric_version, T.nilable(Dependabot::Version))
         end
 
-        sig { returns(T.nilable(String)) }
-        def latest_commit_for_pinned_ref
+        sig { params(block: T.nilable(T.proc.returns(T.nilable(String)))).returns(T.nilable(String)) }
+        def latest_commit_for_pinned_ref(&block)
           @latest_commit_for_pinned_ref ||= T.let(
             begin
               head_commit_for_ref_sha = git_commit_checker.head_commit_for_pinned_ref
               if head_commit_for_ref_sha
                 head_commit_for_ref_sha
+              elsif block
+                yield
               else
                 url = git_commit_checker.dependency_source_details&.url
                 source = T.must(Source.from_url(url))
