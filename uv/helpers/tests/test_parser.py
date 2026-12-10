@@ -11,6 +11,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib import parser  # noqa: E402
 
 
+class MarkerNormalizationTest(unittest.TestCase):
+    def test_normalizes_valid_markers_when_another_marker_is_invalid(self):
+        markers = [
+            "sys_platform == 'linux'",
+            "invalid marker",
+            "python_version < '3.12'",
+        ]
+
+        result = json.loads(parser.normalize_markers(markers))
+
+        self.assertEqual(
+            result["result"],
+            ['sys_platform == "linux"', None, 'python_version < "3.12"'],
+        )
+
+
 class Pep735GroupLookupTest(unittest.TestCase):
     def test_normalizes_group_names_linearly_for_a_manifest(self):
         group_count = 30

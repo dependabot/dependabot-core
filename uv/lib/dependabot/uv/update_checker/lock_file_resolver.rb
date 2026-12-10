@@ -288,7 +288,9 @@ module Dependabot
             {}.compare_by_identity,
             T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]]
           )
-          manifests.each { |manifest| sources_by_file[manifest] = SourcesTable.sources(manifest) }
+          manifests.each do |manifest|
+            sources_by_file[manifest] = SourcesTable.cached_sources(manifest, source_tables)
+          end
 
           document.resolution_packages.filter_map do |package|
             next unless NameNormaliser.normalise(package.name) == dependency_name
@@ -317,6 +319,14 @@ module Dependabot
           parser = FileParser::PyprojectFilesParser.new(dependency_files: dependency_files)
 
           [root, *parser.workspace_member_pyproject_files].compact
+        end
+
+        sig { returns(T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]]) }
+        def source_tables
+          @source_tables ||= T.let(
+            {}.compare_by_identity,
+            T.nilable(T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]])
+          )
         end
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }

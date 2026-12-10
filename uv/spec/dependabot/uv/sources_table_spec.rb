@@ -195,7 +195,7 @@ RSpec.describe Dependabot::Uv::SourcesTable do
     end
 
     context "when the marker helper returns a non-string value" do
-      let(:helper_response) { [nil] }
+      let(:helper_response) { [1] }
 
       it { expect { sources }.to raise_error(TypeError) }
     end
@@ -218,6 +218,28 @@ RSpec.describe Dependabot::Uv::SourcesTable do
         expect(Dependabot::SharedHelpers).not_to have_received(:run_helper_subprocess)
           .with(hash_including(function: "normalize_markers"))
       end
+    end
+  end
+
+  describe ".workspace_checkout?" do
+    it "looks up each manifest source once" do
+      manifest = Dependabot::DependencyFile.new(name: "pyproject.toml", content: "")
+      lockfile = Dependabot::DependencyFile.new(name: "uv.lock", content: "")
+      sources = { "workspace_lib" => { "workspace" => true } }
+
+      allow(Dependabot::Uv::NameNormaliser).to receive(:normalise).and_call_original
+
+      expect(
+        described_class.workspace_checkout?(
+          [manifest],
+          "workspace-lib",
+          "packages/workspace-lib",
+          lockfile,
+          manifest => sources
+        )
+      ).to be(true)
+      expect(Dependabot::Uv::NameNormaliser).to have_received(:normalise)
+        .with("workspace_lib").once
     end
   end
 end

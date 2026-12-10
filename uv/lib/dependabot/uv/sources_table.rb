@@ -25,6 +25,7 @@ module Dependabot
       NEXT_TABLE = /^[ \t]*\[/
       # Keys that limit a source to some environments, extras or dependency groups.
       SELECTOR_KEYS = %w(marker extra group).freeze
+      INVALID_MARKER = Object.new.freeze
       Cache = T.type_alias { T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]] }
 
       # What the rewrite anchors on: the key verbatim at the start of its line, and the tag it is
@@ -140,19 +141,22 @@ module Dependabot
       end
       def self.workspace_checkout?(manifest_files, dependency_name, source_path, lockfile, sources_by_file)
         normalised_name = NameNormaliser.normalise(dependency_name)
-        sources_for_name = manifest_files.filter_map do |file|
+        source_configs = T.let(
+          {},
+          T::Hash[Dependabot::DependencyFile, T.nilable(Object)]
+        )
+        manifest_files.each do |file|
           file_sources = sources_by_file[file]
-          source_for(file_sources, normalised_name) if file_sources
+          source_configs[file] = source_for(file_sources, normalised_name) if file_sources
         end
+        sources_for_name = source_configs.values.compact
         return false unless sources_for_name.any? do |source|
           source_entries(source).any? { |entry| workspace_source?(entry["workspace"]) }
         end
         return true unless source_path
 
         manifest_files.none? do |file|
-          file_sources = sources_by_file[file]
-          config = source_for(file_sources, normalised_name) if file_sources
-          path_source_matches?(file, config, source_path, lockfile)
+          path_source_matches?(file, source_configs[file], source_path, lockfile)
         end
       end
 
@@ -367,7 +371,7 @@ module Dependabot
         entries.each do |entry|
           next unless entry["marker"].is_a?(String)
 
-          entry["marker"] = T.must(normalized_markers[marker_index])
+          entry["marker"] = normalized_markers[marker_index] || INVALID_MARKER
           marker_index += 1
         end
         sources
@@ -375,7 +379,7 @@ module Dependabot
 
       sig do
         params(markers: T::Array[String], entries: T::Array[T::Hash[String, Object]])
-          .returns(T.nilable(T::Array[String]))
+          .returns(T.nilable(T::Array[T.nilable(String)]))
       end
       def self.normalize_workspace_markers(markers, entries)
         normalize_markers(markers)
@@ -386,7 +390,7 @@ module Dependabot
         nil
       end
 
-      sig { params(markers: T::Array[String]).returns(T::Array[String]) }
+      sig { params(markers: T::Array[String]).returns(T::Array[T.nilable(String)]) }
       def self.normalize_markers(markers)
         result = SharedHelpers.run_helper_subprocess(
           command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
@@ -394,15 +398,16 @@ module Dependabot
           args: [markers]
         )
         unless valid_marker_result?(result, markers.length)
-          raise TypeError, "Normalized uv source markers must be strings"
+          raise TypeError, "Normalized uv source markers must be strings or nil"
         end
 
-        T.cast(result, T::Array[String])
+        T.cast(result, T::Array[T.nilable(String)])
       end
 
       sig { params(result: Object, marker_count: Integer).returns(T::Boolean) }
       def self.valid_marker_result?(result, marker_count)
-        result.is_a?(Array) && result.length == marker_count && result.all?(String)
+        result.is_a?(Array) && result.length == marker_count &&
+          result.all? { |marker| marker.nil? || marker.is_a?(String) }
       end
 
       # The entries of `sources` this file can rewrite. Reporting a moved ref for one it cannot reach

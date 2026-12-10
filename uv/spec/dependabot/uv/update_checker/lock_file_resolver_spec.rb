@@ -168,6 +168,13 @@ RSpec.describe Dependabot::Uv::UpdateChecker::LockFileResolver do
       it "resolves an update from the registry occurrence" do
         expect(resolver.latest_resolvable_version(requirement: ">=2.30.0").to_s).to eq("2.33.0")
       end
+
+      it "parses each workspace source table once while resolving" do
+        allow(Dependabot::Uv::SourcesTable).to receive(:sources).and_call_original
+
+        expect(resolver.latest_resolvable_version(requirement: ">=2.30.0").to_s).to eq("2.33.0")
+        expect(Dependabot::Uv::SourcesTable).to have_received(:sources).once
+      end
     end
 
     context "when a version inside the range is ignored" do

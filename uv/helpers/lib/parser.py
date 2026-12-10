@@ -13,7 +13,7 @@ from pip._internal.req.constructors import (
     install_req_from_parsed_requirement,
 )
 
-from packaging.markers import Marker
+from packaging.markers import InvalidMarker, Marker
 from packaging.requirements import InvalidRequirement, Requirement
 # TODO: Replace 3p package `tomli` with 3.11's new stdlib `tomllib` once we
 #       drop support for Python 3.10.
@@ -205,7 +205,14 @@ def parse_pep621_pep735_dependencies(pyproject_path):
 
 
 def normalize_markers(markers):
-    return json.dumps({"result": [str(Marker(marker)) for marker in markers]})
+    normalized_markers = []
+    for marker in markers:
+        try:
+            normalized_markers.append(str(Marker(marker)))
+        except InvalidMarker:
+            normalized_markers.append(None)
+
+    return json.dumps({"result": normalized_markers})
 
 
 def parse_requirements(directory):
