@@ -272,27 +272,6 @@ module Dependabot
         end
       end
 
-      # The workspace-sourced names of a manifest the parser may not otherwise read, so one TomlRB
-      # rejects yields nothing rather than failing the job.
-      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
-      def self.workspace_names_for(file)
-        workspace_names(sources(file))
-      rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
-        []
-      end
-
-      # The names a manifest sources by path, under any marker. A checkout locked under one of these
-      # may be that path dependency, so it is still reported.
-      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
-      def self.path_names_for(file)
-        sources(file).filter_map do |name, config|
-          entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
-          name if entries.any? { |entry| entry.is_a?(Hash) && entry.key?("path") }
-        end
-      rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
-        []
-      end
-
       sig { params(value: Object).returns(T::Boolean) }
       def self.workspace_source?(value)
         value == true || (value.is_a?(String) && !value.empty?)
@@ -302,6 +281,16 @@ module Dependabot
       def self.source_entries(config)
         entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
         entries.grep(Hash)
+      end
+
+      sig do
+        params(sources: T::Hash[String, Object])
+          .returns(T::Array[T::Hash[String, Object]])
+      end
+      def self.workspace_source_entries(sources)
+        sources.values.flat_map do |config|
+          source_entries(config).select { |entry| workspace_source?(entry["workspace"]) }
+        end
       end
 
       sig do
@@ -329,6 +318,7 @@ module Dependabot
         :source_entry_matches_requirement?,
         :selector_matches?,
         :source_entries,
+        :workspace_source_entries,
         :path_source_matches?
       )
 
@@ -363,14 +353,16 @@ module Dependabot
 
       sig { params(sources: T::Hash[String, Object]).returns(T::Hash[String, Object]) }
       def self.canonicalize_source_markers(sources)
-        entries = sources.values.flat_map { |config| source_entries(config) }
+        entries = workspace_source_entries(sources)
         markers = entries.filter_map do |entry|
           marker = entry["marker"]
           marker if marker.is_a?(String)
         end
         return sources if markers.empty?
 
-        normalized_markers = normalize_markers(markers)
+        normalized_markers = normalize_workspace_markers(markers, entries)
+        return sources unless normalized_markers
+
         marker_index = 0
         entries.each do |entry|
           next unless entry["marker"].is_a?(String)
@@ -379,6 +371,19 @@ module Dependabot
           marker_index += 1
         end
         sources
+      end
+
+      sig do
+        params(markers: T::Array[String], entries: T::Array[T::Hash[String, Object]])
+          .returns(T.nilable(T::Array[String]))
+      end
+      def self.normalize_workspace_markers(markers, entries)
+        normalize_markers(markers)
+      rescue Dependabot::SharedHelpers::HelperSubprocessFailed
+        entries.each do |entry|
+          entry["marker"] = nil if entry["marker"].is_a?(String)
+        end
+        nil
       end
 
       sig { params(markers: T::Array[String]).returns(T::Array[String]) }

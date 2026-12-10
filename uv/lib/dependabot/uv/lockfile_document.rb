@@ -111,7 +111,14 @@ module Dependabot
           version = optional_string(package["version"], "package[#{index}].version")
           next unless name && version
 
-          LockedPackage.new(name: name, version: version)
+          source = package["source"]
+          LockedPackage.new(
+            name: name,
+            version: version,
+            local_source: source.is_a?(Hash) && LOCAL_SOURCE_KEYS.any? { |key| source.key?(key) },
+            project_source: source.is_a?(Hash) && PROJECT_SOURCE_KEYS.any? { |key| T.cast(source[key], Object) == "." },
+            source_path: local_source_path(source)
+          )
         end
       end
 

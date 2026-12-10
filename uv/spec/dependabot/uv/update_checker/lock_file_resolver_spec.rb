@@ -132,6 +132,44 @@ RSpec.describe Dependabot::Uv::UpdateChecker::LockFileResolver do
       end
     end
 
+    context "when the workspace copy is below the registry version" do
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "uv.lock",
+            content: <<~TOML
+              version = 1
+
+              [[package]]
+              name = "requests"
+              version = "1.0.0"
+              source = { editable = "packages/requests" }
+
+              [[package]]
+              name = "requests"
+              version = "2.32.3"
+              source = { registry = "https://pypi.org/simple" }
+            TOML
+          ),
+          Dependabot::DependencyFile.new(
+            name: "pyproject.toml",
+            content: <<~TOML
+              [project]
+              name = "service"
+              version = "0.1.0"
+
+              [tool.uv.sources]
+              requests = { workspace = true }
+            TOML
+          )
+        ]
+      end
+
+      it "resolves an update from the registry occurrence" do
+        expect(resolver.latest_resolvable_version(requirement: ">=2.30.0").to_s).to eq("2.33.0")
+      end
+    end
+
     context "when a version inside the range is ignored" do
       let(:eligible_releases) { [package_release("2.34.0")] }
 

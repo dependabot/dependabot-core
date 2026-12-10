@@ -199,5 +199,25 @@ RSpec.describe Dependabot::Uv::SourcesTable do
 
       it { expect { sources }.to raise_error(TypeError) }
     end
+
+    context "when an unused source has an invalid marker" do
+      let(:helper_response) { [] }
+      let(:file) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [tool.uv.sources]
+            pkg = { workspace = true }
+            unused = { git = "https://example.com/unused.git", marker = "invalid marker" }
+          TOML
+        )
+      end
+
+      it "does not normalize the unused marker" do
+        expect(sources.keys).to contain_exactly("pkg", "unused")
+        expect(Dependabot::SharedHelpers).not_to have_received(:run_helper_subprocess)
+          .with(hash_including(function: "normalize_markers"))
+      end
+    end
   end
 end

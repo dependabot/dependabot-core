@@ -10,10 +10,12 @@ require "dependabot/update_checkers/version_filters"
 require "dependabot/uv/version"
 require "dependabot/uv/file_updater/lock_file_error_handler"
 require "dependabot/uv/file_updater/lock_file_updater"
+require "dependabot/uv/file_parser"
 require "dependabot/uv/file_parser/python_requirement_parser"
 require "dependabot/uv/language_version_manager"
 require "dependabot/uv/name_normaliser"
 require "dependabot/uv/requirement"
+require "dependabot/uv/sources_table"
 require "dependabot/uv/update_checker"
 require "dependabot/uv/update_checker/latest_version_finder"
 
@@ -279,12 +281,42 @@ module Dependabot
         end
         def locked_versions(lockfile)
           dependency_name = NameNormaliser.normalise(dependency.name)
-          LockfileDocument.from_file(lockfile).resolution_packages.filter_map do |package|
+          document = LockfileDocument.from_file(lockfile)
+          workspace_members = document.workspace_members.map { |name| NameNormaliser.normalise(name) }
+          manifests = workspace_manifests
+          sources_by_file = T.let(
+            {}.compare_by_identity,
+            T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]]
+          )
+          manifests.each { |manifest| sources_by_file[manifest] = SourcesTable.sources(manifest) }
+
+          document.resolution_packages.filter_map do |package|
             next unless NameNormaliser.normalise(package.name) == dependency_name
+            next if package.project_source
+
+            if package.local_source
+              next if workspace_members.include?(NameNormaliser.normalise(package.name))
+              next if SourcesTable.workspace_checkout?(
+                manifests,
+                package.name,
+                package.source_path,
+                lockfile,
+                sources_by_file
+              )
+            end
+
             next unless Uv::Version.correct?(package.version)
 
             Uv::Version.new(package.version)
           end
+        end
+
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        def workspace_manifests
+          root = dependency_files.find { |file| file.name == "pyproject.toml" }
+          parser = FileParser::PyprojectFilesParser.new(dependency_files: dependency_files)
+
+          [root, *parser.workspace_member_pyproject_files].compact
         end
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }

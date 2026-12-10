@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from lib import parser
+from lib import parser  # noqa: E402
 
 
 class Pep735GroupLookupTest(unittest.TestCase):
@@ -35,11 +35,41 @@ class Pep735GroupLookupTest(unittest.TestCase):
             pyproject = Path(directory) / "pyproject.toml"
             pyproject.write_text(content)
 
-            with patch.object(parser.re, "sub", side_effect=count_group_normalizations):
-                result = json.loads(parser.parse_pep621_pep735_dependencies(str(pyproject)))
+            with patch.object(
+                parser.re, "sub", side_effect=count_group_normalizations
+            ):
+                result = json.loads(
+                    parser.parse_pep621_pep735_dependencies(str(pyproject))
+                )
 
         self.assertEqual(len(result["result"]), group_count)
         self.assertLessEqual(normalized_group_calls, 2 * group_count)
+
+    def test_included_group_parses_all_normalized_name_collisions(self):
+        content = (
+            '[project]\nname = "service"\nversion = "0.1.0"\n'
+            '[dependency-groups]\n'
+            'dev_tools = ["first-package"]\n'
+            'dev-tools = ["second-package"]\n'
+            'combined = [{ include-group = "DEV.TOOLS" }]\n'
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            pyproject = Path(directory) / "pyproject.toml"
+            pyproject.write_text(content)
+
+            result = json.loads(
+                parser.parse_pep621_pep735_dependencies(str(pyproject))
+            )
+
+        included_packages = [
+            dependency["name"]
+            for dependency in result["result"]
+            if dependency["dependency_group"] == "combined"
+        ]
+        self.assertEqual(
+            included_packages, ["first-package", "second-package"]
+        )
 
 
 if __name__ == "__main__":

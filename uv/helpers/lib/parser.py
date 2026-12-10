@@ -94,38 +94,38 @@ def parse_pep621_pep735_dependencies(pyproject_path):
         visited = visited or set()
         including_group = including_group or group_name
 
-        group_name = normalized_group_names.get(normalise_pep735_group_name(group_name))
-        if group_name is None:
-            return requirement_packages
+        group_names = normalized_group_names.get(
+            normalise_pep735_group_name(group_name), []
+        )
+        for group_name in group_names:
+            if group_name in visited:
+                continue
 
-        if group_name in visited:
-            return requirement_packages
-
-        visited.add(group_name)
-        dependencies = dependency_groups.get(group_name, [])
-        for entry in dependencies:
-            # Handle direct requirement
-            if isinstance(entry, str):
-                parsed_dependency = parse_requirement(
-                    entry,
-                    pyproject_path,
-                    group_name,
-                    dependency_group=including_group,
-                )
-                requirement_packages.append(parsed_dependency)
-            # Handle include-group directive
-            elif isinstance(entry, dict) and "include-group" in entry:
-                included_group = entry["include-group"]
-                requirement_packages.extend(
-                    parse_toml_section_pep735_dependencies(
+            visited.add(group_name)
+            dependencies = dependency_groups.get(group_name, [])
+            for entry in dependencies:
+                # Handle direct requirement
+                if isinstance(entry, str):
+                    parsed_dependency = parse_requirement(
+                        entry,
                         pyproject_path,
-                        dependency_groups,
-                        normalized_group_names,
-                        included_group,
-                        visited,
-                        including_group=including_group,
+                        group_name,
+                        dependency_group=including_group,
                     )
-                )
+                    requirement_packages.append(parsed_dependency)
+                # Handle include-group directive
+                elif isinstance(entry, dict) and "include-group" in entry:
+                    included_group = entry["include-group"]
+                    requirement_packages.extend(
+                        parse_toml_section_pep735_dependencies(
+                            pyproject_path,
+                            dependency_groups,
+                            normalized_group_names,
+                            included_group,
+                            visited,
+                            including_group=including_group,
+                        )
+                    )
 
         return requirement_packages
 
@@ -156,13 +156,16 @@ def parse_pep621_pep735_dependencies(pyproject_path):
 
     if 'dependency-groups' in project_toml:
         dependency_groups = project_toml['dependency-groups']
-        normalized_group_names = {
-            normalise_pep735_group_name(name): name
-            for name in dependency_groups
-        }
+        normalized_group_names = {}
+        for name in dependency_groups:
+            normalized_name = normalise_pep735_group_name(name)
+            normalized_group_names.setdefault(normalized_name, []).append(name)
         for group_name in dependency_groups:
             group_dependencies = parse_toml_section_pep735_dependencies(
-                pyproject_path, dependency_groups, normalized_group_names, group_name
+                pyproject_path,
+                dependency_groups,
+                normalized_group_names,
+                group_name,
             )
             dependencies.extend(group_dependencies)
 

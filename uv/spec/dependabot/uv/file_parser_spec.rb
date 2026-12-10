@@ -2103,6 +2103,40 @@ RSpec.describe Dependabot::Uv::FileParser do
       end
     end
 
+    context "when a workspace source marker cannot be normalized" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0; sys_platform == 'linux'"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "invalid marker" }
+          TOML
+        )
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_call_original
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+          .with(hash_including(function: "normalize_markers"))
+          .and_raise(
+            Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+              message: "Invalid marker",
+              error_context: {}
+            )
+          )
+      end
+
+      it "reports the dependency rather than filtering it out" do
+        expect(dependencies.map(&:name)).to include("shared-lib")
+      end
+    end
+
     context "when the dependency marker is narrower than the workspace source marker" do
       let(:files) { [pyproject] }
       let(:pyproject) do
