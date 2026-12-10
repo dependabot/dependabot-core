@@ -790,6 +790,47 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
     before { allow(checker).to receive(:latest_version).and_return("delegate") }
 
     it { is_expected.to eq("delegate") }
+
+    context "when a pinned untagged SHA ends in a date-like version" do
+      let(:reference) { "#{'a' * 32}20240101" }
+      let(:dependency_version) { nil }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: nil,
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "#{dependency_name}@#{reference}" },
+            source: {
+              type: "git",
+              url: "https://github.com/#{dependency_name}",
+              ref: reference,
+              branch: nil
+            }
+          }]
+        )
+      end
+
+      before do
+        source_checker = double(
+          pinned_ref_looks_like_commit_sha?: true,
+          local_tag_for_pinned_sha: nil
+        )
+        helper = double(git_commit_checker_for: source_checker)
+        allow(checker).to receive_messages(
+          git_helper: helper,
+          updated_requirements: dependency.requirements,
+          latest_version: nil
+        )
+      end
+
+      it "does not report the SHA suffix as a version" do
+        expect(checker.latest_resolvable_version).to be_nil
+      end
+    end
   end
 
   describe "#lowest_security_fix_version" do
@@ -2014,6 +2055,15 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           it "finds a fix above the release the tag points at" do
             expect(updated_requirements.map { |req| req.dig(:source, :ref) })
               .to eq(%w(v2.7.0 v3.6.0))
+          end
+
+          it "resolves the current floating ref once while checking security candidates" do
+            helper = checker.send(:git_helper)
+            source_checker = helper.git_commit_checker_for(dependency.requirements.last[:source])
+            allow(checker).to receive(:git_helper).and_return(helper)
+            expect(source_checker).to receive(:head_commit_for_local_branch).with("v3").once.and_call_original
+
+            updated_requirements
           end
         end
       end

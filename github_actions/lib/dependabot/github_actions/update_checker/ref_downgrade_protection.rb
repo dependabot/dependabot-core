@@ -49,16 +49,18 @@ module Dependabot
           ref = requirement.source_string("ref")
           return unless ref
 
-          version = parsed_version_for_ref(ref)
-          return version if version
-
           source = git_source_for(requirement.source_hash)
           return unless source
 
           source_checker = git_helper.git_commit_checker_for(source)
-          return unless source_checker.pinned_ref_looks_like_commit_sha?
+          if source_checker.pinned_ref_looks_like_commit_sha?
+            tag = source_checker.local_tag_for_pinned_sha
+            return parsed_version_for_ref(tag) if tag
 
-          parsed_version_for_ref(source_checker.local_tag_for_pinned_sha || "")
+            return
+          end
+
+          parsed_version_for_ref(ref)
         end
 
         # A ref that would be downgraded by the dependency-wide fix moves to its own
@@ -124,6 +126,19 @@ module Dependabot
 
         sig { params(source_checker: Dependabot::GitCommitChecker, current_ref: String).returns(T.nilable(String)) }
         def current_version_for_downgrade(source_checker, current_ref)
+          cache_key = "#{source_checker.object_id}:#{current_ref}"
+          @current_version_for_downgrade ||= T.let(
+            {},
+            T.nilable(T::Hash[String, T.nilable(String)])
+          )
+          cache = @current_version_for_downgrade
+          return cache.fetch(cache_key) if cache.key?(cache_key)
+
+          cache[cache_key] = resolve_current_version_for_downgrade(source_checker, current_ref)
+        end
+
+        sig { params(source_checker: Dependabot::GitCommitChecker, current_ref: String).returns(T.nilable(String)) }
+        def resolve_current_version_for_downgrade(source_checker, current_ref)
           if source_checker.pinned_ref_looks_like_commit_sha?
             tag = source_checker.local_tag_for_pinned_sha
             return tag && parsed_version_for_ref(tag)&.to_s
