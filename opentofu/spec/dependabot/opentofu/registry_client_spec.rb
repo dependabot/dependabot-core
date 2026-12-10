@@ -476,6 +476,172 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
   end
 
   describe ".all_oci_tags" do
+    context "with OCI tag pages" do
+      # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+      sig { returns(String) }
+      let(:registry_host) { "tag-pages.example.org" }
+
+      sig { returns(String) }
+      let(:artifact_identifier) { "#{registry_host}/example/module" }
+
+      sig { returns(String) }
+      let(:tags_url) { "https://#{registry_host}/v2/example/module/tags/list" }
+
+      sig { returns(String) }
+      let(:tag_response_body) { '{"tags":["v1.0.0",2,null,"latest","v1.0.0","1.17.2+backport-1"]}' }
+      # rubocop:enable RSpec/ScatteredLet
+
+      before do
+        stub_request(:get, tags_url).to_return(status: 200, body: tag_response_body)
+      end
+
+      it "retains accepted values, raw tags and duplicates" do
+        tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+
+        expect(tags.map(&:to_s)).to eq(%w(v1.0.0 2 v1.0.0 1.17.2+backport-1))
+      end
+
+      context "with a malformed consumed tag" do
+        sig { returns(String) }
+        let(:tag_response_body) { '{"tags":["v1.0.0",["sentinel-tag-value"]]}' }
+
+        it "reports the consumed tag index without exposing its value" do
+          expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+            .to raise_error(TypeError, /OCI tag response tags\[1\].*string, integer, or null/) do |error|
+              expect(error.message).not_to include("sentinel-tag-value")
+            end
+        end
+      end
+
+      context "with paginated tag lists" do
+        sig { returns(String) }
+        let(:tag_response_body) { '{"tags":["latest","v1.0.0",2,null]}' }
+
+        before do
+          stub_request(:get, tags_url)
+            .to_return(
+              status: 200,
+              body: tag_response_body,
+              headers: { "Link" => '</v2/example/module/tags/list?n=2&last=first>; rel="next"' }
+            )
+          stub_request(:get, tags_url)
+            .with(query: { "n" => "2", "last" => "first" })
+            .to_return(
+              status: 200,
+              body: '{"tags":["v1.0.0","1.17.2+backport-1"]}',
+              headers: { "Link" => "<#{tags_url}?n=2&last=second>; rel=next" }
+            )
+          stub_request(:get, tags_url)
+            .with(query: { "n" => "2", "last" => "second" })
+            .to_return(status: 200, body: '{"tags":["3.0.0"]}')
+        end
+
+        it "follows supported links while retaining raw order and duplicate tags" do
+          tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+
+          expect(tags.map(&:to_s)).to eq(%w(v1.0.0 2 v1.0.0 1.17.2+backport-1 3.0.0))
+          WebMock.assert_requested(:get, tags_url, query: { "n" => "2", "last" => "first" }, times: 1)
+          WebMock.assert_requested(:get, tags_url, query: { "n" => "2", "last" => "second" }, times: 1)
+        end
+      end
+
+      it "preserves missing, scalar and legacy empty collection conversion" do
+        [
+          ["{}", []],
+          ['{"tags":null}', []],
+          ['{"tags":[]}', []],
+          ['{"tags":{}}', []],
+          ['{"tags":"v1.0.0"}', ["v1.0.0"]],
+          ['{"tags":2}', ["2"]],
+          ['{"tags":[null,0,""]}', ["0"]]
+        ].each do |body, expected|
+          stub_request(:get, tags_url).to_return(status: 200, body: body)
+
+          tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+
+          expect(tags.map(&:to_s)).to eq(expected)
+        end
+      end
+
+      context "with a later page" do
+        before do
+          stub_request(:get, tags_url)
+            .to_return(
+              status: 200,
+              body: '{"tags":["v1.0.0"]}',
+              headers: { "Link" => '</v2/example/module/tags/list?page=2>; rel="next"' }
+            )
+          stub_request(:get, tags_url)
+            .with(query: { "page" => "2" })
+            .to_return(
+              status: 200,
+              body: '{"tags":["v2.0.0",false]}',
+              headers: { "Link" => '</v2/example/module/tags/list?page=3>; rel="next"' }
+            )
+        end
+
+        it "raises on a malformed tag before following another link" do
+          expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+            .to raise_error(TypeError, /OCI tag response tags\[1\]/)
+          expect(WebMock).not_to have_requested(:get, tags_url).with(query: { "page" => "3" })
+        end
+
+        it "does not return a valid prefix when the next page fails" do
+          stub_request(:get, tags_url)
+            .with(query: { "page" => "2" })
+            .to_return(status: 404, body: "{")
+
+          expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+            .to raise_error(Dependabot::DependabotError, /not found/)
+        end
+      end
+
+      it "does not decode authentication-error bodies" do
+        [401, 403].each do |status|
+          stub_request(:get, tags_url).to_return(status: status, body: "{")
+
+          expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+            .to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
+        end
+      end
+
+      it "preserves missing-repository and other HTTP errors without decoding their bodies" do
+        [404, 418].each do |status|
+          stub_request(:get, tags_url).to_return(status: status, body: "{")
+
+          expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+            .to raise_error(Dependabot::DependabotError, /OCI/)
+        end
+      end
+
+      context "with invalid JSON" do
+        sig { returns(String) }
+        let(:tag_response_body) { "{" }
+
+        it "preserves the JSON syntax-error class" do
+          expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+            .to raise_error(JSON::ParserError)
+        end
+      end
+
+      context "with a non-object response" do
+        sig { returns(String) }
+        let(:tag_response_body) { "[]" }
+
+        it "reports the consumed response shape" do
+          expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+            .to raise_error(TypeError, /OCI tag response must be an object/)
+        end
+      end
+
+      it "preserves the tag-request transport error mapping" do
+        stub_request(:get, tags_url).to_raise(Excon::Error::Socket.new(IOError.new("offline")))
+
+        expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+          .to raise_error(Dependabot::PrivateSourceBadResponse)
+      end
+    end
+
     context "with an anonymous Bearer challenge" do
       # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
       sig { returns(String) }
