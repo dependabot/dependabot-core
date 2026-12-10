@@ -103,11 +103,6 @@ module Dependabot
         )
       end
 
-      sig { returns(T::Hash[String, String]) }
-      def source_urls
-        lockfile_parser.source_urls
-      end
-
       private
 
       sig { returns(PackageManagerHelper) }
