@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "timeout"
 require "dependabot/python/file_parser/pipfile_lock_document"
 
 RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
@@ -325,6 +326,35 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
 
       expect(result.sources).to eq(
         [{ "name" => "renamed", "url" => "https://packages.example/simple/" }]
+      )
+    end
+
+    it "matches renamed sources without slow pattern matching on long index URLs" do
+      path = "#{'/' * 100_000}x"
+      query = "#{'?a' * 5_000_000}\n"
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [{ "name" => "legacy", "url" => "https://PACKAGES.example/#{path}#{query}" }]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: { "default" => { "package" => { "index" => "renamed" } } },
+        context: "Pipfile.lock"
+      )
+
+      result = Timeout.timeout(1) do
+        document.metadata_with_updated_sources(
+          metadata: original_metadata,
+          updated_lockfile: updated_lockfile,
+          current_sources: [{ "name" => "renamed", "url" => "https://packages.example/#{path}#{query}" }]
+        )
+      end
+
+      expect(result.sources).to eq(
+        [{ "name" => "renamed", "url" => "https://packages.example/#{path}#{query}" }]
       )
     end
 
