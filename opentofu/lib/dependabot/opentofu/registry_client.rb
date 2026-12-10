@@ -17,6 +17,12 @@ module Dependabot
     class RegistryClient
       extend T::Sig
 
+      OciResponse = T.type_alias { T::Hash[String, Object] }
+
+      require_relative "registry_client/cached_oci_token"
+
+      private_constant :OciResponse
+
       # Archive extensions supported by OpenTofu for HTTP URLs
       # https://opentofu.org/docs/language/modules/sources/#http-urls
       ARCHIVE_EXTENSIONS = %w(.zip .bz2 .tar.bz2 .tar.tbz2 .tbz2 .gz .tar.gz .tgz .xz .tar.xz .txz).freeze
@@ -291,20 +297,35 @@ module Dependabot
         return nil unless token_url
 
         cached = oci_token_cache[token_url]
-        return cached[:token] if cached && T.cast(cached[:expires_at], Float) > Time.now.to_f
+        return cached.token if cached && cached.expires_at > Time.now.to_f
 
         token_response = Dependabot::RegistryClient.get(url: token_url, headers: {})
         return nil unless token_response.status == 200
 
-        body = JSON.parse(token_response.body)
-        token = body["token"]
-        expires_in = body.fetch("expires_in", 60).to_i
-        oci_token_cache[token_url] = { token: token, expires_at: Time.now.to_f + expires_in - 10 } if token
-        token
+        fields = oci_response_object(token_response.body, "OCI token response")
+        entry = CachedOciToken.from_fields(fields)
+        return nil unless entry
+
+        oci_token_cache[token_url] = entry
+        entry.token
       rescue StandardError
         nil
       end
       private_class_method :oci_anonymous_bearer_token
+
+      sig { params(body: String, context: String).returns(OciResponse) }
+      def self.oci_response_object(body, context)
+        value = T.cast(JSON.parse(body), Object)
+        raise TypeError, "#{context} must be an object" unless value.is_a?(Hash)
+
+        value.to_h do |raw_key, raw_value|
+          key = T.cast(raw_key, Object)
+          raise TypeError, "#{context} keys must be strings" unless key.is_a?(String)
+
+          [key, T.cast(raw_value, Object)]
+        end
+      end
+      private_class_method :oci_response_object
 
       # Parses a `WWW-Authenticate: Bearer realm="...",service="...",scope="..."`
       # challenge and returns the token endpoint URL, or nil if not a Bearer challenge.
@@ -324,9 +345,9 @@ module Dependabot
       end
       private_class_method :oci_bearer_token_url
 
-      sig { returns(T::Hash[String, T::Hash[Symbol, T.untyped]]) }
+      sig { returns(T::Hash[String, CachedOciToken]) }
       def self.oci_token_cache
-        @oci_token_cache ||= T.let({}, T.nilable(T::Hash[String, T::Hash[Symbol, T.untyped]]))
+        @oci_token_cache ||= T.let({}, T.nilable(T::Hash[String, CachedOciToken]))
       end
       private_class_method :oci_token_cache
 

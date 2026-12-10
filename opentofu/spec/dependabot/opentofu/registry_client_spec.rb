@@ -476,6 +476,227 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
   end
 
   describe ".all_oci_tags" do
+    context "with an anonymous Bearer challenge" do
+      # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+      sig { returns(String) }
+      let(:registry_host) { "anonymous.example.org" }
+
+      sig { returns(String) }
+      let(:artifact_identifier) { "#{registry_host}/example/module" }
+
+      sig { returns(String) }
+      let(:tags_url) { "https://#{registry_host}/v2/example/module/tags/list" }
+
+      sig { returns(String) }
+      let(:token_realm) { "https://auth.example.org/#{SecureRandom.hex(8)}/token" }
+
+      sig { returns(T::Hash[String, String]) }
+      let(:token_query) { { "service" => registry_host, "scope" => "repository:example/module:pull" } }
+
+      sig { returns(String) }
+      let(:challenge) do
+        %(Bearer realm="#{token_realm}",service="#{registry_host}",scope="repository:example/module:pull")
+      end
+
+      sig { returns(String) }
+      let(:token_response_body) { '{"token":"repaired-token"}' }
+      # rubocop:enable RSpec/ScatteredLet
+
+      before do
+        stub_request(:get, tags_url)
+          .with { |request| request.headers["Authorization"].nil? }
+          .to_return(status: 401, headers: { "WWW-Authenticate" => challenge })
+        stub_request(:get, token_realm)
+          .with(query: token_query)
+          .to_return(status: 200, body: token_response_body)
+        stub_request(:get, tags_url)
+          .with(headers: { "Authorization" => "Bearer repaired-token" })
+          .to_return(status: 200, body: '{"tags":["v1.0.0"]}')
+      end
+
+      it "rejects malformed tokens without poisoning a repaired token response" do
+        stub_request(:get, token_realm)
+          .with(query: token_query)
+          .to_return(status: 200, body: '{"token":["sentinel-token-value"],"expires_in":60}')
+
+        expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+          .to raise_error(Dependabot::PrivateSourceAuthenticationFailure) do |error|
+          expect(error.message).not_to include("sentinel-token-value")
+        end
+
+        stub_request(:get, token_realm)
+          .with(query: token_query)
+          .to_return(status: 200, body: '{"token":"repaired-token","expires_in":60}')
+
+        tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+        expect(tags.map(&:to_s)).to eq(["v1.0.0"])
+        WebMock.assert_requested(:get, token_realm, query: token_query, times: 2)
+      end
+
+      it "reuses the default lifetime until the exact safety-margin boundary" do
+        now = Time.utc(2026, 1, 1)
+        allow(Time).to receive(:now).and_return(now)
+        described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+        allow(Time).to receive(:now).and_return(now + 49)
+        described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+        allow(Time).to receive(:now).and_return(now + 50)
+        tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+
+        expect(tags.map(&:to_s)).to eq(["v1.0.0"])
+        WebMock.assert_requested(:get, token_realm, query: token_query, times: 2)
+        WebMock.assert_requested(:get, tags_url, times: 3) do |request|
+          request.headers["Authorization"].nil?
+        end
+      end
+
+      context "with a coercible string lifetime" do
+        sig { returns(String) }
+        let(:token_response_body) { '{"token":"repaired-token","expires_in":"70 seconds"}' }
+
+        it "preserves integer-prefix conversion before applying the margin" do
+          now = Time.utc(2026, 1, 1)
+          allow(Time).to receive(:now).and_return(now)
+          described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+          allow(Time).to receive(:now).and_return(now + 59)
+          described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+          allow(Time).to receive(:now).and_return(now + 60)
+          tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+
+          expect(tags.map(&:to_s)).to eq(["v1.0.0"])
+          WebMock.assert_requested(:get, token_realm, query: token_query, times: 2)
+        end
+      end
+
+      context "with a fractional lifetime" do
+        sig { returns(String) }
+        let(:token_response_body) { '{"token":"repaired-token","expires_in":64.9}' }
+
+        it "truncates the lifetime rather than rounding it" do
+          now = Time.utc(2026, 1, 1)
+          allow(Time).to receive(:now).and_return(now)
+          described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+          allow(Time).to receive(:now).and_return(now + 54)
+          tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+
+          expect(tags.map(&:to_s)).to eq(["v1.0.0"])
+          WebMock.assert_requested(:get, token_realm, query: token_query, times: 2)
+        end
+      end
+
+      context "with a null lifetime" do
+        sig { returns(String) }
+        let(:token_response_body) { '{"token":"repaired-token","expires_in":null}' }
+
+        it "keeps zero conversion rather than using the missing-field default" do
+          allow(Time).to receive(:now).and_return(Time.utc(2026, 1, 1))
+          described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+          tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+
+          expect(tags.map(&:to_s)).to eq(["v1.0.0"])
+          WebMock.assert_requested(:get, token_realm, query: token_query, times: 2)
+        end
+      end
+
+      it "keys reuse by the complete token URL, including scope" do
+        described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+        other_query = token_query.merge("scope" => "repository:other/module:pull")
+        other_challenge =
+          %(Bearer realm="#{token_realm}",service="#{registry_host}",scope="repository:other/module:pull")
+        stub_request(:get, tags_url)
+          .with { |request| request.headers["Authorization"].nil? }
+          .to_return(status: 401, headers: { "WWW-Authenticate" => other_challenge })
+        stub_request(:get, token_realm)
+          .with(query: other_query)
+          .to_return(status: 200, body: '{"token":"other-token"}')
+        stub_request(:get, tags_url)
+          .with(headers: { "Authorization" => "Bearer other-token" })
+          .to_return(status: 200, body: '{"tags":["v2.0.0"]}')
+
+        tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+
+        expect(tags.map(&:to_s)).to eq(["v2.0.0"])
+        WebMock.assert_requested(:get, token_realm, query: token_query, times: 1)
+        WebMock.assert_requested(:get, token_realm, query: other_query, times: 1)
+      end
+
+      it "does not reuse an expired token when refresh fails" do
+        now = Time.utc(2026, 1, 1)
+        allow(Time).to receive(:now).and_return(now)
+        described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+        stub_request(:get, token_realm)
+          .with(query: token_query)
+          .to_return(status: 404, body: "{")
+        allow(Time).to receive(:now).and_return(now + 50)
+
+        expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+          .to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
+
+        WebMock.assert_requested(
+          :get, tags_url, headers: { "Authorization" => "Bearer repaired-token" }, times: 1
+        )
+      end
+
+      it "keeps unsuccessful token responses on the authentication-failure path" do
+        [
+          [200, "{}"],
+          [200, "[]"],
+          [200, '{"token":false}'],
+          [200, '{"token":42}'],
+          [200, '{"access_token":"not-a-token-synonym"}'],
+          [200, '{"token":"repaired-token","expires_in":false}'],
+          [200, "{"],
+          [404, "{"]
+        ].each do |status, body|
+          stub_request(:get, token_realm)
+            .with(query: token_query)
+            .to_return(status: status, body: body)
+
+          expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+            .to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
+        end
+      end
+
+      it "preserves the anonymous-auth fallback for token transport failures" do
+        stub_request(:get, token_realm)
+          .with(query: token_query)
+          .to_raise(Excon::Error::Timeout)
+
+        expect { described_class.all_oci_tags(artifact_identifier: artifact_identifier) }
+          .to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
+      end
+
+      it "does not attempt anonymous authentication with explicit Basic credentials" do
+        credentials = [
+          Dependabot::Credential.new(
+            "type" => "opentofu_registry", "registry" => registry_host, "username" => "user", "password" => "pass"
+          )
+        ]
+        stub_request(:get, tags_url)
+          .with(headers: { "Authorization" => "Basic dXNlcjpwYXNz" })
+          .to_return(status: 401, headers: { "WWW-Authenticate" => challenge })
+
+        expect do
+          described_class.all_oci_tags(artifact_identifier: artifact_identifier, credentials: credentials)
+        end.to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
+        expect(WebMock).not_to have_requested(:get, token_realm).with(query: token_query)
+      end
+
+      context "with an empty token string" do
+        sig { returns(String) }
+        let(:token_response_body) { '{"token":""}' }
+
+        it "preserves the existing authenticated retry for empty strings" do
+          stub_request(:get, tags_url)
+            .with(headers: { "Authorization" => "Bearer " })
+            .to_return(status: 200, body: '{"tags":["1.0.0"]}')
+
+          tags = described_class.all_oci_tags(artifact_identifier: artifact_identifier)
+
+          expect(tags.map(&:to_s)).to eq(["1.0.0"])
+        end
+      end
+    end
+
     it "accepts terraform_registry credentials for OCI tag listing" do
       host = "registry.example.org"
       token = SecureRandom.hex(16)
