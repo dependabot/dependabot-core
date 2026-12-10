@@ -265,7 +265,7 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
     end
 
     context "with a resolved registry base" do
-      it "mirrors only Central to the replacement registry when configured" do
+      it "excludes the resolved registry from the replacement mirror" do
         settings_xml = nil
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
           settings_xml = File.read(cmd[cmd.index("-s") + 1])
@@ -282,7 +282,31 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
         )
 
         settings = Nokogiri::XML(settings_xml)
-        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*")
+        mirror_of = settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text.split(",")
+        %w(repository pluginRepository).each do |element|
+          repository = settings.at_xpath("//#{element}[url='https://resolved.example.test/maven']")
+          expect(mirror_of).to include("!#{repository.at_xpath('id').text}")
+        end
+      end
+
+      it "mirrors external repositories to the replacement registry when configured" do
+        settings_xml = nil
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+          settings_xml = File.read(cmd[cmd.index("-s") + 1])
+          ""
+        end
+
+        described_class.run_mvnw_wrapper(
+          version: "3.6.3",
+          wrapper_plugin_version: "3.3.4",
+          env: env,
+          distribution_type: "only-script",
+          registry_base: "https://resolved.example.test/maven",
+          replacement_registry: "https://replacement.example.test/maven"
+        )
+
+        settings = Nokogiri::XML(settings_xml)
+        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*,!dependabot-registry-1")
         expect(settings.at_xpath("/settings/mirrors/mirror/url").text).to eq("https://replacement.example.test/maven")
         expect(settings.at_xpath("//pluginRepository/url").text).to eq("https://resolved.example.test/maven")
       end
@@ -393,7 +417,7 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
         )
 
         settings = Nokogiri::XML(settings_xml)
-        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*")
+        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*,!dependabot-registry-1")
         expect(settings.at_xpath("/settings/mirrors/mirror/url").text).to eq("https://replacement.example.test/maven")
       end
 

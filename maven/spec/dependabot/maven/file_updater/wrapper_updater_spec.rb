@@ -463,7 +463,8 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
               updater.update_files(buildfile)
 
               settings = Nokogiri::XML(settings_xml)
-              expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*")
+              expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text)
+                .to eq("external:*,!dependabot-registry-1")
               expect(buildfile.content).to include("<url>file:///project/artifacts</url>")
               expect(buildfile.content).to include("<url>file:///project/plugins</url>")
             end
