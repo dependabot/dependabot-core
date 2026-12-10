@@ -1155,5 +1155,29 @@ RSpec.describe Dependabot::NpmAndYarn::MetadataFinder do
         expect(WebMock).not_to have_requested(:any, /gitlab\.com/)
       end
     end
+
+    context "when the registry's directory leaves the repository" do
+      let(:repository_is_private) { false }
+
+      before do
+        stub_request(:get, "https://registry.npmjs.org/etag/latest").to_return(
+          status: 200,
+          body: {
+            name: "etag",
+            version: "2.0.0",
+            repository: {
+              type: "git",
+              url: registry_repository_url,
+              directory: "../../../other-org/other-repo/contents"
+            }
+          }.to_json
+        )
+      end
+
+      it "doesn't read content from the repository" do
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(WebMock).not_to have_requested(:get, %r{\Ahttps://api\.github\.com/repos/})
+      end
+    end
   end
 end

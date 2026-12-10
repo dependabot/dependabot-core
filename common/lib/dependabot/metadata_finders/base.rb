@@ -210,9 +210,26 @@ module Dependabot
 
         candidate = source
         @content_source = T.let(
-          candidate && source_from_package_metadata? && !public_repository?(candidate) ? nil : candidate,
+          candidate && content_readable?(candidate) ? candidate : nil,
           T.nilable(Dependabot::Source)
         )
+      end
+
+      sig { params(candidate: Dependabot::Source).returns(T::Boolean) }
+      def content_readable?(candidate)
+        return true unless source_from_package_metadata?
+
+        safe_directory?(candidate.directory) && public_repository?(candidate)
+      end
+
+      # The directory is interpolated into GitHub API paths, so a segment like
+      # `..` could point the request at a different repository.
+      sig { params(directory: T.nilable(String)).returns(T::Boolean) }
+      def safe_directory?(directory)
+        return true if directory.nil?
+        return false if directory.match?(/[%\\]/)
+
+        directory.split("/").none?("..")
       end
 
       sig { params(candidate: Dependabot::Source).returns(T::Boolean) }
