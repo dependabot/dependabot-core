@@ -283,7 +283,9 @@ module Dependabot
         return unless new_req.source_string("type") == "provider"
 
         content, provider_source, declaration_regex = lockfile_details(new_req)
-        lockfile_dependency_removed = content.sub(declaration_regex, "")
+        # Keep Terraform on the selected version while it fetches fresh checksums.
+        locked_provider = "provider \"#{provider_source}\" {\n  version = \"#{T.must(dependency.version)}\"\n}"
+        lockfile_with_selected_version = content.sub(declaration_regex, locked_provider)
 
         base_dir = T.must(dependency_files.first).directory
         SharedHelpers.in_a_temporary_repo_directory(base_dir, repo_contents_path) do
@@ -293,7 +295,7 @@ module Dependabot
           # Update the provider requirements in case the previous requirement doesn't allow the new version
           updated_manifest_files.each { |f| File.write(f.name, f.content) }
 
-          File.write(".terraform.lock.hcl", lockfile_dependency_removed)
+          File.write(".terraform.lock.hcl", lockfile_with_selected_version)
 
           SharedHelpers.run_shell_command(
             "terraform providers lock #{platforms} #{provider_source}",

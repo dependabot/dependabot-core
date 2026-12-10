@@ -962,7 +962,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         expect(actual_lockfile.content).to include(
           <<~DEP
             provider "registry.terraform.io/hashicorp/aws" {
-              version     = "3.45.0"
+              version     = "3.42.0"
               constraints = ">= 3.42.0, < 3.46.0"
           DEP
         )
@@ -991,6 +991,43 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               ]
             }
           DEP
+        )
+      end
+    end
+
+    context "when a newer provider version is excluded from an update" do
+      let(:project_name) { "lockfile" }
+      let(:requirements) do
+        [{
+          requirement: ">= 3.37.0, < 3.46.0",
+          groups: [],
+          file: "versions.tf",
+          source: {
+            type: "provider",
+            registry_hostname: "registry.terraform.io",
+            module_identifier: "hashicorp/aws"
+          }
+        }]
+      end
+      let(:dependencies) do
+        [
+          Dependabot::Dependency.new(
+            name: "hashicorp/aws",
+            version: "3.42.0",
+            previous_version: "3.37.0",
+            requirements: requirements,
+            previous_requirements: requirements,
+            package_manager: "terraform"
+          )
+        ]
+      end
+
+      it "locks the selected version without changing the manifest constraint" do
+        lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+        expect(updated_dependency_files.map(&:name)).to eq([".terraform.lock.hcl"])
+        expect(lockfile.content).to include(
+          "version     = \"3.42.0\"\n  constraints = \">= 3.37.0, < 3.46.0\""
         )
       end
     end
@@ -1082,7 +1119,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         expect(actual_lockfile.content).to include(
           <<~DEP
             provider "registry.terraform.io/hashicorp/aws" {
-              version     = "3.45.0"
+              version     = "3.42.0"
               constraints = ">= 3.42.0, < 3.46.0"
           DEP
         )
@@ -1156,7 +1193,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         expect(actual_lockfile.content).to include(
           <<~DEP
             provider "registry.terraform.io/hashicorp/aws" {
-              version     = "3.45.0"
+              version     = "3.42.0"
               constraints = ">= 3.42.0, < 3.46.0"
           DEP
         )
