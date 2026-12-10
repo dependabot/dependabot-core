@@ -2570,6 +2570,11 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(checker.lowest_resolvable_security_fix_version).to be_nil
       end
 
+      it "does not raise while checking whether an unavailable security fix can update" do
+        expect { checker.can_update?(requirements_to_unlock: :own) }.not_to raise_error
+        expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+      end
+
       context "when the workflow is onboarded" do
         let(:workflow) { Dependabot::DependencyFile.new(name: ".github/workflows/workflow.yml", content: "") }
         let(:lockfile) do
@@ -3073,6 +3078,152 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           expect(checker.lowest_security_fix_version.to_s).to eq("3.4.0")
           expect(checker.updated_dependencies(requirements_to_unlock: :own).first.version).to eq("3.4.0")
         end
+      end
+
+      context "when a retained safe floating ref has a version-like prefix" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "github_actions",
+              vulnerable_versions: [
+                Dependabot::GithubActions::Requirement.new(">= 3.5.0, < 3.7.0"),
+                Dependabot::GithubActions::Requirement.new(">= 4.0.0, < 4.1.0")
+              ]
+            )
+          ]
+        end
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "3.6.0",
+            package_manager: "github_actions",
+            requirements: %w(v3 release-3.4.0).map do |ref|
+              {
+                requirement: nil,
+                groups: [],
+                file: ".github/workflows/workflow.yml",
+                metadata: { declaration_string: "actions/checkout@#{ref}" },
+                source: {
+                  type: "git",
+                  url: "https://github.com/actions/checkout",
+                  ref: ref,
+                  branch: nil
+                }
+              }
+            end
+          )
+        end
+
+        it "reports the fix version represented by the updated versioned ref" do
+          updated_dependency = checker.updated_dependencies(requirements_to_unlock: :own).first
+
+          expect(updated_dependency.requirements.map { |req| req.source_string("ref") })
+            .to eq(%w(v3.7.0 release-3.4.0))
+          expect(checker.lowest_security_fix_version.to_s).to eq("3.7.0")
+          expect(updated_dependency.version.to_s).to eq("3.7.0")
+        end
+      end
+    end
+
+    context "when security refs are bound to different hosts" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:first_source_url) { "https://github.com/actions/checkout" }
+      let(:second_source_url) { "https://github.enterprise.example/actions/checkout" }
+      let(:second_ref_commit) { "b" * 40 }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "3.6.0",
+          package_manager: "github_actions",
+          requirements: [
+            ["v3.6.0", first_source_url],
+            ["v3", second_source_url]
+          ].map do |ref, url|
+            {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              metadata: { declaration_string: "#{dependency_name}@#{ref}" },
+              source: { type: "git", url: url, ref: ref, branch: nil }
+            }
+          end
+        )
+      end
+      let(:security_advisories) do
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dependency_name,
+            package_manager: "github_actions",
+            vulnerable_versions: [
+              Dependabot::GithubActions::Requirement.new(">= 3.0.0, < 3.7.0")
+            ]
+          )
+        ]
+      end
+      let(:security_fix) do
+        Dependabot::GithubActions::Package::ReleaseCandidate.from_details(
+          Dependabot::GitTagDetails.new(
+            tag: "v3.7.0",
+            version: Dependabot::GithubActions::Version.new("3.7.0"),
+            commit_sha: "c" * 40
+          )
+        )
+      end
+      let(:source_checkers) do
+        {
+          first_source_url => double(
+            git_dependency?: true,
+            pinned_ref_looks_like_version?: true,
+            pinned_ref_looks_like_commit_sha?: false,
+            most_specific_tag_equivalent_to_pinned_ref: "3.6.0"
+          ),
+          second_source_url => double(
+            git_dependency?: true,
+            pinned_ref_looks_like_version?: true,
+            pinned_ref_looks_like_commit_sha?: false,
+            dependency_source_details: double(url: second_source_url),
+            head_commit_for_local_branch: second_ref_commit
+          )
+        }
+      end
+      let(:source_metadata_fetchers) do
+        {
+          first_source_url => double(refs_for_upload_pack: []),
+          second_source_url => double(
+            refs_for_upload_pack: [
+              Dependabot::GitRef.new(
+                name: "v3.9.0",
+                commit_sha: second_ref_commit,
+                ref_sha: second_ref_commit,
+                ref_type: Dependabot::RefType::Tag
+              )
+            ]
+          )
+        }
+      end
+
+      before do
+        helper = double
+        allow(helper).to receive(:git_commit_checker_for) do |source|
+          source_checkers.fetch(source.fetch(:url))
+        end
+        allow(helper).to receive(:git_commit_checker)
+          .and_return(source_checkers.fetch(first_source_url))
+        allow(checker).to receive_messages(
+          git_helper: helper,
+          latest_version_finder: double(lowest_security_fix_release: security_fix),
+          build_latest_version_finder: double(lowest_security_fix_releases: [security_fix]),
+          git_metadata_fetcher: source_metadata_fetchers.fetch(first_source_url)
+        )
+        allow(Dependabot::GitMetadataFetcher).to receive(:new) do |url:, **_options|
+          source_metadata_fetchers.fetch(url)
+        end
+      end
+
+      it "uses the source host's tags to avoid downgrading its floating ref" do
+        expect(updated_requirements.map { |req| req.source_string("ref") })
+          .to eq(%w(v3.7.0 v3))
       end
     end
 

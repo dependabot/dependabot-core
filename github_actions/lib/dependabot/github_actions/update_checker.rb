@@ -117,6 +117,8 @@ module Dependabot
 
           current != updated && (onboarded_requirement?(current) || tag_to_sha_requirement?(current, updated))
         end
+      rescue Dependabot::UpdateNotPossible
+        false
       end
 
       sig do
@@ -183,12 +185,17 @@ module Dependabot
         ref = source&.fetch(:ref, nil)
         return T.must(latest_version_finder) unless ref && version_class.correct?(ref)
 
-        @latest_version_finder_for ||= T.let({}, T.nilable(T::Hash[String, LatestVersionFinder]))
-        @latest_version_finder_for[ref] ||= build_latest_version_finder(per_source_dependency(source, ref))
+        @latest_version_finder_for ||= T.let(
+          {},
+          T.nilable(T::Hash[T::Array[String], LatestVersionFinder])
+        )
+        key = [source.fetch(:url, nil) || "", ref]
+        @latest_version_finder_for[key] ||= build_latest_version_finder(per_source_dependency(source, ref))
       end
 
       sig { params(dep: Dependabot::Dependency).returns(LatestVersionFinder) }
       def build_latest_version_finder(dep)
+        source_url = dep.requirements.filter_map { |requirement| requirement.source_string("url") }.first
         LatestVersionFinder.new(
           dependency: dep,
           credentials: credentials,
@@ -197,8 +204,31 @@ module Dependabot
           ignored_versions: ignored_versions,
           raise_on_ignored: raise_on_ignored,
           cooldown_options: update_cooldown,
-          git_metadata_fetcher: git_metadata_fetcher
+          git_metadata_fetcher: git_metadata_fetcher_for(source_url)
         )
+      end
+
+      sig { params(source_url: T.nilable(String)).returns(Dependabot::GitMetadataFetcher) }
+      def git_metadata_fetcher_for(source_url)
+        return git_metadata_fetcher unless source_url
+
+        @source_git_metadata_fetchers ||= T.let(
+          {},
+          T.nilable(T::Hash[String, Dependabot::GitMetadataFetcher])
+        )
+        @source_git_metadata_fetchers[source_url] ||= if source_url == primary_source_url
+                                                        git_metadata_fetcher
+                                                      else
+                                                        Dependabot::GitMetadataFetcher.new(
+                                                          url: source_url,
+                                                          credentials: credentials
+                                                        )
+                                                      end
+      end
+
+      sig { returns(T.nilable(String)) }
+      def primary_source_url
+        dependency.requirements.filter_map { |requirement| requirement.source_string("url") }.first
       end
 
       sig { returns(Dependabot::GitMetadataFetcher) }

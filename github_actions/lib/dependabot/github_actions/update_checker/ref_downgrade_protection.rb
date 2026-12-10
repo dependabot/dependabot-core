@@ -102,10 +102,12 @@ module Dependabot
             ref = source&.fetch(:ref, nil)
             next unless source && ref
 
+            source_checker = git_helper.git_commit_checker_for(source)
+            next unless version_class.correct?(ref) || source_checker.pinned_ref_looks_like_commit_sha?
+
             selected = selected_release_version(source, ref, source_ref: source_ref_for_requirement(requirement))
             next selected if selected
 
-            source_checker = git_helper.git_commit_checker_for(source)
             resolved_version = current_version_for_downgrade(
               source_checker,
               ref,
@@ -129,7 +131,11 @@ module Dependabot
         end
         def ref_for_selected_release(release, git_source:, current_ref:)
           updated_ref = ref_for_release(release, current_ref: current_ref)
-          remember_selected_release_version(git_source, updated_ref, release_version_for_downgrade(release))
+          remember_selected_release_version(
+            git_source,
+            updated_ref,
+            release_version_for_downgrade(release, source_url: git_source&.fetch(:url, nil))
+          )
           updated_ref
         end
 
@@ -150,7 +156,7 @@ module Dependabot
           remember_selected_release_version(
             git_source,
             commit_sha,
-            release_version_for_downgrade(release)
+            release_version_for_downgrade(release, source_url: git_source&.fetch(:url, nil))
           )
         end
 
@@ -165,7 +171,7 @@ module Dependabot
         def release_downgrades_ref?(source_checker, current_ref, release, source_url: nil)
           return false unless current_ref && release.version
 
-          target_version = release_version_for_downgrade(release)
+          target_version = release_version_for_downgrade(release, source_url: source_url)
           current_version = current_version_for_downgrade(source_checker, current_ref, source_url: source_url)
           return false unless current_version && version_class.correct?(current_version)
 
@@ -188,13 +194,18 @@ module Dependabot
           )
         end
 
-        sig { params(release: Dependabot::GitTagDetails).returns(Dependabot::Version) }
-        def release_version_for_downgrade(release)
+        sig do
+          params(
+            release: Dependabot::GitTagDetails,
+            source_url: T.nilable(String)
+          ).returns(Dependabot::Version)
+        end
+        def release_version_for_downgrade(release, source_url:)
           version = version_class.new(T.must(release.version).to_s)
           return version if full_version_ref?(version.to_s)
           return version unless release.commit_sha
 
-          tagged_line_version(release.tag, release.commit_sha, version) || version
+          tagged_line_version(release.tag, release.commit_sha, version, source_url: source_url) || version
         end
 
         sig do
@@ -213,11 +224,21 @@ module Dependabot
           cache = @current_version_for_downgrade
           return cache.fetch(cache_key) if cache.key?(cache_key)
 
-          cache[cache_key] = resolve_current_version_for_downgrade(source_checker, current_ref)
+          cache[cache_key] = resolve_current_version_for_downgrade(
+            source_checker,
+            current_ref,
+            source_url: source_url
+          )
         end
 
-        sig { params(source_checker: Dependabot::GitCommitChecker, current_ref: String).returns(T.nilable(String)) }
-        def resolve_current_version_for_downgrade(source_checker, current_ref)
+        sig do
+          params(
+            source_checker: Dependabot::GitCommitChecker,
+            current_ref: String,
+            source_url: T.nilable(String)
+          ).returns(T.nilable(String))
+        end
+        def resolve_current_version_for_downgrade(source_checker, current_ref, source_url:)
           if source_checker.pinned_ref_looks_like_commit_sha?
             tag = source_checker.local_tag_for_pinned_sha
             return tag && parsed_version_for_ref(tag)&.to_s
@@ -227,19 +248,20 @@ module Dependabot
           return unless version
           return version.to_s if full_version_ref?(version.to_s)
 
-          current_line_version(source_checker, current_ref, version)
+          current_line_version(source_checker, current_ref, version, source_url: source_url)
         end
 
         sig do
           params(
             source_checker: Dependabot::GitCommitChecker,
             current_ref: String,
-            version: Dependabot::Version
+            version: Dependabot::Version,
+            source_url: T.nilable(String)
           ).returns(String)
         end
-        def current_line_version(source_checker, current_ref, version)
+        def current_line_version(source_checker, current_ref, version, source_url:)
           commit_sha = source_checker.head_commit_for_local_branch(current_ref)
-          (tagged_line_version(current_ref, commit_sha, version) || version).to_s
+          (tagged_line_version(current_ref, commit_sha, version, source_url: source_url) || version).to_s
         end
 
         # The highest more precise tag that shares a floating ref's commit, prefix and
@@ -248,12 +270,13 @@ module Dependabot
           params(
             ref_name: String,
             commit_sha: T.nilable(String),
-            version: Dependabot::Version
+            version: Dependabot::Version,
+            source_url: T.nilable(String)
           ).returns(T.nilable(Dependabot::Version))
         end
-        def tagged_line_version(ref_name, commit_sha, version)
+        def tagged_line_version(ref_name, commit_sha, version, source_url:)
           prefix = version_ref_prefix(ref_name)
-          git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
+          git_metadata_fetcher_for(source_url).refs_for_upload_pack.filter_map do |ref|
             next unless ref.ref_type == Dependabot::RefType::Tag && version_ref_prefix(ref.name) == prefix
 
             line_tag_version(ref, commit_sha, version)
@@ -384,7 +407,7 @@ module Dependabot
           end
           return false if release_downgrades_ref?(source_checker, current_ref, release, source_url: source_url)
 
-          version = release_version_for_downgrade(release)
+          version = release_version_for_downgrade(release, source_url: source_url)
           security_advisories.none? { |advisory| advisory.vulnerable?(version) }
         end
 
