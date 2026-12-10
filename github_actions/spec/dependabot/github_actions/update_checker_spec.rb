@@ -1714,6 +1714,11 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect { updated_requirements }.to raise_error(Dependabot::UpdateNotPossible)
       end
 
+      it "does not report a security fix when a vulnerable ref has no non-downgrading fix" do
+        expect(checker.lowest_security_fix_version).to be_nil
+        expect(checker.lowest_resolvable_security_fix_version).to be_nil
+      end
+
       context "when each vulnerable ref has its own fix" do
         let(:security_advisories) do
           [
@@ -1853,7 +1858,8 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         body = fixture("git", "upload_packs", upload_pack_fixture)
                .sub(
                  /0000\z/,
-                 "003e#{'c' * 40} refs/tags/v3.6.0\n003e#{'d' * 40} refs/tags/v3.7.0\n" \
+                 "003e#{'b' * 40} refs/tags/v3.3.0\n003e#{'c' * 40} refs/tags/v3.6.0\n" \
+                 "003e#{'d' * 40} refs/tags/v3.7.0\n" \
                  "003a#{'e' * 40} refs/tags/v4\n0000"
                )
         stub_request(:get, service_pack_url).to_return(
@@ -1869,6 +1875,48 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(%w(v3.7.0))
         expect(checker.lowest_security_fix_version.to_s).to eq("3.7.0")
         expect(checker.updated_dependencies(requirements_to_unlock: :own).first.version).to eq("3.7.0")
+      end
+
+      context "when a safe ref is retained" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "github_actions",
+              vulnerable_versions: [
+                Dependabot::GithubActions::Requirement.new(">= 3.5.0, < 3.7.0"),
+                Dependabot::GithubActions::Requirement.new(">= 4.0.0, < 4.1.0")
+              ]
+            )
+          ]
+        end
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "3",
+            package_manager: "github_actions",
+            requirements: %w(v3 v3.4.0).map do |ref|
+              {
+                requirement: nil,
+                groups: [],
+                file: ".github/workflows/workflow.yml",
+                metadata: { declaration_string: "actions/checkout@#{ref}" },
+                source: {
+                  type: "git",
+                  url: "https://github.com/actions/checkout",
+                  ref: ref,
+                  branch: nil
+                }
+              }
+            end
+          )
+        end
+
+        it "reports the combined version of all resulting refs" do
+          expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(%w(v3.7.0 v3.4.0))
+          expect(checker.lowest_security_fix_version.to_s).to eq("3.4.0")
+          expect(checker.updated_dependencies(requirements_to_unlock: :own).first.version).to eq("3.4.0")
+        end
       end
     end
 
@@ -2431,7 +2479,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       let(:dependency_name) { "actions/checkout" }
       let(:upload_pack_fixture) { "checkout" }
       let(:current_sha) { "abcdef0123456789abcdef012345678920240115" }
-      let(:main_head_sha) { "f095bcc56b7c2baf48f3ac70d6d6782f4f553222" }
+      let(:maintenance_head_sha) { "a095bcc56b7c2baf48f3ac70d6d6782f4f553222" }
 
       let(:dependency) do
         Dependabot::Dependency.new(
@@ -2456,6 +2504,14 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
 
       before do
+        body = fixture("git", "upload_packs", upload_pack_fixture)
+               .sub(/0000\z/, "003e#{maintenance_head_sha} refs/heads/maintenance\n0000")
+        stub_request(:get, service_pack_url).to_return(
+          status: 200,
+          body: body,
+          headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+        )
+
         allow(Dir).to receive(:chdir).and_yield
 
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
@@ -2464,12 +2520,13 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
           .and_return("")
 
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-          .with(/\Agit branch --remotes --contains /, any_args)
-          .and_return("  origin/main\n")
+          .with("git branch --remotes --contains #{current_sha}",
+                fingerprint: "git branch --remotes --contains <sha>")
+          .and_return("  origin/maintenance\n")
       end
 
-      it "updates the SHA to the latest commit instead of reading it as a version" do
-        expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(["v3.5.2", main_head_sha])
+      it "resolves the SHA against its own source ref instead of the first requirement" do
+        expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(["v3.5.2", maintenance_head_sha])
       end
     end
 

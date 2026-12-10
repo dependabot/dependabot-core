@@ -59,7 +59,11 @@ module Dependabot
       sig { override.returns(T.nilable(Dependabot::Version)) }
       def lowest_security_fix_version
         @lowest_security_fix_version ||= T.let(
-          applied_security_fix_version || T.must(latest_version_finder).lowest_security_fix_release&.version,
+          if vulnerable?
+            applied_security_fix_version
+          else
+            T.must(latest_version_finder).lowest_security_fix_release&.version
+          end,
           T.nilable(Dependabot::Version)
         )
       end
@@ -233,15 +237,22 @@ module Dependabot
         raise NotImplementedError
       end
 
-      sig { returns(T.nilable(String)) }
-      def latest_commit_for_pinned_ref
+      sig do
+        params(source_checker: Dependabot::GitCommitChecker)
+          .returns(T.nilable(String))
+      end
+      def latest_commit_for_pinned_ref(source_checker)
         @latest_commit_for_pinned_ref ||= T.let(
+          {},
+          T.nilable(T::Hash[Dependabot::GitCommitChecker, T.nilable(String)])
+        )
+        @latest_commit_for_pinned_ref[source_checker] ||= T.let(
           begin
-            head_commit_for_ref_sha = git_commit_checker.head_commit_for_pinned_ref
+            head_commit_for_ref_sha = source_checker.head_commit_for_pinned_ref
             if head_commit_for_ref_sha
               head_commit_for_ref_sha
             else
-              url = git_commit_checker.dependency_source_details&.url
+              url = source_checker.dependency_source_details&.url
               source = T.must(Source.from_url(url))
 
               SharedHelpers.in_a_temporary_directory(File.dirname(source.repo)) do |temp_dir|
@@ -251,9 +262,9 @@ module Dependabot
 
                 Dir.chdir(repo_contents_path) do
                   ref_branch = ContainingBranchFinder.find(
-                    T.must(git_commit_checker.dependency_source_details&.ref)
+                    T.must(source_checker.dependency_source_details&.ref)
                   )
-                  git_commit_checker.head_commit_for_local_branch(ref_branch) if ref_branch
+                  source_checker.head_commit_for_local_branch(ref_branch) if ref_branch
                 end
               end
             end
@@ -313,7 +324,6 @@ module Dependabot
             raise Dependabot::UpdateNotPossible, [dependency.name] unless security_fix
           end
 
-          applied_security_fixes << security_fix.version
           return ref_for_release(security_fix.details, current_ref: current_ref)
         end
 
@@ -333,16 +343,22 @@ module Dependabot
       def applied_security_fix_version
         return unless vulnerable?
 
-        applied_security_fixes.clear
-        updated_requirements
-        applied_security_fixes.min
+        combined_version_for_requirements(updated_requirements)
       rescue Dependabot::UpdateNotPossible
         nil
       end
 
-      sig { returns(T::Array[Dependabot::Version]) }
-      def applied_security_fixes
-        @applied_security_fixes ||= T.let([], T.nilable(T::Array[Dependabot::Version]))
+      sig do
+        params(requirements: T::Array[Dependabot::DependencyRequirement])
+          .returns(T.nilable(Dependabot::Version))
+      end
+      def combined_version_for_requirements(requirements)
+        requirements.filter_map do |requirement|
+          ref = requirement.source_string("ref")
+          next unless ref && version_class.correct?(ref)
+
+          version_class.new(ref)
+        end.min
       end
 
       # A SHA ending in eight date-like digits also matches the version pattern.
@@ -420,7 +436,7 @@ module Dependabot
         else
           # Keep SHA rewrites aligned with the checker decision (including cooldown filtering).
           latest = finder.latest_release_version
-          latest.is_a?(String) ? latest : latest_commit_for_pinned_ref
+          latest.is_a?(String) ? latest : latest_commit_for_pinned_ref(source_checker)
         end
       end
 
