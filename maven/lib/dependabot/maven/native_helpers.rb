@@ -23,6 +23,12 @@ module Dependabot
       WRAPPER_PLUGIN_UNRESOLVED_REGEX =
         /Plugin org\.apache\.maven\.plugins:maven-wrapper-plugin[^ ]* .*could not be resolved/
 
+      HTTP_BLOCKER_REGEX =
+        %r{Blocked mirror for repositories:.*?\((?<repository_url>http://[^,\s)]+)}m
+
+      POM_PARSE_FAILURE_REGEX =
+        /\[FATAL\]\s+Non-parseable POM (?<pom_path>.+?): (?<reason>.+)/
+
       # Upper bound on the length of the Maven error summary included in raised errors,
       # to avoid oversized error payloads while retaining the relevant failure detail.
       MAX_ERROR_SUMMARY_LENGTH = 2_000
@@ -99,6 +105,7 @@ module Dependabot
           wrapper_plugin_version: String,
           env: T::Hash[String, String],
           distribution_type: String,
+          registry_base: T.nilable(String),
           extra_args: T::Array[String],
           cwd: T.nilable(String)
         ).void
@@ -108,6 +115,7 @@ module Dependabot
         wrapper_plugin_version:,
         env:,
         distribution_type:,
+        registry_base: nil,
         extra_args: [],
         cwd: nil
       )
@@ -133,15 +141,24 @@ module Dependabot
         cmd = ["mvn"] + standard_args
         run_cwd = cwd && cwd != "." ? cwd : nil
 
-        # The resolved registry is added to the temporary project POM, after its configured
-        # plugin repositories, so Maven can use it as a fallback. The bounded timeout is explained
-        # on WRAPPER_DOWNLOAD_TIMEOUT.
-        output = SharedHelpers.run_shell_command(
-          cmd,
-          env: env,
-          cwd: run_cwd,
-          timeout: WRAPPER_DOWNLOAD_TIMEOUT
-        )
+        # The resolved registry is added through an active settings profile so every project model
+        # can use it as a fallback. The bounded timeout is explained on WRAPPER_DOWNLOAD_TIMEOUT.
+        run = lambda do |settings_args|
+          SharedHelpers.run_shell_command(
+            cmd + settings_args,
+            env: env,
+            cwd: run_cwd,
+            timeout: WRAPPER_DOWNLOAD_TIMEOUT
+          )
+        end
+        output = if registry_base
+                   Shared::MavenSettings.with_file(
+                     repository_urls: [registry_base],
+                     proxy: env.key?("PROXY_HOST")
+                   ) { |settings_path| run.call(["-s", settings_path]) }
+                 else
+                   run.call([])
+                 end
         Dependabot.logger.info("mvn wrapper output: STDOUT:#{output}")
         output
       rescue SharedHelpers::HelperSubprocessFailed => e
@@ -165,6 +182,19 @@ module Dependabot
         # Strip ANSI color codes up front so classification and the surfaced summary see
         # plain text even when Maven is configured to emit colored output.
         output = error.message.gsub(ANSI_ESCAPE_REGEX, "")
+
+        if (match = output.match(POM_PARSE_FAILURE_REGEX))
+          raise Dependabot::DependencyFileNotResolvable,
+                "Could not parse Maven build file #{match[:pom_path]}: #{match[:reason]}"
+        end
+
+        if (match = output.match(HTTP_BLOCKER_REGEX))
+          raise Dependabot::MisconfiguredTooling.new(
+            "Maven Wrapper",
+            "Maven's default HTTP blocker rejected #{match[:repository_url]}. " \
+            "Configure this registry with an HTTPS URL when available."
+          )
+        end
 
         if (match = output.match(TRANSFER_FAILURE_REGEX)) &&
            (match[:status_code] == "403" || match[:status_code] == "401")

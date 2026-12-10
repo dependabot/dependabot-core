@@ -107,6 +107,20 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
       end.to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
     end
 
+    it "reports an actionable error when Maven blocks an external HTTP repository" do
+      error = wrapper_failure(
+        "[ERROR] Blocked mirror for repositories: " \
+        "[private (http://repo.example.com/maven, default, releases+snapshots)]"
+      )
+
+      expect { described_class.handle_wrapper_error(error) }
+        .to raise_error(Dependabot::MisconfiguredTooling) { |raised|
+          expect(raised.tool_message).to include("Maven's default HTTP blocker")
+          expect(raised.tool_message).to include("HTTPS")
+          expect(raised.tool_message).to include("repo.example.com")
+        }
+    end
+
     it "raises DependencyFileNotResolvable when the wrapper plugin cannot be resolved" do
       output = <<~OUTPUT
         [INFO] Scanning for projects...
@@ -171,6 +185,15 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
     end
   end
 
+  it "reports non-parseable Maven POM paths as dependency file errors" do
+    error = wrapper_failure(
+      "[FATAL] Non-parseable POM /tmp/project/pom.xml: expected closing tag after line 12"
+    )
+
+    expect { described_class.handle_wrapper_error(error) }
+      .to raise_error(Dependabot::DependencyFileNotResolvable, %r{/tmp/project/pom\.xml})
+  end
+
   describe "run_mvnw_wrapper" do
     let(:env) { { "SOME_VAR" => "value" } }
 
@@ -198,6 +221,40 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
         env: env,
         distribution_type: "only-script"
       )
+    end
+
+    context "with a resolved registry base" do
+      it "makes the registry available through active Maven settings for reactor models" do
+        settings_xml = nil
+
+        expect(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+          settings_path = cmd[cmd.index("-s") + 1]
+          settings_xml = File.read(settings_path)
+          ""
+        end
+
+        described_class.run_mvnw_wrapper(
+          version: "3.6.3",
+          wrapper_plugin_version: "3.3.4",
+          env: env,
+          distribution_type: "only-script",
+          registry_base: "https://repo.example.test/maven/releases"
+        )
+
+        settings = Nokogiri::XML(settings_xml)
+        expect(settings.at_xpath("/settings/mirrors")).to be_nil
+        expect(settings.at_xpath("/settings/activeProfiles/activeProfile").text).to eq("dependabot-registries")
+        expect(
+          settings.at_xpath(
+            "/settings/profiles/profile[ id='dependabot-registries' ]/repositories/repository/url"
+          ).text
+        ).to eq("https://repo.example.test/maven/releases")
+        expect(
+          settings.at_xpath(
+            "/settings/profiles/profile[ id='dependabot-registries' ]/pluginRepositories/pluginRepository/url"
+          ).text
+        ).to eq("https://repo.example.test/maven/releases")
+      end
     end
 
     context "without a resolved registry base" do
