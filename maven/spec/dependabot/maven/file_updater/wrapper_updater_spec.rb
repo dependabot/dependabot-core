@@ -425,6 +425,43 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
           expect(updated_files.map(&:name)).not_to include("pom.xml")
         end
 
+        context "with a registry replacing Central" do
+          let(:credentials) do
+            [Dependabot::Credential.new(
+              "type" => "maven_repository",
+              "url" => "https://replacement.example.test/maven/",
+              "replaces-base" => true
+            )]
+          end
+
+          it "passes the replacement separately from the resolved registry" do
+            received = {}
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+            updater.update_files(buildfile)
+
+            expect(received[:replacement_registry]).to eq("https://replacement.example.test/maven")
+            expect(received[:registry_base]).to eq("https://repo.example.test/maven/releases")
+          end
+        end
+
+        context "with a registry that does not replace Central" do
+          let(:credentials) do
+            [Dependabot::Credential.new(
+              "type" => "maven_repository",
+              "url" => "https://replacement.example.test/maven/",
+              "replaces-base" => false
+            )]
+          end
+
+          it "does not pass a replacement registry" do
+            received = {}
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+            updater.update_files(buildfile)
+
+            expect(received[:replacement_registry]).to be_nil
+          end
+        end
+
         context "when a core extension is present in the dependency files" do
           let(:extensions_file) do
             make_file(
@@ -485,6 +522,25 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
 
       context "without a resolved registry source_url" do
         let(:dependency_files) { super() + [buildfile] }
+
+        context "with a registry replacing Central" do
+          let(:credentials) do
+            [Dependabot::Credential.new(
+              "type" => "maven_repository",
+              "url" => "https://replacement.example.test/maven/",
+              "replaces-base" => true
+            )]
+          end
+
+          it "passes the replacement registry even without a resolved source" do
+            received = {}
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+            updater.update_files(buildfile)
+
+            expect(received[:registry_base]).to be_nil
+            expect(received[:replacement_registry]).to eq("https://replacement.example.test/maven")
+          end
+        end
 
         it "does not pass a resolved registry base" do
           received = {}

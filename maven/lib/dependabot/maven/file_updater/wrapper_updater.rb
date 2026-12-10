@@ -11,6 +11,7 @@ require "dependabot/shared_helpers"
 require "dependabot/dependency_file"
 require "dependabot/maven/distributions"
 require "dependabot/maven/file_parser/wrapper_mojo"
+require "dependabot/maven/file_parser/repositories_finder"
 require "dependabot/maven/file_updater"
 require "dependabot/maven/native_helpers"
 
@@ -223,6 +224,9 @@ module Dependabot
             env: build_env,
             distribution_type: distribution_type,
             registry_base: resolved_registry_base,
+            replacement_registry: FileParser::RepositoriesFinder.new(
+              pom_fetcher: nil, credentials: @credentials
+            ).replaces_base_url&.strip&.chomp("/"),
             extra_args: extra_args,
             cwd: wrapper_dir
           )

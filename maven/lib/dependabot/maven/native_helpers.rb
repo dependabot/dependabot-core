@@ -7,6 +7,7 @@ require "dependabot/errors"
 require "dependabot/command_helpers"
 require "dependabot/shared_helpers"
 require "dependabot/maven/shared/maven_settings"
+require "dependabot/maven/shared/shared_package_details_fetcher"
 
 module Dependabot
   module Maven
@@ -106,6 +107,7 @@ module Dependabot
           env: T::Hash[String, String],
           distribution_type: String,
           registry_base: T.nilable(String),
+          replacement_registry: T.nilable(String),
           extra_args: T::Array[String],
           cwd: T.nilable(String)
         ).void
@@ -116,6 +118,7 @@ module Dependabot
         env:,
         distribution_type:,
         registry_base: nil,
+        replacement_registry: nil,
         extra_args: [],
         cwd: nil
       )
@@ -152,9 +155,10 @@ module Dependabot
             timeout: WRAPPER_DOWNLOAD_TIMEOUT
           )
         end
-        output = if registry_base
+        output = if registry_base || replacement_registry
                    Shared::MavenSettings.with_file(
-                     repository_urls: [registry_base],
+                     mirror: wrapper_registry_mirror(replacement_registry),
+                     repository_urls: wrapper_repository_urls(registry_base, replacement_registry),
                      proxy: env.key?("PROXY_HOST")
                    ) { |settings_path| run.call(["-s", settings_path]) }
                  else
@@ -170,6 +174,30 @@ module Dependabot
         Dependabot.logger.warn("mvn wrapper command failed:\n#{e.message}")
         handle_wrapper_error(e)
       end
+
+      sig { params(replacement_registry: T.nilable(String)).returns(T.nilable(Shared::MavenSettings::Mirror)) }
+      def self.wrapper_registry_mirror(replacement_registry)
+        return unless replacement_registry
+
+        Shared::MavenSettings::Mirror.new(
+          id: "dependabot-registry-mirror", url: replacement_registry, mirror_of: "central"
+        )
+      end
+      private_class_method :wrapper_registry_mirror
+
+      sig do
+        params(registry_base: T.nilable(String), replacement_registry: T.nilable(String)).returns(T::Array[String])
+      end
+      def self.wrapper_repository_urls(registry_base, replacement_registry)
+        return [] unless registry_base
+
+        central_url = Shared::SharedPackageDetailsFetcher::DEFAULT_CENTRAL_REPO_URL
+        central_urls = [central_url, central_url.sub("https://", "http://")]
+        return [] if replacement_registry && central_urls.include?(registry_base.chomp("/"))
+
+        [registry_base]
+      end
+      private_class_method :wrapper_repository_urls
 
       # Classifies a failed Maven Wrapper invocation into an actionable Dependabot
       # error. Known auth and plugin-resolution failures are mapped to their specific
@@ -191,7 +219,7 @@ module Dependabot
                 diagnostic
         end
 
-        if (match = output.match(HTTP_BLOCKER_REGEX))
+        if (match = output.lines.grep(/^\[(?:ERROR|FATAL)\]/).join.match(HTTP_BLOCKER_REGEX))
           raise Dependabot::MisconfiguredTooling.new(
             "Maven Wrapper",
             "Maven's default HTTP blocker rejected #{match[:repository_url]}. " \
