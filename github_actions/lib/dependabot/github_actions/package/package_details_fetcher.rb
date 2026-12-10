@@ -190,6 +190,15 @@ module Dependabot
           result.sort_by(&:version).reverse
         end
 
+        sig { params(source_url: String, source_ref: String).returns(T.nilable(String)) }
+        def latest_commit_for_source(source_url, source_ref)
+          requirement = dependency.requirements.first
+          return unless requirement &&
+                        [requirement.source_string("url"), requirement.source_string("ref")] == [source_url, source_ref]
+
+          latest_commit_for_pinned_ref
+        end
+
         private
 
         sig { returns(Dependabot::GitCommitChecker) }

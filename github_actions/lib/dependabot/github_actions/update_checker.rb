@@ -419,22 +419,21 @@ module Dependabot
         ).returns(T.nilable(String))
       end
       def latest_commit_sha(source_checker, finder, git_source = nil)
-        latest_tag = finder.latest_version_tag
-        return unless latest_tag
+        return unless finder.latest_version_tag
+        return finder.latest_version_tag_respecting_cooldown&.commit_sha if source_checker.local_tag_for_pinned_sha
 
-        if source_checker.local_tag_for_pinned_sha
-          new_tag = finder.latest_version_tag_respecting_cooldown
-          new_tag&.commit_sha
-        elsif dependency.requirements.length > 1 && git_source && (ref = git_source.fetch(:ref, nil))
-          commit = latest_commit_for_pinned_ref(source_checker)
+        if dependency.requirements.length > 1 && (ref = git_source&.fetch(:ref, nil))
+          url = git_source.fetch(:url, nil)
+          commit = finder.latest_commit_for_source(T.must(url), ref)
+          commit ||= latest_commit_for_pinned_ref(source_checker)
           return unless commit
 
-          branch_commit_after_cooldown(git_source, ref, commit)
-        else
-          # Keep SHA rewrites aligned with the checker decision (including cooldown filtering).
-          latest = finder.latest_release_version
-          latest.is_a?(String) ? latest : latest_commit_for_pinned_ref(source_checker)
+          return branch_commit_after_cooldown(git_source, ref, commit)
         end
+
+        # Keep SHA rewrites aligned with the checker decision (including cooldown filtering).
+        latest = finder.latest_release_version
+        latest.is_a?(String) ? latest : latest_commit_for_pinned_ref(source_checker)
       end
 
       sig { returns(Dependabot::GitCommitChecker) }

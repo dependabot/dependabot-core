@@ -1019,6 +1019,8 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
 
         it "looks up the branch head with one clone" do
+          checker.latest_version
+          checker.latest_resolvable_version
           updated_requirements
 
           expect(clone_calls).to contain_exactly("https://github.com/actions/checkout")
@@ -2769,6 +2771,15 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         it "keeps the prerelease instead of moving back to an older stable release" do
           expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.2-rc1")
+        end
+
+        context "when a stable release succeeds the prerelease" do
+          let(:selected_tag) { "v1.2.0" }
+          let(:selected_version) { "1.2.0" }
+
+          it "updates to the stable release" do
+            expect(updated_requirements.first.dig(:source, :ref)).to eq("v1.2.0")
+          end
         end
       end
     end

@@ -108,6 +108,11 @@ module Dependabot
           release
         end
 
+        sig { params(source_url: String, source_ref: String).returns(T.nilable(String)) }
+        def latest_commit_for_source(source_url, source_ref)
+          T.must(package_details_fetcher).latest_commit_for_source(source_url, source_ref)
+        end
+
         sig { params(commit: String).returns(T::Boolean) }
         def branch_commit_in_cooldown?(commit)
           return false unless cooldown_options&.included?(dependency.name)
