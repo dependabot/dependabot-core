@@ -95,8 +95,11 @@ RSpec.describe Dependabot::Python::FileUpdater::PipfileFileUpdater do
   end
 
   context "when a transitive dependency uses a renamed Pipfile source" do
+    # rubocop:disable RSpec/ScatteredLet -- These declarations need explicit Sorbet signatures.
+    sig { returns(String) }
     let(:helper_result) { "updated-checksum" }
 
+    sig { returns(Dependabot::DependencyFile) }
     let(:pipfile) do
       Dependabot::DependencyFile.new(
         name: "Pipfile",
@@ -111,6 +114,7 @@ RSpec.describe Dependabot::Python::FileUpdater::PipfileFileUpdater do
         PIPFILE
       )
     end
+    sig { returns(String) }
     let(:lockfile_content) do
       {
         "_meta" => {
@@ -125,6 +129,7 @@ RSpec.describe Dependabot::Python::FileUpdater::PipfileFileUpdater do
         "develop" => {}
       }.to_json
     end
+    sig { returns(Dependabot::Dependency) }
     let(:dependency) do
       Dependabot::Dependency.new(
         name: "transitive-package",
@@ -135,6 +140,7 @@ RSpec.describe Dependabot::Python::FileUpdater::PipfileFileUpdater do
         previous_requirements: []
       )
     end
+    sig { returns(T::Array[Dependabot::Credential]) }
     let(:credentials) do
       [
         Dependabot::Credential.new(
@@ -145,6 +151,7 @@ RSpec.describe Dependabot::Python::FileUpdater::PipfileFileUpdater do
         )
       ]
     end
+    # rubocop:enable RSpec/ScatteredLet
 
     before do
       allow(runner).to receive(:run_upgrade).with("==1.1") do
@@ -172,13 +179,13 @@ RSpec.describe Dependabot::Python::FileUpdater::PipfileFileUpdater do
 
     it "updates the source metadata without persisting temporary credential sources" do
       updated_lockfile = updated_files.find { |file| file.name == "Pipfile.lock" }
-      parsed_lockfile = JSON.parse(T.must(updated_lockfile).content)
+      parsed_lockfile = JSON.parse(T.must(T.must(updated_lockfile).content))
 
       expect(parsed_lockfile.dig("default", "transitive-package", "index")).to eq("renamed-internal")
       expect(parsed_lockfile.dig("_meta", "sources")).to eq(
         [{ "name" => "renamed-internal", "url" => "https://internal.example/simple", "verify_ssl" => true }]
       )
-      expect(updated_lockfile.content).not_to include("dependabot-inserted-index", "secret")
+      expect(T.must(updated_lockfile).content).not_to include("dependabot-inserted-index", "secret")
     end
   end
 end

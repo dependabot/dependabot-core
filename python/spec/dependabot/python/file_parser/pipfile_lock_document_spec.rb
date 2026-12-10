@@ -94,6 +94,40 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
       expect(document.preserved_metadata.requires).to eq("python_version" => "3.15")
     end
 
+    it "matches referenced sources by name before using URL fallbacks" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [
+              { "name" => "a", "url" => "https://example.com/simple" },
+              { "name" => "b", "url" => "https://example.com/simple" }
+            ]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: {
+          "default" => {
+            "first" => { "index" => "a" },
+            "second" => { "index" => "b" }
+          }
+        },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [
+          { "name" => "a", "url" => "https://example.com/simple" },
+          { "name" => "b", "url" => "https://example.com/simple" }
+        ]
+      )
+
+      expect(result.sources.map { |source| source["name"] }).to eq(%w(a b))
+    end
+
     context "with a malformed generated checksum container" do
       sig { returns(T::Hash[String, Object]) }
       let(:data) { { "_meta" => { "hash" => false } } }

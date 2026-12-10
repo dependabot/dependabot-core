@@ -130,30 +130,49 @@ module Dependabot
           ).returns(Object)
         end
         def reconciled_sources(original_sources:, current_sources:, referenced_indexes:)
-          sources = T.let([], T::Array[T::Hash[String, Object]])
-          case original_sources
-          when NilClass
-            nil
-          when Array
-            original_sources.each do |source|
-              case source
-              when Hash then sources << source
-              else return original_sources
-              end
-            end
-          else
-            return original_sources
-          end
+          sources = copy_original_sources(original_sources)
+          return original_sources unless sources
+
           current_sources.each do |source|
             name = source["name"]
             next unless name.is_a?(String) && referenced_indexes.include?(name)
 
-            existing_index = sources.index do |existing|
-              existing["name"] == name || existing["url"] == source["url"]
-            end
-            existing_index ? sources[existing_index] = source : sources << source
+            replace_source(sources, source, name, referenced_indexes)
           end
           sources
+        end
+
+        sig { params(original_sources: Object).returns(T.nilable(T::Array[T::Hash[String, Object]])) }
+        def copy_original_sources(original_sources)
+          return [] if original_sources.nil?
+          return unless original_sources.is_a?(Array)
+
+          sources = original_sources.filter_map do |source|
+            case source
+            when Hash then source
+            end
+          end
+          return unless sources.length == original_sources.length
+
+          sources
+        end
+
+        sig do
+          params(
+            sources: T::Array[T::Hash[String, Object]],
+            source: T::Hash[String, Object],
+            name: String,
+            referenced_indexes: T::Array[String]
+          ).void
+        end
+        def replace_source(sources, source, name, referenced_indexes)
+          index = sources.index { |existing| existing["name"] == name }
+          index ||= sources.index do |existing|
+            old_name = existing["name"]
+            old_name_not_referenced = old_name.is_a?(String) ? !referenced_indexes.include?(old_name) : true
+            old_name_not_referenced && existing["url"] == source["url"]
+          end
+          index ? sources[index] = source : sources << source
         end
 
         sig { returns(PyprojectValueParser::ObjectHash) }
