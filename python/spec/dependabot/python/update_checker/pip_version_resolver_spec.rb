@@ -172,6 +172,32 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       end
     end
 
+    context "when candidate metadata lookup fails" do
+      let(:requires_dist) { [] }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 503, body: "")
+      end
+
+      it "does not allow an unchecked candidate" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "when candidate metadata is unsupported" do
+      let(:requires_dist) { [] }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 404, body: "")
+      end
+
+      it "allows the candidate when the metadata endpoint is not available" do
+        expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+      end
+    end
+
     context "with a parenthesized peer pin" do
       let(:constraints_content) { "requests (==2.31.0)\ndjango==1.2.4\n" }
 

@@ -187,7 +187,8 @@ module Dependabot
             name: NameNormaliser.normalise(dependency.name),
             version: candidate.to_s
           )
-          return true unless metadata_available && response
+          return false unless metadata_available
+          return true unless response
 
           requires_dist = requires_dist_from_response(response)
           return true unless requires_dist
