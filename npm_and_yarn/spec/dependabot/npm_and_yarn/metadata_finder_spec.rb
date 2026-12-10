@@ -8,6 +8,7 @@ require "spec_helper"
 require "dependabot/credential"
 require "dependabot/dependency"
 require "dependabot/npm_and_yarn/metadata_finder"
+require "dependabot/pull_request_creator/message_builder/metadata_presenter"
 require_common_spec "metadata_finders/shared_examples_for_metadata_finders"
 
 RSpec.describe Dependabot::NpmAndYarn::MetadataFinder do
@@ -1117,6 +1118,52 @@ RSpec.describe Dependabot::NpmAndYarn::MetadataFinder do
       it "doesn't read the upgrade guide" do
         expect(finder.upgrade_guide_text).to be_nil
         expect(WebMock).not_to have_requested(:get, "#{repo_api_url}/contents/")
+      end
+    end
+
+    context "when the repository response isn't valid JSON" do
+      subject(:metadata) do
+        Dependabot::PullRequestCreator::MessageBuilder::MetadataPresenter.new(
+          dependency: dependency,
+          source: Dependabot::Source.new(provider: "github", repo: "example-org/app"),
+          metadata_finder: finder,
+          vulnerabilities_fixed: [{
+            "title" => "VULNERABILITY-TITLE-MARKER",
+            "description" => "VULNERABILITY-DESCRIPTION-MARKER",
+            "patched_versions" => ["2.0.0"],
+            "unaffected_versions" => [],
+            "affected_versions" => ["< 2.0.0"]
+          }],
+          github_redirection_service: "redirect.github.com"
+        ).to_s
+      end
+
+      before do
+        stub_request(:get, repo_api_url).to_return(
+          status: 200,
+          body: "{not json",
+          headers: { "Content-Type" => "application/json" }
+        )
+        stub_request(:get, "https://registry.npmjs.org/etag").to_return(
+          status: 200,
+          body: {
+            name: "etag",
+            time: { "1.0.0" => "2024-01-01T00:00:00.000Z", "2.0.0" => "2024-02-01T00:00:00.000Z" },
+            versions: {
+              "1.0.0" => { _npmUser: { name: "first-releaser" }, dist: { attestations: {} } },
+              "2.0.0" => { _npmUser: { name: "new-releaser" }, dist: {} }
+            }
+          }.to_json
+        )
+      end
+
+      it "keeps the rest of the metadata" do
+        expect(metadata).to include("VULNERABILITY-DESCRIPTION-MARKER")
+          .and include("Maintainer changes")
+          .and include("new-releaser")
+          .and include("Attestation changes")
+        expect(metadata).not_to include("UPGRADE-GUIDE-MARKER")
+        expect(WebMock).not_to have_requested(:get, %r{\A#{Regexp.escape(repo_api_url)}/})
       end
     end
 

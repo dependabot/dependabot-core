@@ -239,7 +239,7 @@ module Dependabot
         Dependabot::Clients::GithubWithRetries
           .for_source(source: candidate, credentials: credentials)
           .public_repository?(candidate.repo)
-      rescue Octokit::Error, Faraday::Error
+      rescue Octokit::Error, Faraday::Error, JSON::ParserError
         false
       end
 
