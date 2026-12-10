@@ -44,7 +44,16 @@ module Dependabot
         sig { returns(T::Hash[String, String]) }
         def source_urls
           urls = T.let({}, T::Hash[String, String])
-          collect_source_urls(parsed, urls)
+          packages = parsed.graph_entries("packages")
+
+          if packages.any?
+            packages.each do |name, details|
+              record_source_url(name, details, urls) if details
+            end
+          else
+            collect_source_urls(parsed, urls)
+          end
+
           urls
         end
 
@@ -118,16 +127,20 @@ module Dependabot
         sig { params(object_with_dependencies: Record, urls: T::Hash[String, String]).void }
         def collect_source_urls(object_with_dependencies, urls)
           object_with_dependencies.dependency_entries.each do |name, details|
-            next if name.empty?
-
-            version = Version.semver_for(details.version)
-            resolved = details.resolved
-            if version && resolved && !resolved.empty?
-              urls["#{package_name_for(name, details)}@#{version}"] ||= resolved
-            end
-
+            record_source_url(name, details, urls)
             collect_source_urls(details, urls)
           end
+        end
+
+        sig { params(name: String, details: Record, urls: T::Hash[String, String]).void }
+        def record_source_url(name, details, urls)
+          return if name.empty?
+
+          version = Version.semver_for(details.version)
+          resolved = details.resolved
+          return unless version && resolved && !resolved.empty?
+
+          urls["#{package_name_for(name, details)}@#{version}"] ||= resolved
         end
 
         sig { params(package_path: String, details: Record).returns(String) }

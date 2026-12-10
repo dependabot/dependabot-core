@@ -1325,6 +1325,42 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
           )
         end
       end
+
+      context "with an npm v2 lockfile where resolved is only in packages" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "package-lock.json",
+              content: JSON.generate(
+                name: "app",
+                lockfileVersion: 2,
+                packages: {
+                  "" => { name: "app", dependencies: { "my-pkg" => "1.0.0" } },
+                  "node_modules/my-pkg" => {
+                    version: "1.0.0",
+                    resolved: "https://registry.npmjs.org/my-pkg/-/my-pkg-1.0.0.tgz"
+                  }
+                },
+                dependencies: {
+                  "my-pkg" => { version: "1.0.0" }
+                }
+              )
+            )
+          ]
+        end
+
+        it "reads source_url from packages" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/my-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://registry.npmjs.org/my-pkg/-/my-pkg-1.0.0.tgz"
+          )
+        end
+      end
     end
   end
 
