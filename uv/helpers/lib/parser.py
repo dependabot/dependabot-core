@@ -24,6 +24,10 @@ import tomli
 COMMENT_RE = re.compile(r'(^|\s+)#.*$')
 
 
+def normalise_pep735_group_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def parse_pep621_pep735_dependencies(pyproject_path):
     with open(pyproject_path, "rb") as file:
         project_toml = tomli.load(file)
@@ -78,12 +82,10 @@ def parse_pep621_pep735_dependencies(pyproject_path):
 
         return requirement_packages
 
-    def normalise_pep735_group_name(name):
-        return re.sub(r"[-_.]+", "-", name).lower()
-
     def parse_toml_section_pep735_dependencies(
         pyproject_path,
         dependency_groups,
+        normalized_group_names,
         group_name,
         visited=None,
         including_group=None,
@@ -92,14 +94,7 @@ def parse_pep621_pep735_dependencies(pyproject_path):
         visited = visited or set()
         including_group = including_group or group_name
 
-        normalized_group_name = normalise_pep735_group_name(group_name)
-        group_name = next(
-            (
-                name for name in dependency_groups
-                if normalise_pep735_group_name(name) == normalized_group_name
-            ),
-            None,
-        )
+        group_name = normalized_group_names.get(normalise_pep735_group_name(group_name))
         if group_name is None:
             return requirement_packages
 
@@ -125,6 +120,7 @@ def parse_pep621_pep735_dependencies(pyproject_path):
                     parse_toml_section_pep735_dependencies(
                         pyproject_path,
                         dependency_groups,
+                        normalized_group_names,
                         included_group,
                         visited,
                         including_group=including_group,
@@ -160,9 +156,13 @@ def parse_pep621_pep735_dependencies(pyproject_path):
 
     if 'dependency-groups' in project_toml:
         dependency_groups = project_toml['dependency-groups']
+        normalized_group_names = {
+            normalise_pep735_group_name(name): name
+            for name in dependency_groups
+        }
         for group_name in dependency_groups:
             group_dependencies = parse_toml_section_pep735_dependencies(
-                pyproject_path, dependency_groups, group_name
+                pyproject_path, dependency_groups, normalized_group_names, group_name
             )
             dependencies.extend(group_dependencies)
 

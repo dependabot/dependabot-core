@@ -1968,11 +1968,11 @@ RSpec.describe Dependabot::Uv::FileParser do
             version = "0.1.0"
 
             [dependency-groups]
-            test_tools = ["shared-lib>=1.0"]
-            dev = [{ include-group = "test-tools" }]
+            dev-tools = ["shared-lib>=1.0"]
+            dev = [{ include-group = "Dev_Tools" }]
 
             [tool.uv.sources]
-            shared-lib = { workspace = true, group = "test-tools" }
+            shared-lib = { workspace = true, group = "dev-tools" }
           TOML
         )
       end

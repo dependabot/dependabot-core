@@ -162,4 +162,42 @@ RSpec.describe Dependabot::Uv::SourcesTable do
       it { is_expected.to eq({}) }
     end
   end
+
+  describe ".sources" do
+    subject(:sources) { described_class.sources(file) }
+
+    let(:file) do
+      Dependabot::DependencyFile.new(
+        name: "pyproject.toml",
+        content: <<~TOML
+          [tool.uv.sources]
+          pkg = { workspace = true, marker = "sys_platform == 'linux'" }
+        TOML
+      )
+    end
+
+    before do
+      allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+        .with(hash_including(function: "normalize_markers"))
+        .and_return(helper_response)
+    end
+
+    context "when the marker helper returns a non-array response" do
+      let(:helper_response) { "invalid response" }
+
+      it { expect { sources }.to raise_error(TypeError) }
+    end
+
+    context "when the marker helper returns an array with the wrong length" do
+      let(:helper_response) { [] }
+
+      it { expect { sources }.to raise_error(TypeError) }
+    end
+
+    context "when the marker helper returns a non-string value" do
+      let(:helper_response) { [nil] }
+
+      it { expect { sources }.to raise_error(TypeError) }
+    end
+  end
 end
