@@ -122,8 +122,11 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     let(:constraints_file) do
       Dependabot::DependencyFile.new(
         name: "constraints.txt",
-        content: "requests==2.31.0 \\\n    --hash=sha256:abc\n    # via example\ndjango==1.2.4\n    # via requests\n"
+        content: constraints_content
       )
+    end
+    let(:constraints_content) do
+      "requests==2.31.0 \\\n    --hash=sha256:abc\n    # via example\ndjango==1.2.4\n    # via requests\n"
     end
     let(:dependency_requirements) do
       [{ file: "constraints.txt", requirement: "==1.2.4", groups: [], source: nil }]
@@ -149,6 +152,35 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       let(:requires_dist) { ["django>=1.2"] }
 
       it { is_expected.to eq(Gem::Version.new("3.2.4")) }
+    end
+
+    context "with a version split across lines" do
+      let(:constraints_content) do
+        <<~'TXT'
+          django==1.2.4 \
+              # via example \
+          requests==\
+          2.31.0
+        TXT
+      end
+
+      it "checks the complete pin even when a comment terminates the continuation" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with an inapplicable marker on a continued line" do
+      let(:constraints_content) do
+        <<~'TXT'
+          requests==2.31.0 \
+              ; python_version < "3.11"
+          django==1.2.4
+        TXT
+      end
+
+      it "allows the update because the pin does not apply" do
+        expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+      end
     end
   end
 

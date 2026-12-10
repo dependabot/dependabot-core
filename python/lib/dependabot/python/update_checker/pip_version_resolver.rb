@@ -222,18 +222,18 @@ module Dependabot
           end
 
           dependency_files.select { |file| constraint_paths.include?(normalize_path(file.name)) }.flat_map do |file|
-            file.content.to_s.each_line.filter_map do |line|
+            # Keep full-line comments' newlines so they end any pending continuation.
+            content = file.content.to_s.gsub(/^[ \t]*#[^\r\n]*/, "").gsub(/\\(?:\r?\n|\z)/, "")
+            content.each_line.filter_map do |line|
               entry = constraints_line_entry(line)
               exact_pin_from(entry) if entry
             end
           end
         end
 
-        # Strips comments, per-requirement options (e.g. `--hash`) and line
-        # continuations; returns nil for blank or option-only lines.
         sig { params(line: String).returns(T.nilable(String)) }
         def constraints_line_entry(line)
-          entry = line.sub(/(?:\A|\s)#.*/, "").sub(/\s--.*/, "").strip.delete_suffix("\\").strip
+          entry = line.sub(/(?:\A|\s)#.*/, "").sub(/\s--.*/, "").strip
           return nil if entry.empty? || entry.start_with?("-")
 
           entry
