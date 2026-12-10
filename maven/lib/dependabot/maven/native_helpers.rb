@@ -99,7 +99,6 @@ module Dependabot
           wrapper_plugin_version: String,
           env: T::Hash[String, String],
           distribution_type: String,
-          registry_base: T.nilable(String),
           extra_args: T::Array[String],
           cwd: T.nilable(String)
         ).void
@@ -109,7 +108,6 @@ module Dependabot
         wrapper_plugin_version:,
         env:,
         distribution_type:,
-        registry_base: nil,
         extra_args: [],
         cwd: nil
       )
@@ -135,24 +133,15 @@ module Dependabot
         cmd = ["mvn"] + standard_args
         run_cwd = cwd && cwd != "." ? cwd : nil
 
-        # Add the registry that served the resolved version as a fallback while leaving
-        # project-defined repositories untouched. Absent when no version resolved,
-        # leaving the baked Central default. The bounded timeout is explained on WRAPPER_DOWNLOAD_TIMEOUT.
-        run = lambda do |settings_args|
-          SharedHelpers.run_shell_command(
-            cmd + settings_args,
-            env: env,
-            cwd: run_cwd,
-            timeout: WRAPPER_DOWNLOAD_TIMEOUT
-          )
-        end
-        output = if registry_base
-                   Shared::MavenSettings.with_file(repository_urls: [registry_base]) do |path|
-                     run.call(["-s", path])
-                   end
-                 else
-                   run.call([])
-                 end
+        # The resolved registry is added to the temporary project POM, after its configured
+        # plugin repositories, so Maven can use it as a fallback. The bounded timeout is explained
+        # on WRAPPER_DOWNLOAD_TIMEOUT.
+        output = SharedHelpers.run_shell_command(
+          cmd,
+          env: env,
+          cwd: run_cwd,
+          timeout: WRAPPER_DOWNLOAD_TIMEOUT
+        )
         Dependabot.logger.info("mvn wrapper output: STDOUT:#{output}")
         output
       rescue SharedHelpers::HelperSubprocessFailed => e
