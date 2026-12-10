@@ -138,6 +138,57 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
       it { is_expected.to be_truthy }
 
+      context "when a security ref change does not change the combined version" do
+        let(:dependency_version) { "3" }
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: dependency_version,
+            package_manager: "github_actions",
+            requirements: %w(v3 v3.6.0).map do |ref|
+              {
+                requirement: nil,
+                groups: [],
+                file: ".github/workflows/workflow.yml",
+                metadata: { declaration_string: "#{dependency_name}@#{ref}" },
+                source: {
+                  type: "git",
+                  url: "https://github.com/#{dependency_name}",
+                  ref: ref,
+                  branch: nil
+                }
+              }
+            end
+          )
+        end
+        let(:updated_requirements) do
+          dependency.requirements.map do |requirement|
+            source = requirement.source_hash
+            ref = source.fetch(:ref) == "v3.6.0" ? "v3.7.0" : source.fetch(:ref)
+            Dependabot::DependencyRequirement.create(
+              requirement.merge(source: source.merge(ref: ref))
+            )
+          end
+        end
+
+        before do
+          allow(checker).to receive(:vulnerable?).and_return(true)
+          allow(checker).to receive(:latest_version).and_return(Dependabot::GithubActions::Version.new("3"))
+          allow(checker).to receive(:lowest_security_fix_version).and_return(Dependabot::GithubActions::Version.new("3"))
+          allow(checker).to receive(:updated_requirements).and_return(updated_requirements)
+        end
+
+        it "allows the security update and preserves the combined version" do
+          expect(checker.up_to_date?).to be(false)
+          expect(can_update).to be(true)
+
+          updated_dependency = checker.updated_dependencies(requirements_to_unlock: :own).first
+          expect(updated_dependency.version.to_s).to eq("3")
+          expect(updated_dependency.requirements.map { |req| req.source_string("ref") })
+            .to eq(%w(v3 v3.7.0))
+        end
+      end
+
       context "when is up-to-date" do
         let(:reference) { "v1.1.0" }
 

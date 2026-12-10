@@ -70,7 +70,7 @@ module Dependabot
 
       sig { override.returns(T::Boolean) }
       def up_to_date?
-        super && !relevant_requirements_changed?
+        super && !relevant_requirements_changed? && !security_fix_requirements_changed?
       end
 
       sig { override.returns(T::Array[Dependabot::DependencyRequirement]) }
@@ -93,7 +93,16 @@ module Dependabot
         return true if super
         return false unless requirements_to_unlock == :own
 
-        relevant_requirements_changed?
+        relevant_requirements_changed? || security_fix_requirements_changed?
+      end
+
+      sig { returns(T::Boolean) }
+      def security_fix_requirements_changed?
+        return false unless vulnerable? && lowest_resolvable_security_fix_version
+
+        dependency.requirements.zip(updated_requirements).any? do |current, updated|
+          current != updated
+        end
       end
 
       sig { returns(T::Boolean) }
