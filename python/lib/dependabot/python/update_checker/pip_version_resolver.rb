@@ -246,14 +246,27 @@ module Dependabot
           return nil if requirement_string.nil? || requirement_string.empty?
 
           parsed = requirement_string.match(
-            /\A(?<name>[A-Za-z0-9][A-Za-z0-9._\-]*)(?:\[[^\]]+\])?\s*==\s*(?<version>[^\s]+)\z/
+            /\A(?<name>[A-Za-z0-9][A-Za-z0-9._\-]*)(?:\[[^\]]+\])?\s*(?<specifiers>\(.*\)|[<>=!~].*)\z/
           )
           return nil unless parsed
+
+          specifiers = T.must(parsed[:specifiers]).delete_prefix("(").delete_suffix(")")
+          exact_operators = %w(= == ===)
+          parsed_specifiers = T.cast(
+            Python::Requirement.new(specifiers).requirements,
+            T::Array[[String, Gem::Version]]
+          )
+          exact_versions = parsed_specifiers.filter_map do |operator, version|
+            version.to_s if exact_operators.include?(operator)
+          end.uniq
+          return nil unless exact_versions.one?
 
           dep_name = NameNormaliser.normalise(T.must(parsed[:name]))
           return nil if dep_name == NameNormaliser.normalise(dependency.name)
 
-          [dep_name, T.must(parsed[:version])]
+          [dep_name, T.must(exact_versions.first)]
+        rescue Gem::Requirement::BadRequirementError
+          nil
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }

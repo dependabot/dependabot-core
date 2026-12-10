@@ -154,6 +154,39 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       it { is_expected.to eq(Gem::Version.new("3.2.4")) }
     end
 
+    context "with a parenthesized peer pin" do
+      let(:constraints_content) { "requests (==2.31.0)\ndjango==1.2.4\n" }
+
+      it "checks the pinned version" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with an arbitrary-equality peer pin" do
+      let(:constraints_content) { "requests===2.31.0\ndjango==1.2.4\n" }
+
+      it "checks the pinned version" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with a peer pin combined with a range" do
+      let(:constraints_content) { "requests==2.31.0,<3\ndjango==1.2.4\n" }
+
+      it "checks the concrete equality version" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with a wildcard peer constraint" do
+      let(:constraints_content) { "requests==2.31.*\ndjango==1.2.4\n" }
+
+      it "does not request metadata for the non-concrete version" do
+        expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+        expect(a_request(:get, %r{https://pypi.org/pypi/requests/})).not_to have_been_made
+      end
+    end
+
     context "with a version split across lines" do
       let(:constraints_content) do
         <<~'TXT'
