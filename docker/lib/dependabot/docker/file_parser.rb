@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "dependabot/shared/shared_file_parser"
+require "dependabot/docker/global_arg_expansion"
 require "dependabot/docker/package_manager"
 
 module Dependabot
@@ -39,7 +40,11 @@ module Dependabot
         dependency_set = DependencySet.new
 
         dockerfiles.each do |dockerfile|
-          T.must(dockerfile.content).each_line do |line|
+          expansion = GlobalArgExpansion.new(T.must(dockerfile.content))
+          expansion.skipped.each do |index, reason|
+            Dependabot.logger.info("Not substituting global ARGs on line #{index + 1} of #{dockerfile.path}: #{reason}")
+          end
+          expansion.content.each_line do |line|
             next unless FROM_LINE.match?(line)
 
             parsed_from_line = T.must(FROM_LINE.match(line)).named_captures
