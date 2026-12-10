@@ -78,7 +78,7 @@ module Dependabot
           releases = apply_post_fetch_lowest_security_fix_versions_filter(releases)
 
           versions = releases.sort_by(&:version).map(&:version)
-          versions = versions.each_with_object([]) do |version, unique_versions|
+          versions = versions.each_with_object(T.let([], T::Array[Dependabot::Version])) do |version, unique_versions|
             unique_versions << version unless unique_versions.last == version
           end
           versions.first(MAX_SECURITY_FIX_VERSION_CANDIDATES)
