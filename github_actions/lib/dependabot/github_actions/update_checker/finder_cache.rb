@@ -3,8 +3,11 @@
 
 require "sorbet-runtime"
 
+require "dependabot/github_actions/containing_branch_finder"
 require "dependabot/github_actions/repository_cloner"
 require "dependabot/shared_helpers"
+require "dependabot/source"
+require "dependabot/update_checkers/base"
 
 module Dependabot
   module GithubActions

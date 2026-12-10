@@ -4,14 +4,15 @@
 require "sorbet-runtime"
 require "time"
 
-require "dependabot/github_actions/update_checker/latest_version_finder"
 require "dependabot/github_actions/repository_cloner"
+require "dependabot/package/package_latest_version_finder"
 require "dependabot/shared_helpers"
 require "dependabot/source"
+require "dependabot/update_checkers/base"
 
 module Dependabot
   module GithubActions
-    class UpdateChecker
+    class UpdateChecker < Dependabot::UpdateCheckers::Base
       class LatestVersionFinder < Dependabot::Package::PackageLatestVersionFinder
         module GitDateLookup
           extend T::Helpers

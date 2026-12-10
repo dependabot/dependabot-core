@@ -20,11 +20,12 @@ require "dependabot/update_checkers/version_filters"
 module Dependabot
   module GithubActions
     class UpdateChecker
+      require_relative "latest_version_finder/git_date_lookup"
+
       class LatestVersionFinder < Dependabot::Package::PackageLatestVersionFinder
         extend T::Sig
         include Dependabot::GitCooldownDateResolver
 
-        require_relative "latest_version_finder/git_date_lookup"
         include GitDateLookup
 
         sig do

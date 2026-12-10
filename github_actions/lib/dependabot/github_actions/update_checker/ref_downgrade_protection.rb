@@ -3,10 +3,8 @@
 
 require "sorbet-runtime"
 
-require "dependabot/update_checkers/base"
+require "dependabot/github_actions/update_checker/finder_cache"
 
-# The update checker includes this module in its class body, so requiring the checker
-# here would be circular. Declaring the same superclass lets either file load first.
 module Dependabot
   module GithubActions
     class UpdateChecker < Dependabot::UpdateCheckers::Base
