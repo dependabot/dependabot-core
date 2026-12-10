@@ -2231,8 +2231,87 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         it "reports the current version when retaining the floating ref" do
           expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
-          expect(checker.latest_resolvable_version.to_s).to eq("3.0.0")
+          expect(checker.latest_resolvable_version).to eq(Dependabot::GithubActions::Version.new("3.0.0"))
+          expect(checker.latest_resolvable_version).to be_a(Dependabot::GithubActions::Version)
         end
+      end
+    end
+
+    context "when a retained floating ref resolves above a selected patch release" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:ignored_versions) { [">= 1.0.9"] }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "1.0.1",
+          package_manager: "github_actions",
+          requirements: %w(v1.0.1 release-1.0).map do |ref|
+            {
+              requirement: nil, groups: [], file: ".github/workflows/workflow.yml",
+              metadata: { declaration_string: "#{dependency_name}@#{ref}" },
+              source: { type: "git", url: "https://github.com/#{dependency_name}", ref: ref, branch: nil }
+            }
+          end
+        )
+      end
+
+      before do
+        tags = { "v1.0.8" => "a" * 40, "release-1.0" => "b" * 40, "release-1.0.9" => "b" * 40 }
+        packets = tags.map do |tag, sha|
+          line = "#{sha} refs/tags/#{tag}\n"
+          "#{format('%04x', line.bytesize + 4)}#{line}"
+        end.join
+        body = fixture("git", "upload_packs", upload_pack_fixture).sub(/0000\z/, "#{packets}0000")
+        stub_request(:get, service_pack_url).to_return(
+          status: 200, body: body, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+        )
+      end
+
+      it "updates the older ref without downgrading the floating ref" do
+        updated = checker.updated_dependencies(requirements_to_unlock: :own).first
+        expect(updated.requirements.map { |req| req.source_string("ref") }).to eq(%w(v1.0.8 release-1.0))
+        expect(checker.latest_resolvable_version).to eq(Dependabot::GithubActions::Version.new("1.0.8"))
+      end
+    end
+
+    context "when a tagged SHA ends in a date-like sequence during a security update" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:current_sha) { "abcdef0123456789abcdef012345678920240115" }
+      let(:security_advisories) do
+        [Dependabot::SecurityAdvisory.new(
+          dependency_name: dependency_name,
+          package_manager: "github_actions",
+          vulnerable_versions: [Dependabot::GithubActions::Requirement.new("< 3.0.0")]
+        )]
+      end
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "2.8.0",
+          package_manager: "github_actions",
+          requirements: ["v2.8.0", current_sha].map do |ref|
+            {
+              requirement: nil, groups: [], file: ".github/workflows/workflow.yml",
+              metadata: { declaration_string: "#{dependency_name}@#{ref}" },
+              source: { type: "git", url: "https://github.com/#{dependency_name}", ref: ref, branch: nil }
+            }
+          end
+        )
+      end
+
+      before do
+        line = "#{current_sha} refs/tags/v2.8.0\n"
+        body = fixture("git", "upload_packs", upload_pack_fixture)
+               .sub(/0000\z/, "#{format('%04x', line.bytesize + 4)}#{line}0000")
+        stub_request(:get, service_pack_url).to_return(
+          status: 200, body: body, headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+        )
+      end
+
+      it "updates the tagged SHA and tag to the safe release" do
+        expect(updated_requirements.map { |req| req.source_string("ref") }).to eq(%w(v3.0.0 v3.0.0))
       end
     end
 

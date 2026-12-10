@@ -37,7 +37,7 @@ module Dependabot
           current = dependency.version
           return requirements_version unless current && version_class.correct?(current)
 
-          version_class.new(current) > requirements_version ? current : requirements_version
+          [version_class.new(current), requirements_version].max
         end
 
         sig do
@@ -64,7 +64,20 @@ module Dependabot
             return
           end
 
-          parsed_version_for_ref(ref)
+          version_for_floating_requirement(source_checker, source, ref)
+        end
+
+        sig do
+          params(source_checker: Dependabot::GitCommitChecker, source: GitSource, ref: String)
+            .returns(T.nilable(Dependabot::Version))
+        end
+        def version_for_floating_requirement(source_checker, source, ref)
+          version = parsed_version_for_ref(ref)
+          current = dependency.numeric_version
+          return version unless version && current && version < current && !full_version_ref?(ref)
+
+          resolved = current_version_for_downgrade(source_checker, ref, source_url: source.fetch(:url, nil))
+          resolved ? version_class.new(resolved) : version
         end
 
         # A ref that would be downgraded by the dependency-wide fix moves to its own
@@ -367,7 +380,7 @@ module Dependabot
           ).returns(T::Boolean)
         end
         def release_fixes_ref?(source_checker, current_ref, release, source_url: nil)
-          if parsed_version_for_ref(current_ref) &&
+          if !source_checker.pinned_ref_looks_like_commit_sha? && parsed_version_for_ref(current_ref) &&
              version_ref_prefix(current_ref) != version_ref_prefix(release.tag)
             return false
           end
