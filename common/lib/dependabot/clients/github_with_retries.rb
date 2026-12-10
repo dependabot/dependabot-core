@@ -105,7 +105,8 @@ module Dependabot
 
       sig { params(repo: String).returns(T::Boolean) }
       def public_repository?(repo)
-        repository(repo)[:private] == false
+        response = repository(repo)
+        response.is_a?(Sawyer::Resource) && response[:private] == false
       end
 
       sig { params(repo: String, path: String, ref: String).returns(String) }
