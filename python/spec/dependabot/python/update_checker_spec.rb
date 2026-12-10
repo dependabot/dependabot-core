@@ -856,6 +856,9 @@ RSpec.describe Dependabot::Python::UpdateChecker do
         end
 
         before do
+          stub_request(:get, "https://pypi.org/pypi/urllib3/2.6.3/json/")
+            .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+
           stub_request(:get, "https://pypi.org/pypi/botocore/1.29.0/json/")
             .to_return(
               status: 200,

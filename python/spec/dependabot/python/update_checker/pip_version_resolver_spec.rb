@@ -151,7 +151,25 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     context "when the pinned package allows the latest version" do
       let(:requires_dist) { ["django>=1.2"] }
 
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 200, body: { info: { requires_dist: ["requests<3"] } }.to_json)
+      end
+
       it { is_expected.to eq(Gem::Version.new("3.2.4")) }
+    end
+
+    context "when the candidate requires a version that conflicts with a peer pin" do
+      let(:requires_dist) { [] }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 200, body: { info: { requires_dist: ["requests<2"] } }.to_json)
+      end
+
+      it "does not allow a grouped candidate that conflicts with the pinned peer" do
+        expect(latest_resolvable_version).to be_nil
+      end
     end
 
     context "with a parenthesized peer pin" do

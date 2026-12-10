@@ -152,6 +152,18 @@ module Dependabot
           pinned_dependencies = (pyproject_pins + pinned_constraints_file_dependencies).uniq
           return true if pinned_dependencies.none?
 
+          return false unless pinned_dependencies_allow_candidate?(
+            candidate: candidate,
+            pinned_dependencies: pinned_dependencies
+          )
+
+          candidate_requirements_allow_pins?(candidate: candidate, pinned_dependencies: pinned_dependencies)
+        end
+
+        sig do
+          params(candidate: Dependabot::Version, pinned_dependencies: T::Array[[String, String]]).returns(T::Boolean)
+        end
+        def pinned_dependencies_allow_candidate?(candidate:, pinned_dependencies:)
           pinned_dependencies.all? do |name, version|
             requirements, metadata_available = transitive_requirement_for(name: name, version: version)
             next false unless metadata_available
@@ -165,6 +177,35 @@ module Dependabot
               true
             end
           end
+        end
+
+        sig do
+          params(candidate: Dependabot::Version, pinned_dependencies: T::Array[[String, String]]).returns(T::Boolean)
+        end
+        def candidate_requirements_allow_pins?(candidate:, pinned_dependencies:)
+          response, metadata_available = dependency_metadata_response(
+            name: NameNormaliser.normalise(dependency.name),
+            version: candidate.to_s
+          )
+          return true unless metadata_available && response
+
+          requires_dist = requires_dist_from_response(response)
+          return true unless requires_dist
+
+          pinned_dependencies.all? do |name, version|
+            requirements = requires_dist.filter_map do |entry|
+              parse_target_requirement(entry, target_name: name)
+            end
+
+            requirements.all? do |requirement|
+              Python::Requirement.new(requirement).satisfied_by?(version)
+            rescue Gem::Requirement::BadRequirementError
+              true
+            end
+          end
+        rescue JSON::ParserError
+          Dependabot.logger.warn("Failed to parse candidate Python dependency metadata JSON response")
+          false
         end
 
         sig { returns(T::Boolean) }
@@ -554,8 +595,8 @@ module Dependabot
           end
         end
 
-        sig { params(requirement_string: String).returns(T.nilable(String)) }
-        def parse_target_requirement(requirement_string)
+        sig { params(requirement_string: String, target_name: String).returns(T.nilable(String)) }
+        def parse_target_requirement(requirement_string, target_name: dependency.name)
           package_requirement, marker = split_requirement_and_marker(requirement_string)
           return nil unless marker_satisfied_for_python?(marker)
           return nil if package_requirement.nil?
@@ -567,7 +608,7 @@ module Dependabot
           )
           return nil unless match
 
-          return nil unless NameNormaliser.normalise(T.must(match[:name])) == NameNormaliser.normalise(dependency.name)
+          return nil unless NameNormaliser.normalise(T.must(match[:name])) == NameNormaliser.normalise(target_name)
 
           (match[:parenthesized] || match[:bare])&.strip
         end
