@@ -22,33 +22,6 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
     e
   end
 
-  describe "wrapper_mirror" do
-    it "mirrors Central without replacing project repositories" do
-      mirror = described_class.wrapper_mirror("https://repo.example.test/maven&releases")
-
-      expect(Dependabot::Maven::Shared::MavenSettings.xml(mirror: mirror)).to eq(<<~XML)
-        <settings>
-          <proxies>
-            <proxy>
-              <id>dependabot-proxy</id>
-              <active>true</active>
-              <protocol>http</protocol>
-              <host>${env.PROXY_HOST}</host>
-              <port>1080</port>
-            </proxy>
-          </proxies>
-          <mirrors>
-            <mirror>
-              <id>dependabot-wrapper-mirror</id>
-              <mirrorOf>central</mirrorOf>
-              <url>https://repo.example.test/maven&amp;releases</url>
-            </mirror>
-          </mirrors>
-        </settings>
-      XML
-    end
-  end
-
   describe "run_mvn_dependency_tree_plugin" do
     let(:mirror) do
       Dependabot::Maven::Shared::MavenSettings::Mirror.new(
@@ -228,7 +201,7 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
     end
 
     context "with a resolved registry base" do
-      it "routes Central through generated settings without replacing project repositories" do
+      it "adds the resolved registry as a fallback without mirroring project repositories" do
         captured_settings = nil
 
         expect(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
@@ -247,8 +220,12 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
           registry_base: "https://repo.example.test/maven/releases"
         )
 
-        expect(captured_settings).to include("<mirrorOf>central</mirrorOf>")
-        expect(captured_settings).to include("<url>https://repo.example.test/maven/releases</url>")
+        expect(captured_settings).not_to include("<mirrors>")
+        expect(captured_settings).to include(
+          "<repository><id>dependabot-registry-1</id>",
+          "<url>https://repo.example.test/maven/releases</url>",
+          "<pluginRepository><id>dependabot-registry-1</id>"
+        )
         # The proxy block is retained so auth still flows through the Dependabot proxy.
         expect(captured_settings).to include("${env.PROXY_HOST}")
       end
