@@ -388,7 +388,7 @@ module Dependabot
             response = http_get(url_for_registry("/.well-known/terraform.json"))
             case response.status
             when 200
-              response.body.empty? ? ServiceDiscovery.empty : ServiceDiscovery.parse(response.body)
+              ServiceDiscovery.parse(response.body)
             when 500..599
               # Server error - likely a temporary outage
               raise RegistryError.new(

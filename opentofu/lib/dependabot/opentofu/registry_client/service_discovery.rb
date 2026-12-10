@@ -20,11 +20,6 @@ module Dependabot
           new(RegistryResponse.object(body, "OpenTofu service discovery response"))
         end
 
-        sig { returns(ServiceDiscovery) }
-        def self.empty
-          new(T.let({}, RegistryResponse::ObjectFields))
-        end
-
         sig { params(service_key: String).returns(String) }
         def fetch(service_key)
           value = fields.fetch(service_key)

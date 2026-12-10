@@ -493,6 +493,17 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
         .to eql("https://registry.opentofu.org/v1/modules/")
     end
 
+    it "does not cache an empty discovery response" do
+      stub_request(:get, metadata).and_return(
+        { status: 200, body: "" },
+        { status: 200, body: { "modules.v1" => "/v1/modules/" }.to_json }
+      )
+
+      expect { client.service_url_for_registry("modules.v1") }.to raise_error(JSON::ParserError)
+      expect(client.service_url_for_registry("modules.v1"))
+        .to eql("https://registry.opentofu.org/v1/modules/")
+    end
+
     it "rejects a non-object discovery document with context" do
       stub_request(:get, metadata).and_return(body: ["private value"].to_json)
 
