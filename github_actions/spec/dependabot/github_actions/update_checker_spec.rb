@@ -1044,6 +1044,30 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         end
       end
 
+      context "when distinct pins share a branch head" do
+        let(:second_head) { first_head }
+        let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
+        let(:looked_up_commits) { [] }
+
+        before do
+          allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 31))
+          allow(Dependabot::GithubActions::UpdateChecker::LatestVersionFinder)
+            .to receive(:new).and_wrap_original do |method, **kwargs|
+              finder = method.call(**kwargs)
+              allow(finder).to receive(:fetch_date_from_git) do |_tag, commit_sha: nil|
+                looked_up_commits << commit_sha if commit_sha
+                "2025-01-30T00:00:00Z"
+              end
+              finder
+            end
+        end
+
+        it "looks up the shared head once and keeps each ref during cooldown" do
+          expect(checker.updated_requirements.map { |req| req.source_string("ref") }).to eq([first_ref, second_ref])
+          expect(looked_up_commits).to eq([first_head])
+        end
+      end
+
       context "when the second branch head is in cooldown" do
         let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
 
@@ -1061,6 +1085,40 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         it "retains only the SHA whose own branch head is in cooldown" do
           expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_ref])
+        end
+      end
+
+      context "when branch heads have different commit dates from the latest tag" do
+        let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 30) }
+        let(:git_log_commands) { [] }
+        let(:tag_head) { "8e5e7e5ab8b370d6c329ec480221332ada57f0ab" }
+
+        before do
+          allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 31))
+          allow(Dependabot::GithubActions::RepositoryCloner).to receive(:clone) do |path:, **_options|
+            FileUtils.mkdir_p(path)
+          end
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+            .and_wrap_original do |method, command, **kwargs|
+            if command.start_with?("git log -1 ")
+              git_log_commands << command
+              dates = {
+                first_head => "2024-12-01T00:00:00Z",
+                second_head => "2025-01-30T00:00:00Z",
+                tag_head => "2024-12-01T00:00:00Z"
+              }
+              dates.fetch(command.split.last)
+            elsif command.start_with?("git for-each-ref ")
+              "2024-12-01T00:00:00Z"
+            else
+              method.call(command, **kwargs)
+            end
+          end
+        end
+
+        it "checks the date of each resolved branch head" do
+          expect(updated_requirements.map { |req| req.source_string("ref") }).to eq([first_head, second_ref])
+          expect(git_log_commands).to include(end_with(first_head), end_with(second_head))
         end
       end
     end
@@ -2136,6 +2194,46 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       it "does not report a security fix when a vulnerable ref has no non-downgrading fix" do
         expect(checker.lowest_security_fix_version).to be_nil
         expect(checker.lowest_resolvable_security_fix_version).to be_nil
+      end
+
+      context "when the workflow is onboarded" do
+        let(:workflow) { Dependabot::DependencyFile.new(name: ".github/workflows/workflow.yml", content: "") }
+        let(:lockfile) do
+          Dependabot::DependencyFile.new(
+            name: ".github/workflows/actions.lock",
+            content: <<~LOCK
+              version: v0.0.2
+              workflows:
+                ".github/workflows/workflow.yml":
+                  - "actions/checkout@v2.1.0"
+                  - "actions/checkout@v3.5.2"
+              dependencies:
+                "actions/checkout@v2.1.0":
+                  ref: v2.1.0
+                  commit: sha1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                  owner_id: 44036562
+                  repo_id: 197814280
+                "actions/checkout@v3.5.2":
+                  ref: v3.5.2
+                  commit: sha1-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+                  owner_id: 44036562
+                  repo_id: 197814280
+            LOCK
+          )
+        end
+        let(:checker) do
+          described_class.new(
+            dependency: dependency,
+            dependency_files: [workflow, lockfile],
+            credentials: credentials,
+            security_advisories: security_advisories
+          )
+        end
+
+        it "does not report a security fix while a ref remains vulnerable" do
+          expect(checker.lowest_security_fix_version).to be_nil
+          expect { updated_requirements }.to raise_error(Dependabot::UpdateNotPossible)
+        end
       end
 
       context "when each vulnerable ref has its own fix" do

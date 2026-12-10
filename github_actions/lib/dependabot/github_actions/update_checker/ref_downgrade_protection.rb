@@ -162,14 +162,13 @@ module Dependabot
 
         sig { params(source: GitSource, ref: String, commit: String).returns(String) }
         def branch_commit_after_cooldown(source, ref, commit)
-          @branch_commit_after_cooldown ||= T.let(
-            {},
-            T.nilable(T::Hash[T::Array[T.nilable(String)], String])
-          )
-          @branch_commit_after_cooldown[[source.fetch(:url, nil), ref, commit]] ||= begin
+          @branch_commit_cooldowns ||= T.let({}, T.nilable(T::Hash[T::Array[T.nilable(String)], T::Boolean]))
+          key = [source.fetch(:url, nil), commit]
+          in_cooldown = @branch_commit_cooldowns.fetch(key) do
             finder = build_latest_version_finder(per_source_dependency(source, nil))
-            finder.branch_commit_respecting_cooldown(commit, ref)
+            @branch_commit_cooldowns[key] = finder.branch_commit_in_cooldown?(commit)
           end
+          in_cooldown ? ref : commit
         end
 
         sig do

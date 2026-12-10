@@ -108,9 +108,9 @@ module Dependabot
           release
         end
 
-        sig { params(commit: String, current_ref: String).returns(String) }
-        def branch_commit_respecting_cooldown(commit, current_ref)
-          return commit unless cooldown_options&.included?(dependency.name)
+        sig { params(commit: String).returns(T::Boolean) }
+        def branch_commit_in_cooldown?(commit)
+          return false unless cooldown_options&.included?(dependency.name)
 
           date = begin
             fetch_date_from_git(nil, commit_sha: commit)
@@ -118,9 +118,9 @@ module Dependabot
             Dependabot.logger.warn(
               "Error (github actions) while checking release date for #{dependency.name}: #{e.message}"
             )
-            return commit
+            return false
           end
-          check_if_version_in_cooldown_period?(date) ? current_ref : commit
+          check_if_version_in_cooldown_period?(date)
         end
 
         sig { returns(T.nilable(Dependabot::GithubActions::Package::ReleaseCandidate)) }

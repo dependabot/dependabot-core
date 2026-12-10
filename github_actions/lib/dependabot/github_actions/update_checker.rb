@@ -332,7 +332,8 @@ module Dependabot
       end
       def release_ref_for_update(source_checker, finder, git_source)
         current_ref = git_source&.fetch(:ref, nil)
-        if vulnerable? && (security_fix = finder.lowest_security_fix_release)
+        if vulnerable? && (security_fix = finder.lowest_security_fix_release ||
+                                         T.must(latest_version_finder).lowest_security_fix_release)
           security_fix = safe_security_fix_for_ref(source_checker, current_ref, git_source, security_fix)
           return current_ref unless security_fix
 
