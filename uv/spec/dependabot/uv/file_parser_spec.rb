@@ -1773,6 +1773,37 @@ RSpec.describe Dependabot::Uv::FileParser do
       end
     end
 
+    context "with a malformed workspace member manifest" do
+      let(:files) { [pyproject, malformed_member] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "workspace-root"
+            version = "0.1.0"
+
+            [tool.uv.workspace]
+            members = ["packages/*"]
+          TOML
+        )
+      end
+      let(:malformed_member) do
+        Dependabot::DependencyFile.new(
+          name: "packages/member/pyproject.toml",
+          support_file: true,
+          content: "[project\nname = 'member'\n"
+        )
+      end
+
+      it "raises DependencyFileNotParseable with the member path" do
+        expect { dependencies }.to raise_error(
+          Dependabot::DependencyFileNotParseable,
+          %r{/packages/member/pyproject\.toml}
+        )
+      end
+    end
+
     context "with a workspace source given as a list of entries" do
       let(:files) { [pyproject] }
       let(:pyproject) do
@@ -1898,6 +1929,31 @@ RSpec.describe Dependabot::Uv::FileParser do
 
       it "does not report the workspace package as a standalone dependency" do
         expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when one dependency group includes another" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [dependency-groups]
+            base = ["shared-lib>=1.0"]
+            dev = [{ include-group = "base" }]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, group = "base" }
+          TOML
+        )
+      end
+
+      it "matches the including group's source selector" do
+        expect(dependencies.map(&:name)).to eq(["shared-lib"])
       end
     end
 

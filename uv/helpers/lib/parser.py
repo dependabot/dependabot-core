@@ -83,9 +83,11 @@ def parse_pep621_pep735_dependencies(pyproject_path):
         dependency_groups,
         group_name,
         visited=None,
+        including_group=None,
     ):
         requirement_packages = []
         visited = visited or set()
+        including_group = including_group or group_name
 
         if group_name in visited:
             return requirement_packages
@@ -99,7 +101,7 @@ def parse_pep621_pep735_dependencies(pyproject_path):
                     entry,
                     pyproject_path,
                     group_name,
-                    dependency_group=group_name,
+                    dependency_group=including_group,
                 )
                 requirement_packages.append(parsed_dependency)
             # Handle include-group directive
@@ -110,7 +112,8 @@ def parse_pep621_pep735_dependencies(pyproject_path):
                         pyproject_path,
                         dependency_groups,
                         included_group,
-                        visited
+                        visited,
+                        including_group=including_group,
                     )
                 )
 

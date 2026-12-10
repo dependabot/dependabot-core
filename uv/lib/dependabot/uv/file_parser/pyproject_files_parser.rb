@@ -85,19 +85,15 @@ module Dependabot
         def pep621_pep735_dependencies(pyproject_file)
           dependencies = Dependabot::FileParsers::Base::DependencySet.new
 
-          # PDM is not yet supported, so we want to ignore it for now because in
-          # the current state of things, going on would result in updating
-          # pyproject.toml but leaving pdm.lock out of sync, which is
-          # undesirable. Leave PDM alone until properly supported
+          # PDM remains unsupported until pyproject.toml and pdm.lock stay in sync.
           return dependencies if using_pdm?
 
           parsed_dependencies = parse_pep621_pep735_dependencies(pyproject_file)
-          filtered_dependencies = SourcesTable.filter_requirements(
-            pyproject_file, parsed_dependencies, root: pyproject, source_tables: @source_tables
-          )
           git_tag_sources = SourcesTable.writable_for(pyproject_file)
 
-          filtered_dependencies.each do |dep|
+          SourcesTable.filter_requirements(
+            pyproject_file, parsed_dependencies, root: pyproject, source_tables: @source_tables
+          ).each do |dep|
             # If a requirement has a `<` or `<=` marker then updating it is
             # probably blocked. Ignore it.
             next if dep.markers&.include?("<")
@@ -408,6 +404,7 @@ module Dependabot
 
         sig { params(pyproject_file: Dependabot::DependencyFile).returns(T::Array[PepDependency]) }
         def parse_pep621_pep735_dependencies(pyproject_file)
+          PyprojectDocument.from_file(pyproject_file)
           SharedHelpers.in_a_temporary_directory do
             write_temporary_pyproject(pyproject_file)
 
