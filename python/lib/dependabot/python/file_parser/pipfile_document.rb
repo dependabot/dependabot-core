@@ -108,15 +108,23 @@ module Dependabot
           end
         end
 
+        sig { returns(T::Array[PyprojectValueParser::ObjectHash]) }
+        def sources
+          source_entries
+        end
+
         sig { params(name: String, url: T.nilable(String)).returns(T.nilable(String)) }
         def configured_source_name(name:, url:)
-          source_entries.each do |source|
-            source_name = PyprojectValueParser.optional_string(source["name"], "#{@context} source name")
-            next unless source_name
-            return source_name if source_name == name
-            return source_name if url && source_url(source) == url
+          sources = source_entries
+          source = sources.find do |entry|
+            PyprojectValueParser.optional_string(entry["name"], "#{@context} source name") == name
           end
-          nil
+          return PyprojectValueParser.optional_string(source["name"], "#{@context} source name") if source
+
+          source = sources.find { |entry| url && source_url(entry) == url }
+          return unless source
+
+          PyprojectValueParser.optional_string(source["name"], "#{@context} source name")
         end
 
         sig { returns(T.nilable(String)) }

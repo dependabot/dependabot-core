@@ -236,6 +236,53 @@ RSpec.describe Dependabot::Python::PipenvRunner do
               )
           end
         end
+
+        context "when the original index name is still configured after a URL move" do
+          let(:pipfile) do
+            Dependabot::DependencyFile.new(
+              name: "Pipfile",
+              content: <<~PIPFILE
+                [[source]]
+                url = "https://test.pypi.org/simple/"
+                verify_ssl = true
+                name = "mirror"
+
+                [[source]]
+                url = "https://internal.example/simple/"
+                verify_ssl = true
+                name = "testpypi"
+
+                [packages]
+                requests = "*"
+              PIPFILE
+            )
+          end
+          let(:lockfile_content) do
+            JSON.generate(
+              "_meta" => {
+                "sources" => [
+                  { "name" => "testpypi", "url" => "https://test.pypi.org/simple/" }
+                ]
+              },
+              "default" => {
+                "python-decouple" => { "version" => "==3.1", "index" => "testpypi" }
+              }
+            )
+          end
+
+          it "prefers the configured source name over its previous URL" do
+            runner.run_upgrade("==3.2")
+
+            expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+              .with(
+                [
+                  "pyenv", "exec", "pipenv", "upgrade", "--verbose",
+                  "--index", "testpypi", "python_decouple==3.2"
+                ],
+                anything
+              )
+          end
+        end
       end
 
       context "when the Pipfile entry has no explicit index" do

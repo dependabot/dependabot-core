@@ -63,6 +63,43 @@ module Dependabot
           value.nil? ? [] : object_value(value, group).keys
         end
 
+        sig { returns(T::Array[String]) }
+        def dependency_indexes
+          indexes = T.let([], T::Array[String])
+          FileParser::DEPENDENCY_GROUP_KEYS.each do |keys|
+            section_data = section(keys.fetch(:lockfile))
+            next unless section_data
+
+            section_data.each_value do |entry|
+              next unless entry.is_a?(Hash)
+
+              index = entry["index"]
+              case index
+              when String then indexes << index
+              end
+            end
+          end
+          indexes.uniq
+        end
+
+        sig do
+          params(
+            metadata: PreservedMetadata,
+            updated_lockfile: PipfileLockDocument,
+            current_sources: T::Array[T::Hash[String, Object]]
+          ).returns(PreservedMetadata)
+        end
+        def metadata_with_updated_sources(metadata:, updated_lockfile:, current_sources:)
+          sources = reconciled_sources(
+            original_sources: metadata.sources,
+            current_sources: current_sources,
+            referenced_indexes: updated_lockfile.dependency_indexes
+          )
+          return metadata if sources == metadata.sources
+
+          PreservedMetadata.new(requires: metadata.requires, sources: sources)
+        end
+
         sig { returns(PreservedMetadata) }
         def preserved_metadata
           fields = metadata
@@ -84,6 +121,40 @@ module Dependabot
         end
 
         private
+
+        sig do
+          params(
+            original_sources: Object,
+            current_sources: T::Array[T::Hash[String, Object]],
+            referenced_indexes: T::Array[String]
+          ).returns(Object)
+        end
+        def reconciled_sources(original_sources:, current_sources:, referenced_indexes:)
+          sources = T.let([], T::Array[T::Hash[String, Object]])
+          case original_sources
+          when NilClass
+            nil
+          when Array
+            original_sources.each do |source|
+              case source
+              when Hash then sources << source
+              else return original_sources
+              end
+            end
+          else
+            return original_sources
+          end
+          current_sources.each do |source|
+            name = source["name"]
+            next unless name.is_a?(String) && referenced_indexes.include?(name)
+
+            existing_index = sources.index do |existing|
+              existing["name"] == name || existing["url"] == source["url"]
+            end
+            existing_index ? sources[existing_index] = source : sources << source
+          end
+          sources
+        end
 
         sig { returns(PyprojectValueParser::ObjectHash) }
         def metadata
