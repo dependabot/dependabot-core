@@ -140,6 +140,27 @@ module Dependabot
         end
 
         sig do
+          params(
+            source_checker: Dependabot::GitCommitChecker,
+            finder: Dependabot::GithubActions::UpdateChecker::LatestVersionFinder,
+            git_source: T.nilable(Dependabot::GithubActions::UpdateChecker::GitSource),
+            commit_sha: String
+          ).void
+        end
+        def remember_selected_sha_release_version(source_checker, finder, git_source, commit_sha)
+          return unless source_checker.pinned_ref_looks_like_commit_sha?
+
+          release = finder.latest_version_tag_respecting_cooldown
+          return unless release && release.commit_sha == commit_sha
+
+          remember_selected_release_version(
+            git_source,
+            commit_sha,
+            release_version_for_downgrade(release)
+          )
+        end
+
+        sig do
           params(git_source: GitSource, ref: String)
             .returns(T.nilable(Dependabot::Version))
         end

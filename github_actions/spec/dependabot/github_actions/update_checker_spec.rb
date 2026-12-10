@@ -984,6 +984,15 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         expect(updated_requirements.first.dig(:source, :ref)).to eq("d" * 40)
         expect(checker.latest_resolvable_version.to_s).to eq("2.8.0")
       end
+
+      context "when the existing pin is already a SHA" do
+        let(:reference) { "01aecccf739ca6ff86c0539fbc67a7a5007bbc81" }
+
+        it "reports the finder-selected release instead of an ignored tag sharing its commit" do
+          expect(updated_requirements.first.dig(:source, :ref)).to eq("d" * 40)
+          expect(checker.latest_resolvable_version.to_s).to eq("2.8.0")
+        end
+      end
     end
 
     context "when a dependency with a branch reference" do

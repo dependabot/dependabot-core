@@ -315,6 +315,7 @@ module Dependabot
             return current_ref
           end
 
+          remember_selected_sha_release_version(source_git_commit_checker, finder, git_source, new_commit_sha)
           return new_commit_sha
         end
 
