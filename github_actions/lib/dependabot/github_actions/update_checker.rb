@@ -311,7 +311,7 @@ module Dependabot
            (new_commit_sha = latest_commit_sha(source_git_commit_checker, finder))
           if dependency.requirements.length > 1 &&
              (new_tag = finder.latest_version_tag_respecting_cooldown) &&
-             release_downgrades_ref?(source_git_commit_checker, current_ref, new_tag)
+             release_would_downgrade_ref?(source_git_commit_checker, git_source, new_tag)
             return current_ref
           end
 
@@ -332,24 +332,20 @@ module Dependabot
       def release_ref_for_update(source_checker, finder, git_source)
         current_ref = git_source&.fetch(:ref, nil)
         if vulnerable? && (security_fix = finder.lowest_security_fix_release)
-          if release_downgrades_ref?(source_checker, current_ref, security_fix.details)
-            return current_ref unless source_ref_vulnerable?(source_checker, current_ref)
-
-            security_fix = ref_security_fix_release(source_checker, git_source)
-            raise Dependabot::UpdateNotPossible, [dependency.name] unless security_fix
-          end
+          security_fix = safe_security_fix_for_ref(source_checker, current_ref, git_source, security_fix)
+          return current_ref unless security_fix
 
           applied_security_fixes << security_fix.version
-          return ref_for_release(security_fix.details, current_ref: current_ref)
+          return ref_for_selected_release(security_fix.details, git_source: git_source, current_ref: current_ref)
         end
 
         return unless pinned_to_version_ref?(source_checker)
 
         latest_tag = finder.latest_version_tag_respecting_cooldown
         return unless latest_tag
-        return current_ref if release_downgrades_ref?(source_checker, current_ref, latest_tag)
+        return current_ref if release_would_downgrade_ref?(source_checker, git_source, latest_tag)
 
-        ref_for_release(latest_tag, current_ref: current_ref)
+        ref_for_selected_release(latest_tag, git_source: git_source, current_ref: current_ref)
       end
 
       # A SHA ending in eight date-like digits also matches the version pattern.

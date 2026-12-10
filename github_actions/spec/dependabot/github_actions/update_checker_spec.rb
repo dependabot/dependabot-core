@@ -959,6 +959,33 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
   describe "#updated_requirements" do
     subject(:updated_requirements) { checker.updated_requirements }
 
+    context "when the selected SHA is also tagged with an ignored version" do
+      let(:reference) { "v1.0.0" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:dependency_name) { "actions/checkout" }
+      let(:options) { { github_actions_pin_to_sha: true } }
+      let(:ignored_versions) { [">= 2.9"] }
+
+      before do
+        body = fixture("git", "upload_packs", upload_pack_fixture)
+               .sub(
+                 /0000\z/,
+                 "003edddddddddddddddddddddddddddddddddddddddd refs/tags/v2.8.0\n" \
+                 "003edddddddddddddddddddddddddddddddddddddddd refs/tags/v3.8.0\n0000"
+               )
+        stub_request(:get, service_pack_url).to_return(
+          status: 200,
+          body: body,
+          headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+        )
+      end
+
+      it "reports the finder-selected release instead of an ignored tag sharing its commit" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("d" * 40)
+        expect(checker.latest_resolvable_version.to_s).to eq("2.8.0")
+      end
+    end
+
     context "when a dependency with a branch reference" do
       let(:reference) { "master" }
 
@@ -2065,6 +2092,22 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
             updated_requirements
           end
+
+          it "shares current-ref resolution across distinct sources with the same URL and ref" do
+            source = dependency.requirements.last[:source]
+            duplicate_source = source.merge(branch: "main")
+            dependency.requirements << dependency.requirements.last.merge(source: duplicate_source)
+
+            helper = checker.send(:git_helper)
+            source_checker = helper.git_commit_checker_for(source)
+            duplicate_source_checker = helper.git_commit_checker_for(duplicate_source)
+            expect(duplicate_source_checker).not_to equal(source_checker)
+            allow(checker).to receive(:git_helper).and_return(helper)
+            expect(source_checker).to receive(:head_commit_for_local_branch).with("v3").once.and_call_original
+            expect(duplicate_source_checker).not_to receive(:head_commit_for_local_branch)
+
+            updated_requirements
+          end
         end
       end
 
@@ -2085,6 +2128,84 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
         before do
           dependency.requirements.last[:source][:ref] = "v2"
+        end
+
+        context "when the selected floating candidate resolves to a vulnerable release" do
+          let(:security_advisories) do
+            [
+              Dependabot::SecurityAdvisory.new(
+                dependency_name: dependency_name,
+                package_manager: "github_actions",
+                vulnerable_versions: [
+                  Dependabot::GithubActions::Requirement.new(">= 3.5.0, < 3.7.0"),
+                  Dependabot::GithubActions::Requirement.new(">= 4.1.0, < 4.3.0")
+                ]
+              )
+            ]
+          end
+          let(:unsafe_floating_candidate) do
+            Dependabot::GithubActions::Package::ReleaseCandidate.from_details(
+              Dependabot::GitTagDetails.new(
+                tag: "v4",
+                version: Dependabot::GithubActions::Version.new("4"),
+                commit_sha: "e" * 40
+              )
+            )
+          end
+          let(:safe_candidate) do
+            Dependabot::GithubActions::Package::ReleaseCandidate.from_details(
+              Dependabot::GitTagDetails.new(
+                tag: "v3.7.0",
+                version: Dependabot::GithubActions::Version.new("3.7.0"),
+                commit_sha: "f" * 40
+              )
+            )
+          end
+          let(:finder) { double(lowest_security_fix_release: unsafe_floating_candidate) }
+          let(:per_ref_finder) { double(lowest_security_fix_releases: [safe_candidate]) }
+          let(:dependency) do
+            Dependabot::Dependency.new(
+              name: dependency_name,
+              version: "3.6.0",
+              package_manager: "github_actions",
+              requirements: [{
+                requirement: nil,
+                groups: [],
+                file: ".github/workflows/workflow.yml",
+                metadata: { declaration_string: "#{dependency_name}@v3.6.0" },
+                source: {
+                  type: "git",
+                  url: "https://github.com/#{dependency_name}",
+                  ref: "v3.6.0",
+                  branch: nil
+                }
+              }]
+            )
+          end
+
+          before do
+            dependency.requirements.last[:source][:ref] = "v3.6.0"
+            body = fixture("git", "upload_packs", upload_pack_fixture)
+                   .sub(
+                     /0000\z/,
+                     "003e#{'e' * 40} refs/tags/v4\n003e#{'e' * 40} refs/tags/v4.2.0\n" \
+                     "003e#{'f' * 40} refs/tags/v3.7.0\n0000"
+                   )
+            stub_request(:get, service_pack_url).to_return(
+              status: 200,
+              body: body,
+              headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+            )
+            allow(checker).to receive_messages(
+              latest_version_finder: finder,
+              build_latest_version_finder: per_ref_finder,
+              vulnerable?: true
+            )
+          end
+
+          it "rejects the vulnerable candidate and selects a safe per-ref release" do
+            expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(["v3.7.0"])
+          end
         end
 
         # `v3` looks safe as version 3 but points at the vulnerable v3.5.2 release.
