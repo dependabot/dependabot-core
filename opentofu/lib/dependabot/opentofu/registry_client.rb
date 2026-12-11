@@ -17,6 +17,10 @@ module Dependabot
     class RegistryClient
       extend T::Sig
 
+      require_relative "registry_client/registry_response"
+      require_relative "registry_client/cached_oci_token"
+      require_relative "registry_client/service_discovery"
+
       # Archive extensions supported by OpenTofu for HTTP URLs
       # https://opentofu.org/docs/language/modules/sources/#http-urls
       ARCHIVE_EXTENSIONS = %w(.zip .bz2 .tar.bz2 .tar.tbz2 .tbz2 .gz .tar.gz .tgz .xz .tar.xz .txz).freeze
@@ -99,14 +103,13 @@ module Dependabot
 
         scheme = oci_scheme_for(host)
         next_url = T.let("#{scheme}://#{host}/v2/#{repo}/tags/list", T.nilable(String))
-        tags = T.let([], T::Array[String])
+        tags = T.let([], T::Array[RegistryResponse::TagValue])
 
         while next_url
           response = oci_get(next_url, host: host, credentials: credentials)
           case response.status
           when 200
-            body = JSON.parse(response.body)
-            tags.concat(Array(body["tags"]))
+            tags.concat(RegistryResponse.tags(response.body))
           when 401, 403
             raise Dependabot::PrivateSourceAuthenticationFailure, host
           when 404
@@ -136,23 +139,7 @@ module Dependabot
       def all_provider_package_hashes(identifier:, version:)
         base_url = service_url_for_registry("providers.v1")
         response = http_get!(URI.join(base_url, "#{identifier}/#{version}/download/linux/amd64"))
-        body = JSON.parse(response.body)
-
-        packages = body["packages"]
-        return nil unless packages.is_a?(Hash)
-
-        packages.each_with_object({}) do |(platform, info), result|
-          next unless info.is_a?(Hash)
-
-          hashes = Array(info["hashes"])
-          if hashes.empty?
-            Dependabot.logger.debug(
-              "No package hashes for #{identifier} v#{version} on platform #{platform}; " \
-              "registry returned hashes=#{info['hashes'].inspect}"
-            )
-          end
-          result[platform] = hashes
-        end
+        RegistryResponse.provider_package_hashes(response.body, identifier, version)
       rescue Excon::Error, JSON::ParserError
         raise error("Could not fetch provider package hashes for #{identifier} v#{version}")
       end
@@ -169,9 +156,7 @@ module Dependabot
         base_url = service_url_for_registry("providers.v1")
         response = http_get!(URI.join(base_url, "#{identifier}/versions"))
 
-        JSON.parse(response.body)
-            .fetch("versions")
-            .map { |release| version_class.new(release.fetch("version")) }
+        RegistryResponse.provider_versions(response.body)
       rescue Excon::Error
         raise error("Could not fetch provider versions")
       end
@@ -188,9 +173,7 @@ module Dependabot
         base_url = service_url_for_registry("modules.v1")
         response = http_get!(URI.join(base_url, "#{identifier}/versions"))
 
-        JSON.parse(response.body)
-            .fetch("modules").first.fetch("versions")
-            .map { |release| version_class.new(release.fetch("version")) }
+        RegistryResponse.module_versions(response.body)
       end
 
       # Fetch the "source" for a module or provider. We use the API to fetch
@@ -291,16 +274,17 @@ module Dependabot
         return nil unless token_url
 
         cached = oci_token_cache[token_url]
-        return cached[:token] if cached && T.cast(cached[:expires_at], Float) > Time.now.to_f
+        return cached.token if cached && cached.expires_at > Time.now.to_f
 
         token_response = Dependabot::RegistryClient.get(url: token_url, headers: {})
         return nil unless token_response.status == 200
 
-        body = JSON.parse(token_response.body)
-        token = body["token"]
-        expires_in = body.fetch("expires_in", 60).to_i
-        oci_token_cache[token_url] = { token: token, expires_at: Time.now.to_f + expires_in - 10 } if token
-        token
+        fields = RegistryResponse.object(token_response.body, "OCI token response")
+        entry = CachedOciToken.from_fields(fields)
+        return nil unless entry
+
+        oci_token_cache[token_url] = entry
+        entry.token
       rescue StandardError
         nil
       end
@@ -324,9 +308,9 @@ module Dependabot
       end
       private_class_method :oci_bearer_token_url
 
-      sig { returns(T::Hash[String, T::Hash[Symbol, T.untyped]]) }
+      sig { returns(T::Hash[String, CachedOciToken]) }
       def self.oci_token_cache
-        @oci_token_cache ||= T.let({}, T.nilable(T::Hash[String, T::Hash[Symbol, T.untyped]]))
+        @oci_token_cache ||= T.let({}, T.nilable(T::Hash[String, CachedOciToken]))
       end
       private_class_method :oci_token_cache
 
@@ -366,25 +350,20 @@ module Dependabot
       sig { returns(T::Hash[String, String]) }
       attr_reader :tokens
 
-      sig { returns(T.class_of(Dependabot::Opentofu::Version)) }
-      def version_class
-        Version
-      end
-
       sig { params(hostname: String).returns(T::Hash[String, String]) }
       def headers_for(hostname)
         token = tokens[hostname]
         token ? { "Authorization" => "Bearer #{token}" } : {}
       end
 
-      sig { returns(T::Hash[String, String]) }
+      sig { returns(ServiceDiscovery) }
       def services
         @services ||= T.let(
           begin
             response = http_get(url_for_registry("/.well-known/terraform.json"))
             case response.status
             when 200
-              JSON.parse(response.body)
+              ServiceDiscovery.parse(response.body)
             when 500..599
               # Server error - likely a temporary outage
               raise RegistryError.new(
@@ -409,7 +388,7 @@ module Dependabot
               )
             end
           end,
-          T.nilable(T::Hash[String, String])
+          T.nilable(ServiceDiscovery)
         )
       end
 
