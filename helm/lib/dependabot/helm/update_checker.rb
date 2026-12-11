@@ -428,37 +428,67 @@ module Dependabot
         return OciTagScanResult.new(version: nil, stop_index_fallback: false) unless tags && !tags.empty?
 
         oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
-        valid_tags = filter_valid_versions(tags)
-        valid_tags = sort_versions_descending(valid_tags).take(MAX_OCI_TAGS_TO_CHECK)
-        if cooldown_enabled?
-          # Filter out versions that are in cooldown period
-          tags_with_release_date = fetch_tags_with_release_date_using_oci(valid_tags, oci_repo)
-          valid_tags = latest_version_resolver.filter_versions_in_cooldown_period_using_oci(
-            valid_tags,
-            tags_with_release_date
-          )
-        end
-        return OciTagScanResult.new(version: nil, stop_index_fallback: false) if valid_tags.empty?
+        newer_tags = tags.reject { |tag| version_class.new(tag) <= current_version }
+        candidate_tags = sort_versions_descending(newer_tags).take(MAX_OCI_TAGS_TO_CHECK)
+        return OciTagScanResult.new(version: nil, stop_index_fallback: false) if candidate_tags.empty?
 
-        highest_tag = find_latest_oci_chart_tag(oci_repo, valid_tags)
-        unless highest_tag
+        resolve_latest_oci_chart_tag(oci_repo, candidate_tags)
+      end
+
+      sig { params(oci_repo: String, candidate_tags: T::Array[String]).returns(OciTagScanResult) }
+      def resolve_latest_oci_chart_tag(oci_repo, candidate_tags)
+        chart_tags = []
+        candidate_tags.each do |tag|
+          manifest = fetch_oci_manifest(oci_repo, tag)
+          parsed_manifest = JSON.parse(manifest)
+          next unless parsed_manifest.is_a?(Hash)
+
+          parsed = parsed_manifest
+          next unless helm_chart_manifest?(parsed)
+
+          chart_tags << tag
+          valid_chart_tags = filter_valid_versions(chart_tags)
+          next unless valid_chart_tags.include?(tag)
+
+          next if chart_in_cooldown?(parsed)
+
+          Dependabot.logger.info("Highest valid OCI tag for #{oci_repo} is #{tag}")
+          return OciTagScanResult.new(version: version_class.new(tag), stop_index_fallback: true)
+        end
+
+        if chart_tags.empty?
           Dependabot.logger.debug("No Helm chart found among the #{MAX_OCI_TAGS_TO_CHECK} newest OCI tags")
           return OciTagScanResult.new(version: nil, stop_index_fallback: true)
         end
 
-        Dependabot.logger.info("Highest valid OCI tag for #{chart_name} is #{highest_tag}")
-        OciTagScanResult.new(version: version_class.new(highest_tag), stop_index_fallback: true)
+        valid_chart_tags = filter_valid_versions(chart_tags)
+        return OciTagScanResult.new(version: nil, stop_index_fallback: false) if valid_chart_tags.empty?
+
+        OciTagScanResult.new(version: nil, stop_index_fallback: true)
       end
 
-      sig { params(oci_repo: String, valid_tags: T::Array[String]).returns(T.nilable(String)) }
-      def find_latest_oci_chart_tag(oci_repo, valid_tags)
-        valid_tags.find do |tag|
-          manifest = fetch_oci_manifest(oci_repo, tag)
-          parsed = JSON.parse(manifest)
-          next false if parsed["manifests"].is_a?(Array) || parsed["blobs"].is_a?(Array)
+      sig { params(parsed: T::Hash[String, Object]).returns(T::Boolean) }
+      def helm_chart_manifest?(parsed)
+        return false if parsed["manifests"].is_a?(Array)
+        return false if parsed["blobs"].is_a?(Array)
 
-          parsed.dig("config", "mediaType") == "application/vnd.cncf.helm.config.v1+json"
-        end
+        config = parsed["config"]
+        return false unless config.is_a?(Hash)
+
+        config["mediaType"] == "application/vnd.cncf.helm.config.v1+json"
+      end
+
+      sig { params(parsed: T::Hash[String, Object]).returns(T::Boolean) }
+      def chart_in_cooldown?(parsed)
+        return false unless cooldown_enabled?
+
+        annotations = parsed["annotations"]
+        return false unless annotations.is_a?(Hash)
+
+        release_date = annotations["org.opencontainers.image.created"]
+        return false unless release_date.is_a?(String)
+
+        latest_version_resolver.check_if_version_in_cooldown_period?(release_date)
       end
 
       sig { params(versions: T::Array[String]).returns(T::Array[String]) }

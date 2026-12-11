@@ -381,6 +381,45 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
       end
 
+      context "when the only chart update is ignored and image tags remain" do
+        let(:ignored_versions) { ["1.8.3"] }
+        let(:raise_on_ignored) { true }
+
+        it "raises AllVersionsIgnored for the chart" do
+          expect { latest_version }.to raise_error(Dependabot::AllVersionsIgnored)
+        end
+      end
+
+      context "when the only OCI chart is in cooldown" do
+        let(:chart_manifest) do
+          {
+            config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+            annotations: { "org.opencontainers.image.created" => (Time.now + 1).utc.iso8601 }
+          }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.8.1\n1.8.3")
+          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml")
+            .to_return(status: 200, body: { entries: { karpenter: [{ version: "2.0.0" }] } }.to_yaml)
+        end
+
+        it "does not bypass cooldown by falling back to the index" do
+          cooldown_checker = described_class.new(
+            dependency: dependency,
+            dependency_files: [],
+            credentials: credentials,
+            update_cooldown: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 5)
+          )
+          allow(cooldown_checker).to receive(:fetch_releases_with_helm_cli).and_return(nil)
+          expect(cooldown_checker).not_to receive(:fetch_releases_from_index)
+
+          expect(cooldown_checker.latest_version).to be_nil
+        end
+      end
+
       context "when candidate tags compare equally" do
         before do
           allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
@@ -471,7 +510,7 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
           it "does not retry failed manifest requests" do
             expect { latest_version }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
             expect(Dependabot::Helm::Helpers)
-              .to have_received(:fetch_tags_with_release_date_using_oci).exactly(20).times
+              .to have_received(:fetch_tags_with_release_date_using_oci).once
           end
         end
       end
