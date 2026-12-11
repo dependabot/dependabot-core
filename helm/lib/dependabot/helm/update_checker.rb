@@ -34,14 +34,14 @@ module Dependabot
         const :prerelease, T.nilable(T::Array[T.any(Integer, String)])
       end
 
-      MAX_OCI_TAGS_TO_CHECK = 20
+      MAX_OCI_TAGS_TO_CHECK = 150
       OCI_MANIFEST_MEDIA_TYPES = %w(
         application/vnd.oci.image.manifest.v1+json
         application/vnd.docker.distribution.manifest.v2+json
       ).freeze
       OCI_TAG_VERSION = /
         \A
-        [vV]?
+        v?
         (?<release>\d+(?:\.\d+)*)
         (?:-?(?<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?
         (?:\+[^+]+)?

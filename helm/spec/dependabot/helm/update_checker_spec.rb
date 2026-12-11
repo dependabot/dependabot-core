@@ -435,6 +435,19 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
+      context "when an OCI tag uses an uppercase v prefix" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter").and_return("V1.9.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "V1.9.0").and_return(chart_manifest)
+        end
+
+        it "does not select a tag that cannot be written as a Helm constraint" do
+          expect(latest_version).to be_nil
+        end
+      end
+
       context "when a candidate manifest is malformed" do
         before do
           allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
@@ -932,6 +945,26 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
             .to have_received(:fetch_tags_with_release_date_using_oci).exactly(2).times
         end
 
+        context "when the newest tags are in cooldown" do
+          before do
+            tags = (1..21).map { |number| "1.9.#{number}" }
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return(tags.join("\n"))
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci) do |_repo, tag|
+              created_at = tag == "1.9.1" ? (Time.now.utc - (60 * 24 * 60 * 60)) : (Time.now.utc + (24 * 60 * 60))
+              {
+                config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+                annotations: { "org.opencontainers.image.created" => created_at.iso8601 }
+              }.to_json
+            end
+          end
+
+          it "continues scanning until it finds a chart outside cooldown" do
+            expect(latest_version).to eq(Dependabot::Helm::Version.new("1.9.1"))
+          end
+        end
+
         context "when a non-chart image has no release date" do
           let(:image_manifest) do
             { config: { mediaType: "application/vnd.docker.container.image.v1+json" } }.to_json
@@ -992,10 +1025,10 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
               )
           end
 
-          it "surfaces the fetch error after the probe limit" do
+          it "surfaces the fetch error after reaching the scan limit" do
             expect { latest_version }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
             expect(Dependabot::Helm::Helpers)
-              .to have_received(:fetch_tags_with_release_date_using_oci).exactly(20).times
+              .to have_received(:fetch_tags_with_release_date_using_oci).exactly(150).times
           end
         end
       end
@@ -1055,7 +1088,7 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
-      context "when the OCI repository has more than 20 candidate tags" do
+      context "when the OCI repository has more than 150 candidate tags" do
         let(:image_manifest) { { config: { mediaType: "application/vnd.docker.container.image.v1+json" } }.to_json }
         let(:checker) do
           described_class.new(
@@ -1078,12 +1111,12 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
           stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml").to_return(status: 404)
         end
 
-        it "limits manifest checks to 20 tags" do
+        it "limits manifest checks to 150 tags" do
           expect(latest_version).to be_nil
           expect(Dependabot::Helm::Helpers)
-            .to have_received(:fetch_tags_with_release_date_using_oci).exactly(20).times
+            .to have_received(:fetch_tags_with_release_date_using_oci).exactly(150).times
           expect(Dependabot.logger).to have_received(:debug)
-            .with("No Helm chart found among the 20 newest OCI tags")
+            .with("No Helm chart found among the 150 newest OCI tags")
         end
       end
     end
