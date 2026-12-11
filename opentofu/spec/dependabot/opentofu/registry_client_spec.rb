@@ -66,6 +66,100 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
     expect(response).to contain_exactly(Gem::Version.new("3.42.0"), Gem::Version.new("3.41.0"))
   end
 
+  describe "#all_provider_versions" do
+    sig { returns(String) }
+    let(:versions_url) { "https://registry.opentofu.org/v1/providers/hashicorp/aws/versions" }
+
+    before do
+      stub_request(:get, "https://registry.opentofu.org/.well-known/terraform.json")
+        .and_return(body: { "providers.v1": "/v1/providers/" }.to_json)
+    end
+
+    it "rejects malformed provider version values with field context" do
+      [{ private: "raw-version-value" }, false, 1.25, ["raw-version-value"]].each do |version|
+        stub_request(:get, versions_url).and_return(
+          body: { versions: [{ version: "1.0.0" }, { version: version }] }.to_json
+        )
+
+        expect { client.all_provider_versions(identifier: "hashicorp/aws") }
+          .to raise_error(TypeError, /provider.*versions\[1\]\.version.*string, integer, or null/i) do |error|
+            expect(error.message).not_to include("raw-version-value")
+          end
+      end
+    end
+
+    it "preserves integer versions, original text, order and duplicates" do
+      stub_request(:get, versions_url).and_return(
+        body: {
+          versions: [
+            { version: "v1.2.3+backport-1", protocols: false },
+            { version: 2 },
+            { version: " 0.9.0 " },
+            { version: "v1.2.3+backport-1" }
+          ]
+        }.to_json
+      )
+
+      expect(client.all_provider_versions(identifier: "hashicorp/aws").map(&:to_s))
+        .to eq(["v1.2.3+backport-1", "2", " 0.9.0 ", "v1.2.3+backport-1"])
+    end
+
+    it "preserves empty array and object version collections" do
+      stub_request(:get, versions_url).and_return(
+        { body: { versions: [] }.to_json },
+        { body: { versions: {} }.to_json }
+      )
+
+      2.times { expect(client.all_provider_versions(identifier: "hashicorp/aws")).to eq([]) }
+    end
+
+    it "rejects malformed version collections without treating them as empty" do
+      [nil, "invalid", { first: { version: "1.0.0" } }].each do |versions|
+        stub_request(:get, versions_url).and_return(body: { versions: versions }.to_json)
+
+        expect { client.all_provider_versions(identifier: "hashicorp/aws") }
+          .to raise_error(TypeError, /provider.*versions must be an array/i)
+      end
+    end
+
+    it "identifies non-object provider responses and version entries" do
+      {
+        "[]" => /provider versions response must be an object/i,
+        '{"versions":["invalid"]}' => /provider.*versions\[0\] must be an object/i
+      }.each do |body, message|
+        stub_request(:get, versions_url).and_return(body: body)
+
+        expect { client.all_provider_versions(identifier: "hashicorp/aws") }.to raise_error(TypeError, message)
+      end
+    end
+
+    it "preserves missing-field errors" do
+      stub_request(:get, versions_url).and_return(
+        { body: "{}" },
+        { body: { versions: [{}] }.to_json }
+      )
+
+      2.times { expect { client.all_provider_versions(identifier: "hashicorp/aws") }.to raise_error(KeyError) }
+    end
+
+    it "preserves version-construction errors before reading later entries" do
+      [nil, "", "invalid"].each do |version|
+        stub_request(:get, versions_url).and_return(
+          body: { versions: [{ version: version }, { version: false }] }.to_json
+        )
+
+        expect { client.all_provider_versions(identifier: "hashicorp/aws") }
+          .to raise_error(ArgumentError, /Malformed version number string/)
+      end
+    end
+
+    it "preserves JSON errors for invalid and empty bodies" do
+      stub_request(:get, versions_url).and_return({ body: "{" }, { body: "" })
+
+      2.times { expect { client.all_provider_versions(identifier: "hashicorp/aws") }.to raise_error(JSON::ParserError) }
+    end
+  end
+
   it "raises an error when the registry does not support the provider API" do
     hostname = "registry.example.org"
     stub_request(:get, "https://#{hostname}/.well-known/terraform.json").and_return(
@@ -168,6 +262,70 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
     client = described_class.new(hostname: hostname)
     response = client.all_module_versions(identifier: "hashicorp/consul/aws")
     expect(response).to contain_exactly(Gem::Version.new("0.1.0"), Gem::Version.new("0.2.0"))
+  end
+
+  describe "#all_module_versions" do
+    sig { returns(String) }
+    let(:versions_url) { "https://registry.opentofu.org/v1/modules/hashicorp/consul/aws/versions" }
+
+    before do
+      stub_request(:get, "https://registry.opentofu.org/.well-known/terraform.json")
+        .and_return(body: { "modules.v1": "/v1/modules/" }.to_json)
+    end
+
+    it "rejects a missing first module with response context" do
+      [[], nil, {}].each do |modules|
+        stub_request(:get, versions_url).and_return(body: { modules: modules }.to_json)
+
+        expect { client.all_module_versions(identifier: "hashicorp/consul/aws") }
+          .to raise_error(TypeError, /module.*modules must be a non-empty array/i)
+      end
+    end
+
+    it "uses only the first module and leaves unrelated metadata opaque" do
+      stub_request(:get, versions_url).and_return(
+        body: {
+          modules: [
+            { source: false, versions: [{ version: "v1.2.3+backport-1", submodules: false }, { version: 2 }] },
+            nil,
+            { versions: [{ version: false }] }
+          ]
+        }.to_json
+      )
+
+      expect(client.all_module_versions(identifier: "hashicorp/consul/aws").map(&:to_s))
+        .to eq(["v1.2.3+backport-1", "2"])
+    end
+
+    it "identifies malformed first modules and nested version values" do
+      {
+        '{"modules":[null]}' => /modules\[0\] must be an object/i,
+        '{"modules":[{"versions":[{"version":false}]}]}' => /modules\[0\]\.versions\[0\]\.version.*string/i
+      }.each do |body, message|
+        stub_request(:get, versions_url).and_return(body: body)
+
+        expect { client.all_module_versions(identifier: "hashicorp/consul/aws") }.to raise_error(TypeError, message)
+      end
+    end
+
+    it "preserves empty version collections in an existing first module" do
+      stub_request(:get, versions_url).and_return(
+        { body: { modules: [{ versions: [] }] }.to_json },
+        { body: { modules: [{ versions: {} }] }.to_json }
+      )
+
+      2.times { expect(client.all_module_versions(identifier: "hashicorp/consul/aws")).to eq([]) }
+    end
+
+    it "preserves required-field errors in module responses" do
+      stub_request(:get, versions_url).and_return(
+        { body: "{}" },
+        { body: { modules: [{}] }.to_json },
+        { body: { modules: [{ versions: [{}] }] }.to_json }
+      )
+
+      3.times { expect { client.all_module_versions(identifier: "hashicorp/consul/aws") }.to raise_error(KeyError) }
+    end
   end
 
   it "raises an error when it cannot find the dependency", :vcr do
