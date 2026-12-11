@@ -148,6 +148,7 @@ module Dependabot
       YARN_V3 = 3
       YARN_V2 = 2
       YARN_V1 = 1
+      YARN_4_MINIMUM_NODE_VERSION = Version.new("18.12.0")
       YARN_DEFAULT_VERSION = YARN_V3
       YARN_FALLBACK_VERSION = YARN_V1
 
@@ -504,15 +505,43 @@ module Dependabot
         nil
       end
 
-      sig { params(env: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
-      def self.node_env(env = nil)
+      sig do
+        params(
+          env: T.nilable(T::Hash[String, String]),
+          package_manager: T.nilable(String)
+        ).returns(T.nilable(T::Hash[String, String]))
+      end
+      def self.node_env(env = nil, package_manager: nil)
         directory = node_version_manager&.bin_directory
         return env unless directory
+
+        if (minimum_version = minimum_node_version_for(package_manager))
+          project_node_version = Version.new(
+            Dependabot::SharedHelpers.run_shell_command(
+              "#{File.join(directory, 'node')} -v", fingerprint: "node -v"
+            ).strip.delete_prefix("v")
+          )
+          return env if project_node_version < minimum_version
+        end
 
         inherited_path = (env || {}).fetch("PATH", ENV.fetch("PATH"))
         path = [NodeVersionManager::TOOLS_DIRECTORY, directory, inherited_path].join(":")
         (env || {}).merge("PATH" => path, "DEPENDABOT_PROJECT_NODE" => File.join(directory, "node"))
       end
+
+      sig { params(package_manager: T.nilable(String)).returns(T.nilable(Version)) }
+      def self.minimum_node_version_for(package_manager)
+        return unless package_manager
+
+        name, version = package_manager.split("@", 2)
+        return unless name == YarnPackageManager::NAME
+
+        version ||= package_manager_pin(dependency_files || [])&.delete_prefix("#{YarnPackageManager::NAME}@")
+        return unless version && Version.new(version).major >= 4
+
+        YARN_4_MINIMUM_NODE_VERSION
+      end
+      private_class_method :minimum_node_version_for
 
       sig { returns(T.nilable(NodeVersionManager)) }
       def self.node_version_manager
@@ -1011,7 +1040,7 @@ module Dependabot
           Dependabot::SharedHelpers.run_shell_command(
             "yarn #{command}",
             fingerprint: "yarn #{fingerprint || command}",
-            env: node_env(env),
+            env: node_env(env, package_manager: YarnPackageManager::NAME),
             stderr_to_stdout: stderr_to_stdout
           )
         end
@@ -1083,7 +1112,8 @@ module Dependabot
         run_corepack_command(
           "corepack install #{name}@#{version} --global --cache-only",
           fingerprint: "corepack install <name>@<version> --global --cache-only",
-          env: env
+          env: env,
+          package_manager: "#{name}@#{version}"
         )
       end
 
@@ -1095,7 +1125,8 @@ module Dependabot
         run_corepack_command(
           "corepack prepare #{name}@#{version} --activate",
           fingerprint: "corepack prepare <name>@<version> --activate",
-          env: env
+          env: env,
+          package_manager: "#{name}@#{version}"
         )
       end
 
@@ -1103,7 +1134,7 @@ module Dependabot
       # from the system without involving Corepack
       sig { params(name: String).returns(String) }
       def self.local_package_manager_version(name)
-        env = node_env
+        env = node_env(package_manager: name)
         output = Dependabot::SharedHelpers.run_shell_command(
           "#{name} -v",
           fingerprint: "#{name} -v",
@@ -1174,7 +1205,8 @@ module Dependabot
             "corepack #{name} #{command}",
             fingerprint: "corepack #{name} #{fingerprint || command}",
             output_observer: output_observer,
-            env: env
+            env: env,
+            package_manager: name
           )
         end
       end
@@ -1190,15 +1222,23 @@ module Dependabot
           full_command: String,
           fingerprint: String,
           output_observer: CommandHelpers::OutputObserver,
-          env: T.nilable(T::Hash[String, String])
+          env: T.nilable(T::Hash[String, String]),
+          package_manager: T.nilable(String)
         ).returns(String)
       end
-      def self.run_corepack_command(full_command, fingerprint:, output_observer: nil, env: nil)
+      def self.run_corepack_command(
+        full_command,
+        fingerprint:,
+        output_observer: nil,
+        env: nil,
+        package_manager: nil
+      )
         run_corepack_shell_command(
           full_command,
           fingerprint: fingerprint,
           output_observer: output_observer,
-          env: env
+          env: env,
+          package_manager: package_manager
         )
       rescue StandardError => e
         Dependabot.logger.error("Error running package manager command: #{full_command}, Error: #{e.message}")
@@ -1216,7 +1256,8 @@ module Dependabot
             full_command,
             fingerprint: fingerprint,
             output_observer: output_observer,
-            env: retry_env
+            env: retry_env,
+            package_manager: package_manager
           )
         end
 
@@ -1310,23 +1351,30 @@ module Dependabot
           full_command: String,
           fingerprint: String,
           output_observer: CommandHelpers::OutputObserver,
-          env: T.nilable(T::Hash[String, String])
+          env: T.nilable(T::Hash[String, String]),
+          package_manager: T.nilable(String)
         ).returns(String)
       end
-      def self.run_corepack_shell_command(full_command, fingerprint:, output_observer:, env: nil)
+      def self.run_corepack_shell_command(
+        full_command,
+        fingerprint:,
+        output_observer:,
+        env: nil,
+        package_manager: nil
+      )
         if output_observer
           return Dependabot::SharedHelpers.run_shell_command(
             full_command,
             fingerprint: fingerprint,
             output_observer: output_observer,
-            env: node_env(env)
+            env: node_env(env, package_manager: package_manager)
           ).strip
         end
 
         Dependabot::SharedHelpers.run_shell_command(
           full_command,
           fingerprint: fingerprint,
-          env: node_env(env)
+          env: node_env(env, package_manager: package_manager)
         ).strip
       end
 
