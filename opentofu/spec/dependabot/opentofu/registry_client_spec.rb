@@ -454,6 +454,63 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
       end
     end
 
+    context "when the requested service entry is not a string" do
+      it "raises a type error with service context" do
+        stub_request(:get, metadata)
+          .and_return(body: { "modules.v1" => { "url" => "/v1/modules/" } }.to_json)
+
+        expect { client.service_url_for_registry("modules.v1") }
+          .to raise_error(TypeError, /modules\.v1.*string/i) do |error|
+            expect(error.message).not_to include("/v1/modules/")
+          end
+      end
+    end
+
+    it "keeps structured entries for other services opaque" do
+      stub_request(:get, metadata).and_return(
+        body: {
+          "login.v1" => { "client" => "terraform-cli", "grant_types" => ["authz_code"] },
+          "modules.v1" => "/v1/modules/",
+          "providers.v1" => "/v1/providers/"
+        }.to_json
+      )
+
+      expect(client.service_url_for_registry("modules.v1"))
+        .to eql("https://registry.opentofu.org/v1/modules/")
+      expect(client.service_url_for_registry("providers.v1"))
+        .to eql("https://registry.opentofu.org/v1/providers/")
+      expect(WebMock).to have_requested(:get, metadata).once
+    end
+
+    it "does not cache an invalid discovery document" do
+      stub_request(:get, metadata).and_return(
+        { status: 200, body: "[" },
+        { status: 200, body: { "modules.v1" => "/v1/modules/" }.to_json }
+      )
+
+      expect { client.service_url_for_registry("modules.v1") }.to raise_error(JSON::ParserError)
+      expect(client.service_url_for_registry("modules.v1"))
+        .to eql("https://registry.opentofu.org/v1/modules/")
+    end
+
+    it "does not cache an empty discovery response" do
+      stub_request(:get, metadata).and_return(
+        { status: 200, body: "" },
+        { status: 200, body: { "modules.v1" => "/v1/modules/" }.to_json }
+      )
+
+      expect { client.service_url_for_registry("modules.v1") }.to raise_error(JSON::ParserError)
+      expect(client.service_url_for_registry("modules.v1"))
+        .to eql("https://registry.opentofu.org/v1/modules/")
+    end
+
+    it "rejects a non-object discovery document with context" do
+      stub_request(:get, metadata).and_return(body: ["private value"].to_json)
+
+      expect { client.service_url_for_registry("modules.v1") }
+        .to raise_error(TypeError, /OpenTofu service discovery response must be an object/)
+    end
+
     context "when the metadata endpoint is not reachable with Timeout error" do
       it "raises an error" do
         stub_request(:get, metadata).to_raise(Excon::Error::Timeout)

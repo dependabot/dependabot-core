@@ -8,7 +8,7 @@ require "dependabot/opentofu/registry_client"
 module Dependabot
   module Opentofu
     class RegistryClient
-      module OciResponse
+      module RegistryResponse
         extend T::Sig
 
         ObjectFields = T.type_alias { T::Hash[String, Object] }
@@ -40,7 +40,7 @@ module Dependabot
           end
         end
       end
-      private_constant :OciResponse
+      private_constant :RegistryResponse
     end
   end
 end
