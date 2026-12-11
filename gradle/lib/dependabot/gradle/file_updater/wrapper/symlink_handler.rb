@@ -139,7 +139,7 @@ module Dependabot
 
             updated_target = target_file.dup
             updated_target.content = updated_target.binary? ? Base64.encode64(f_content) : f_content
-            updated_target.mode ||= target_file_mode(file, real_path)
+            updated_target.mode ||= target_file_mode(file, real_path) if file.type == "symlink"
             files[T.must(files.index(target_file))] = updated_target
           end
 
