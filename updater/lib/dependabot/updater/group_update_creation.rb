@@ -620,7 +620,18 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: job.experiments
+          options: group_update_checker_options(dependency_group)
+        )
+      end
+
+      sig { params(dependency_group: Dependabot::DependencyGroup).returns(T::Hash[Symbol, T.anything]) }
+      def group_update_checker_options(dependency_group)
+        return job.experiments unless %w(pip uv).include?(job.package_manager)
+
+        job.experiments.merge(
+          grouped_dependency_ignored_versions: dependency_group.dependencies.to_h do |peer|
+            [peer.name, job.ignore_conditions_for(peer)]
+          end
         )
       end
 

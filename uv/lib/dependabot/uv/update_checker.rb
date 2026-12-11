@@ -139,7 +139,11 @@ module Dependabot
             ignored_versions: ignored_versions,
             raise_on_ignored: @raise_on_ignored,
             update_cooldown: @update_cooldown,
-            security_advisories: security_advisories
+            security_advisories: security_advisories,
+            dependency_group: dependency_group,
+            grouped_dependency_ignored_versions: T.cast(
+              options.fetch(:grouped_dependency_ignored_versions, {}), T::Hash[String, T::Array[String]]
+            )
           ),
           T.nilable(PipVersionResolver)
         )

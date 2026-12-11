@@ -10,6 +10,7 @@ require "dependabot/dependency_group"
 require "dependabot/dependency"
 require "dependabot/notices"
 require "dependabot/update_checkers/base"
+require "dependabot/update_checkers"
 require "dependabot/experiments"
 require "dependabot/service"
 
@@ -166,6 +167,34 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
   after do
     Dependabot::Experiments.reset!
+  end
+
+  describe "#update_checker_for" do
+    let(:group_dependencies) { dependencies }
+
+    before do
+      allow(job).to receive_messages(
+        package_manager: "pip",
+        credentials: [],
+        requirements_update_strategy: nil,
+        security_updates_only?: false,
+        cooldown: nil,
+        experiments: { existing_experiment: true }
+      )
+      allow(job).to receive(:ignore_conditions_for).with(dependencies.first).and_return([])
+      allow(job).to receive(:ignore_conditions_for).with(dependencies.last).and_return([">= 3"])
+      allow(Dependabot::UpdateCheckers).to receive(:for_package_manager).with("pip")
+                                                                        .and_return(Dependabot::UpdateCheckers::Base)
+    end
+
+    it "passes each grouped peer's ignore conditions without dropping experiments" do
+      result = test_instance.update_checker_for(dependencies.first, [], group, raise_on_ignored: false)
+
+      expect(result.options).to eq(
+        existing_experiment: true,
+        grouped_dependency_ignored_versions: { "dep1" => [], "dep2" => [">= 3"] }
+      )
+    end
   end
 
   describe "#note_security_update_not_possible" do

@@ -178,20 +178,25 @@ module Dependabot
         end
         def update_uncompiled_files(updated_files)
           updated_filenames = updated_files.map(&:name)
-          all_old_reqs = T.must(dependency).previous_requirements
-          old_reqs = T.must(all_old_reqs).reject { |r| updated_filenames.include?(r.file) }
-          all_new_reqs = T.must(dependency).requirements
-          new_reqs = all_new_reqs.reject { |r| updated_filenames.include?(r.file) }
-
-          return [] if new_reqs.none?
-
           files = dependency_files
                   .reject { |file| updated_filenames.include?(file.name) }
 
-          dep = T.must(dependency)
-
           RequirementFileUpdater.new(
-            dependencies: [Dependency.new(
+            dependencies: uncompiled_dependencies(updated_filenames),
+            dependency_files: files,
+            credentials: credentials,
+            index_urls: @index_urls
+          ).updated_dependency_files
+        end
+
+        sig { params(updated_filenames: T::Array[String]).returns(T::Array[Dependabot::Dependency]) }
+        def uncompiled_dependencies(updated_filenames)
+          dependencies.filter_map do |dep|
+            new_reqs = dep.requirements.reject { |r| updated_filenames.include?(r.file) }
+            next if new_reqs.none?
+
+            old_reqs = T.must(dep.previous_requirements).reject { |r| updated_filenames.include?(r.file) }
+            Dependency.new(
               name: dep.name,
               version: dep.version,
               requirements: new_reqs,
@@ -201,11 +206,8 @@ module Dependabot
               directory: dep.directory,
               subdependency_metadata: dep.subdependency_metadata,
               removed: dep.removed?
-            )],
-            dependency_files: files,
-            credentials: credentials,
-            index_urls: @index_urls
-          ).updated_dependency_files
+            )
+          end
         end
         sig do
           params(
