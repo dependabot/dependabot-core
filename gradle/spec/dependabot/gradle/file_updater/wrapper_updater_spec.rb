@@ -405,6 +405,16 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
         package_manager: "gradle"
       )
     end
+    let(:direct_wrapper_dependency) do
+      Dependabot::Dependency.new(
+        name: dependency.name,
+        version: dependency.version,
+        requirements: [
+          dependency.requirements.first.merge(file: "gradle/wrapper/gradle-wrapper.properties")
+        ],
+        package_manager: dependency.package_manager
+      )
+    end
 
     it "updates the real wrapper files and preserves symlink aliases" do
       observed_symlinks = []
@@ -556,6 +566,38 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
       expect(updated_files.map(&:name)).not_to include("gradle/wrapper/shared.properties")
     end
 
+    it "does not resolve unrelated executable symlink targets" do
+      alias_only_file = Dependabot::DependencyFile.new(
+        name: alias_properties_file.name,
+        content: original_properties,
+        type: "symlink",
+        symlink_target: "../../../gradle/wrapper/shared.properties"
+      )
+      unrelated_alias = Dependabot::DependencyFile.new(
+        name: "anotherProject/scripts/tool.sh",
+        content: "#!/bin/sh\n",
+        mode: Dependabot::DependencyFile::Mode::EXECUTABLE,
+        type: "symlink",
+        symlink_target: "/outside/repository/gradlew"
+      )
+      updater = described_class.new(
+        dependency_files: [alias_only_file, unrelated_alias],
+        dependency: dependency,
+        repo_contents_path: "/cloned-repository"
+      )
+
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, cwd:, **|
+        next "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
+
+        File.write(File.join(cwd, "gradle/wrapper/gradle-wrapper.properties"), updated_properties)
+        ""
+      end
+
+      updated_files = updater.update_files(alias_only_file)
+
+      expect(updated_files.map(&:name)).to include("gradle/wrapper/shared.properties")
+    end
+
     it "preserves the executable mode when synthesizing a missing gradlew target" do
       executable_alias = Dependabot::DependencyFile.new(
         name: "gradlew",
@@ -611,6 +653,13 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
         type: "symlink",
         symlink_target: "scripts/gradlew"
       )
+      non_executable_alias = Dependabot::DependencyFile.new(
+        name: "gradlew.bat",
+        content: "#!/bin/sh\n",
+        mode: Dependabot::DependencyFile::Mode::FILE,
+        type: "symlink",
+        symlink_target: "scripts/gradlew"
+      )
       target_file = Dependabot::DependencyFile.new(
         name: "scripts/gradlew",
         content: "#!/bin/sh\n",
@@ -643,7 +692,7 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
         File.chmod(0o644, repository_script)
 
         updater = described_class.new(
-          dependency_files: [properties_file, target_file, executable_alias],
+          dependency_files: [properties_file, target_file, non_executable_alias, executable_alias],
           dependency: wrapper_dependency,
           repo_contents_path: repo_dir
         )
@@ -660,6 +709,41 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
 
         expect(updated_target.mode).to eq(Dependabot::DependencyFile::Mode::EXECUTABLE)
       end
+    end
+
+    it "preserves executable mode when a real wrapper target precedes its alias" do
+      properties_file = Dependabot::DependencyFile.new(
+        name: "gradle/wrapper/gradle-wrapper.properties",
+        content: original_properties
+      )
+      target_file = Dependabot::DependencyFile.new(
+        name: "gradlew",
+        content: "#!/bin/sh\n",
+        mode: Dependabot::DependencyFile::Mode::FILE
+      )
+      executable_alias = Dependabot::DependencyFile.new(
+        name: "gradlew.bat",
+        content: "#!/bin/sh\n",
+        mode: Dependabot::DependencyFile::Mode::EXECUTABLE,
+        type: "symlink",
+        symlink_target: "gradlew"
+      )
+      updater = described_class.new(
+        dependency_files: [properties_file, target_file, executable_alias],
+        dependency: direct_wrapper_dependency
+      )
+
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, cwd:, **|
+        next "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
+
+        File.write(File.join(cwd, properties_file.name), updated_properties)
+        File.write(File.join(cwd, "gradlew"), "#!/bin/sh\necho updated\n")
+        ""
+      end
+
+      updated_target = updater.update_files(properties_file).find { |file| file.name == target_file.name }
+
+      expect(updated_target.mode).to eq(Dependabot::DependencyFile::Mode::EXECUTABLE)
     end
   end
 

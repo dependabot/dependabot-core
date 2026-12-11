@@ -50,7 +50,7 @@ module Dependabot
               next unless file.type == "symlink"
 
               real_path = real_file_path(file)
-              find_target_file(files, real_path) || build_target_file(file, real_path)
+              find_target_file(files, real_path) || build_target_file(file, real_path, local_files)
             end.uniq(&:path)
           end
 
@@ -88,7 +88,7 @@ module Dependabot
             local_files.each do |file|
               real_path = real_file_path(file)
               unless processed_targets.key?(real_path)
-                update_target_file_content(temp_dir, file, real_path, updated_files)
+                update_target_file_content(temp_dir, file, real_path, local_files, updated_files)
                 processed_targets[real_path] = true
               end
 
@@ -126,10 +126,11 @@ module Dependabot
               temp_dir: T.any(Pathname, String),
               file: Dependabot::DependencyFile,
               real_path: String,
+              local_files: T::Array[Dependabot::DependencyFile],
               files: T::Array[Dependabot::DependencyFile]
             ).void
           end
-          def update_target_file_content(temp_dir, file, real_path, files)
+          def update_target_file_content(temp_dir, file, real_path, local_files, files)
             target_file = find_target_file(files, real_path)
             unless target_file
               raise Dependabot::DependencyFileNotResolvable,
@@ -146,7 +147,9 @@ module Dependabot
 
             updated_target = target_file.dup
             updated_target.content = updated_target.binary? ? Base64.encode64(f_content) : f_content
-            updated_target.mode = target_file_mode(file, real_path) || updated_target.mode if file.type == "symlink"
+            if symlink_alias?(local_files, real_path)
+              updated_target.mode = target_file_mode(local_files, real_path) || updated_target.mode
+            end
             files[T.must(files.index(target_file))] = updated_target
           end
 
@@ -154,6 +157,16 @@ module Dependabot
           def target_file_fetched?(real_path)
             @dependency_files.any? do |candidate|
               candidate.type != "symlink" && real_file_path(candidate) == real_path
+            end
+          end
+
+          sig do
+            params(local_files: T::Array[Dependabot::DependencyFile], real_path: String)
+              .returns(T::Boolean)
+          end
+          def symlink_alias?(local_files, real_path)
+            local_files.any? do |candidate|
+              candidate.type == "symlink" && real_file_path(candidate) == real_path
             end
           end
 
@@ -206,12 +219,16 @@ module Dependabot
           end
 
           sig do
-            params(file: Dependabot::DependencyFile, real_path: String).returns(Dependabot::DependencyFile)
+            params(
+              file: Dependabot::DependencyFile,
+              real_path: String,
+              local_files: T::Array[Dependabot::DependencyFile]
+            ).returns(Dependabot::DependencyFile)
           end
-          def build_target_file(file, real_path)
+          def build_target_file(file, real_path, local_files)
             source_directory = file.directory == "/" ? "." : file.directory.delete_prefix("/")
             target_name = Pathname.new(real_path).relative_path_from(Pathname.new(source_directory)).to_path
-            mode = target_file_mode(file, real_path)
+            mode = target_file_mode(local_files, real_path)
 
             Dependabot::DependencyFile.new(
               name: target_name,
@@ -223,11 +240,16 @@ module Dependabot
           end
 
           sig do
-            params(file: Dependabot::DependencyFile, real_path: String)
+            params(local_files: T::Array[Dependabot::DependencyFile], real_path: String)
               .returns(T.nilable(String))
           end
-          def target_file_mode(file, real_path)
-            return file.mode if file.mode == Dependabot::DependencyFile::Mode::EXECUTABLE
+          def target_file_mode(local_files, real_path)
+            executable_alias = local_files.find do |candidate|
+              candidate.type == "symlink" &&
+                candidate.mode == Dependabot::DependencyFile::Mode::EXECUTABLE &&
+                real_file_path(candidate) == real_path
+            end
+            return executable_alias.mode if executable_alias
 
             repository_target_file_mode(real_path)
           end
