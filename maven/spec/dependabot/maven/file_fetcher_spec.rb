@@ -1019,6 +1019,20 @@ RSpec.describe Dependabot::Maven::FileFetcher do
         end
       end
 
+      context "when settings paths traverse above a root-directory job" do
+        before do
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "-Drevision=1.0.0\n--global-settings=../settings.xml\n"
+          )
+          File.write(File.join(repo_contents_path, "settings.xml"), "<settings/>")
+        end
+
+        it "does not fetch a path outside the temporary project" do
+          expect(fetched_files.map(&:name)).not_to include("../settings.xml")
+        end
+      end
+
       context "when the Maven config file symlinks outside the repository" do
         it "does not fetch the symlink target" do
           outside_directory = Dir.mktmpdir("outside-maven-config")

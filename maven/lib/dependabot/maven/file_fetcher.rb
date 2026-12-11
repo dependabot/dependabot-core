@@ -146,8 +146,10 @@ module Dependabot
 
       sig { params(path: String).returns(T::Boolean) }
       def maven_support_file_within_repo?(path)
+        relative_directory = directory.delete_prefix("/")
+        relative_directory = "." if relative_directory.empty?
         repository_relative_path = Pathname.new(
-          File.join(directory.delete_prefix("/"), path)
+          File.join(relative_directory, path)
         ).cleanpath.to_path
         return false if repository_relative_path == ".." || repository_relative_path.start_with?("../")
         return true unless repo_contents_path
