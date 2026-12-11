@@ -27,7 +27,6 @@ module Dependabot
 
       class OciTagScanResult < T::Struct
         const :version, T.nilable(Gem::Version)
-        const :stop_index_fallback, T::Boolean
       end
 
       class OciTagVersion < T::Struct
@@ -454,11 +453,7 @@ module Dependabot
         releases = fetch_releases_with_helm_cli(chart_name, repo_name, repo_url)
         return releases if releases
 
-        if repo_url&.start_with?("oci://")
-          oci_result = fetch_latest_oci_tag(chart_name, repo_url)
-          return oci_result.version if oci_result.version
-          return nil if oci_result.stop_index_fallback
-        end
+        return fetch_oci_chart_version(chart_name, repo_url) if repo_url&.start_with?("oci://")
 
         from_index = fetch_releases_from_index(chart_name, repo_url)
         return from_index if from_index
@@ -471,10 +466,20 @@ module Dependabot
         nil
       end
 
+      sig { params(chart_name: String, repo_url: String).returns(T.nilable(Gem::Version)) }
+      def fetch_oci_chart_version(chart_name, repo_url)
+        oci_result = fetch_latest_oci_tag(chart_name, repo_url)
+        return oci_result.version if oci_result.version
+
+        raise Dependabot::AllVersionsIgnored if raise_on_ignored && all_newer_ignored?
+
+        nil
+      end
+
       sig { params(chart_name: String, repo_url: String).returns(OciTagScanResult) }
       def fetch_latest_oci_tag(chart_name, repo_url)
         tags = fetch_oci_tags(chart_name, repo_url)
-        return OciTagScanResult.new(version: nil, stop_index_fallback: false) unless tags && !tags.empty?
+        return OciTagScanResult.new(version: nil) unless tags && !tags.empty?
 
         oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
         newer_tags = tags.select do |tag|
@@ -482,7 +487,7 @@ module Dependabot
         end
         prioritized_tags = prioritize_unignored_oci_tags(sort_versions_descending(newer_tags))
         candidate_tags = prioritized_tags.take(MAX_OCI_TAGS_TO_CHECK)
-        return OciTagScanResult.new(version: nil, stop_index_fallback: false) if candidate_tags.empty?
+        return OciTagScanResult.new(version: nil) if candidate_tags.empty?
 
         resolve_latest_oci_chart_tag(oci_repo, candidate_tags)
       end
@@ -509,22 +514,23 @@ module Dependabot
           next if chart_in_cooldown?(parsed)
 
           Dependabot.logger.info("Highest valid OCI tag for #{oci_repo} is #{tag}")
-          return OciTagScanResult.new(version: ImageTag.new(tag), stop_index_fallback: true)
+          return OciTagScanResult.new(version: ImageTag.new(tag))
         end
 
         if chart_tags.empty?
           Dependabot.logger.debug("No Helm chart found among the #{MAX_OCI_TAGS_TO_CHECK} newest OCI tags")
-          return OciTagScanResult.new(version: nil, stop_index_fallback: true)
+          return OciTagScanResult.new(version: nil)
         end
 
         valid_chart_tags = filter_valid_oci_chart_versions(chart_tags)
-        return OciTagScanResult.new(version: nil, stop_index_fallback: false) if valid_chart_tags.empty?
+        return OciTagScanResult.new(version: nil) if valid_chart_tags.empty?
 
-        OciTagScanResult.new(version: nil, stop_index_fallback: true)
+        OciTagScanResult.new(version: nil)
       end
 
       sig { params(parsed: T::Hash[String, Object]).returns(T::Boolean) }
       def helm_chart_manifest?(parsed)
+        return false if parsed.key?("schemaVersion") && parsed["schemaVersion"] != 2
         return false if parsed["manifests"].is_a?(Array)
         return false if parsed["blobs"].is_a?(Array)
 

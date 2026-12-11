@@ -667,6 +667,17 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
       end
 
+      context "when the highest tag has an unsupported manifest schema version" do
+        let(:image_manifest) do
+          {
+            schemaVersion: 1,
+            config: { mediaType: "application/vnd.cncf.helm.config.v1+json" }
+          }.to_json
+        end
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
+      end
+
       context "when the date-style tag is a chart" do
         let(:image_manifest) { chart_manifest }
 
@@ -767,6 +778,20 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
 
         it "does not use the index after exhausting non-chart OCI tags" do
+          expect(latest_version).to be_nil
+        end
+      end
+
+      context "when OCI tags contain no newer candidate" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.8.1")
+          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml")
+            .to_return(status: 200, body: { "entries" => { "karpenter" => [{ "version" => "2.0.0" }] } }.to_yaml)
+        end
+
+        it "does not fall back to unverified index versions" do
           expect(latest_version).to be_nil
         end
       end
@@ -1249,21 +1274,15 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         allow(checker).to receive(:fetch_latest_oci_tag)
           .with(dependency_name, repo_url)
           .and_return(
-            Dependabot::Helm::UpdateChecker::OciTagScanResult.new(version: nil, stop_index_fallback: false)
+            Dependabot::Helm::UpdateChecker::OciTagScanResult.new(version: nil)
           )
       end
 
       let(:repo_url) { "oci://charts.bitnami.com/bitnami" }
 
-      it "converts OCI URL to HTTPS when making the request" do
-        expect(Excon).to receive(:get)
-          .with(
-            "#{repo_url.gsub('oci', 'https')}/index.yaml",
-            idempotent: true,
-            middlewares: anything
-          )
-
-        latest_chart_version
+      it "does not fall back to an unverified index version" do
+        expect(Excon).not_to receive(:get)
+        expect(latest_chart_version).to be_nil
       end
     end
 
