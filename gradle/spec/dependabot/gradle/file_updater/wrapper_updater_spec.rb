@@ -190,20 +190,20 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
         File.chmod(0o755, repository_properties)
 
         Dir.mktmpdir("dependabot-gradle-temp") do |temp_dir|
-          wrapper_path = File.join(temp_dir, properties_file.name)
-          FileUtils.mkdir_p(File.dirname(wrapper_path))
-          File.write(wrapper_path, properties_file.content)
-
+          allow(Dependabot::SharedHelpers).to receive(:in_a_temporary_directory)
+            .and_yield(Pathname.new(temp_dir))
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, **|
+            "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
+          end
           updater = described_class.new(
             dependency_files: [properties_file],
             dependency: dependency,
             repo_contents_path: repo_dir
           )
-          updated_files = [properties_file]
+          updated_file = updater.update_files(properties_file).find { |file| file.name == properties_file.name }
 
-          updater.send(:update_files_content, temp_dir, [properties_file], updated_files)
-
-          expect(updated_files.first.mode).to be_nil
+          expect(updated_file.mode).to be_nil
+          expect(updated_file).to eq(properties_file)
         end
       end
     end
@@ -220,23 +220,26 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
         File.chmod(0o755, repository_properties)
 
         Dir.mktmpdir("dependabot-gradle-temp") do |temp_dir|
-          wrapper_path = File.join(temp_dir, properties_file.name)
-          FileUtils.mkdir_p(File.dirname(wrapper_path))
-          File.write(
-            wrapper_path,
-            "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.0.0-bin.zip\n"
-          )
+          allow(Dependabot::SharedHelpers).to receive(:in_a_temporary_directory)
+            .and_yield(Pathname.new(temp_dir))
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, cwd:, **|
+            next "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
 
+            File.write(
+              File.join(cwd, properties_file.name),
+              "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.0.0-bin.zip\n"
+            )
+            ""
+          end
           updater = described_class.new(
             dependency_files: [properties_file],
             dependency: dependency,
             repo_contents_path: repo_dir
           )
-          updated_files = [properties_file]
+          updated_file = updater.update_files(properties_file).find { |file| file.name == properties_file.name }
 
-          updater.send(:update_files_content, temp_dir, [properties_file], updated_files)
-
-          expect(updated_files.first.mode).to be_nil
+          expect(updated_file.content).to include("gradle-9.0.0-bin.zip")
+          expect(updated_file.mode).to be_nil
         end
       end
     end
