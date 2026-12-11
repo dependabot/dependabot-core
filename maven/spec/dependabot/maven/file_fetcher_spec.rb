@@ -1033,6 +1033,41 @@ RSpec.describe Dependabot::Maven::FileFetcher do
         end
       end
 
+      context "when Maven config references an unfetched toolchains file" do
+        before do
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            [
+              "-Drevision=1.0.0",
+              "--toolchains=.mvn/toolchains.xml",
+              "-t",
+              ".mvn/toolchains-alias.xml",
+              "--global-toolchains=.mvn/global-toolchains.xml",
+              "-gt",
+              ".mvn/global-toolchains-alias.xml",
+              "--file=.mvn/alternate-pom.xml",
+              "-f",
+              ".mvn/alternate-pom-alias.xml",
+              "--global-settings=../../settings.xml",
+              ""
+            ].join("\n")
+          )
+        end
+
+        it "removes options whose referenced inputs cannot be materialized" do
+          config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+          expect(config.content).not_to include("--toolchains")
+          expect(config.content).not_to include("-t")
+          expect(config.content).not_to include("--global-toolchains")
+          expect(config.content).not_to include("-gt")
+          expect(config.content).not_to include("--file")
+          expect(config.content).not_to include("-f")
+          expect(config.content).not_to include("--global-settings")
+          expect(config.content).to include("-Drevision=1.0.0")
+        end
+      end
+
       context "when the Maven config file symlinks outside the repository" do
         it "does not fetch the symlink target" do
           outside_directory = Dir.mktmpdir("outside-maven-config")

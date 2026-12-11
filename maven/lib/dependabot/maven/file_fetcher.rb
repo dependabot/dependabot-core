@@ -13,6 +13,7 @@ require "dependabot/maven/file_parser/wrapper_mojo"
 
 module Dependabot
   module Maven
+    # rubocop:disable-next Metrics/ClassLength
     class FileFetcher < Dependabot::FileFetchers::Base
       extend T::Sig
       extend T::Helpers
@@ -25,6 +26,14 @@ module Dependabot
       WRAPPER_DOWNLOADER_RELATIVE = ".mvn/wrapper/MavenWrapperDownloader.java"
       MAVEN_CONFIG_RELATIVE       = ".mvn/maven.config"
       GLOBAL_SETTINGS_OPTIONS = %w(--global-settings -gs).freeze
+      UNMATERIALIZED_CONFIG_OPTIONS = %w(
+        --toolchains
+        -t
+        --global-toolchains
+        -gt
+        --file
+        -f
+      ).freeze
 
       WRAPPER_UNIX_SCRIPTS    = %w(mvnw mvnwDebug).freeze
       WRAPPER_WINDOWS_SCRIPTS = %w(mvnw.cmd mvnwDebug.cmd).freeze
@@ -94,37 +103,113 @@ module Dependabot
         config = fetch_maven_support_file(config_path)
         return [] unless config
 
-        [config] + global_settings_files_for_dir(dir, config)
+        settings_files = T.let([], T::Array[DependencyFile])
+        config.content = sanitized_maven_config(dir, T.must(config.content), settings_files)
+
+        [config] + settings_files
       end
 
-      sig { params(dir: String, config: DependencyFile).returns(T::Array[DependencyFile]) }
-      def global_settings_files_for_dir(dir, config)
-        content = config.content
-        return [] unless content
+      sig do
+        params(
+          dir: String,
+          content: String,
+          settings_files: T::Array[DependencyFile]
+        ).returns(String)
+      end
+      def sanitized_maven_config(dir, content, settings_files)
+        arguments = content.lines.map(&:strip)
+        result = T.let([], T::Array[String])
 
-        global_settings_paths(content).filter_map do |path|
-          fetch_relative_support_file(dir, path)
+        index = 0
+        while index < arguments.length
+          argument = arguments[index]
+
+          if argument.empty? || argument.start_with?("#")
+            result << argument
+            index += 1
+            next
+          end
+
+          if UNMATERIALIZED_CONFIG_OPTIONS.include?(argument)
+            index += 2
+            next
+          end
+
+          if unmaterialized_config_equals_option?(argument)
+            index += 1
+            next
+          end
+
+          if GLOBAL_SETTINGS_OPTIONS.include?(argument)
+            index = append_separate_global_settings(dir, arguments, index, result, settings_files)
+            next
+          end
+
+          settings_path = inline_global_settings_path(argument)
+          if settings_path
+            append_inline_global_settings(dir, settings_path, argument, result, settings_files)
+            index += 1
+            next
+          end
+
+          result << argument
+          index += 1
+        end
+
+        sanitized = result.join("\n")
+        content.end_with?("\n") ? "#{sanitized}\n" : sanitized
+      end
+
+      sig do
+        params(
+          dir: String,
+          arguments: T::Array[String],
+          index: Integer,
+          result: T::Array[String],
+          settings_files: T::Array[DependencyFile]
+        ).returns(Integer)
+      end
+      def append_separate_global_settings(dir, arguments, index, result, settings_files)
+        path = arguments[index + 1]
+        settings_file = fetch_relative_support_file(dir, path) if path
+        return index + (path ? 2 : 1) unless settings_file
+
+        result << arguments[index]
+        result << path
+        settings_files << settings_file
+        index + 2
+      end
+
+      sig do
+        params(
+          dir: String,
+          settings_path: String,
+          argument: String,
+          result: T::Array[String],
+          settings_files: T::Array[DependencyFile]
+        ).void
+      end
+      def append_inline_global_settings(dir, settings_path, argument, result, settings_files)
+        settings_file = fetch_relative_support_file(dir, settings_path)
+        result << argument if settings_file
+        settings_files << settings_file if settings_file
+      end
+
+      sig { params(argument: String).returns(T::Boolean) }
+      def unmaterialized_config_equals_option?(argument)
+        UNMATERIALIZED_CONFIG_OPTIONS.any? do |option|
+          argument == "#{option}=" || argument.start_with?("#{option}=")
         end
       end
 
-      sig { params(content: String).returns(T::Array[String]) }
-      def global_settings_paths(content)
-        args = content.lines.map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
-        args.each_with_index.filter_map do |arg, index|
-          global_settings_path(arg, args[index + 1])
-        end
-      end
-
-      sig { params(arg: String, next_arg: T.nilable(String)).returns(T.nilable(String)) }
-      def global_settings_path(arg, next_arg)
-        if GLOBAL_SETTINGS_OPTIONS.include?(arg)
-          next_arg
-        elsif arg.start_with?("--global-settings=")
-          arg.delete_prefix("--global-settings=")
-        elsif arg.start_with?("-gs=")
-          arg.delete_prefix("-gs=")
-        elsif arg.start_with?("-gs")
-          arg.delete_prefix("-gs")
+      sig { params(argument: String).returns(T.nilable(String)) }
+      def inline_global_settings_path(argument)
+        if argument.start_with?("--global-settings=")
+          argument.delete_prefix("--global-settings=")
+        elsif argument.start_with?("-gs=")
+          argument.delete_prefix("-gs=")
+        elsif argument.start_with?("-gs")
+          argument.delete_prefix("-gs")
         end
       end
 

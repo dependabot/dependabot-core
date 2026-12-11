@@ -562,10 +562,22 @@ module Dependabot
       def pomfiles
         @pomfiles ||= T.let(
           dependency_files.select do |f|
-            !f.support_file? && f.name.end_with?(".xml") && !f.name.end_with?("extensions.xml")
+            f.name.end_with?(".xml") &&
+              !f.name.end_with?("extensions.xml") &&
+              maven_project_file?(f)
           end,
           T.nilable(T::Array[Dependabot::DependencyFile])
         )
+      end
+
+      sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
+      def maven_project_file?(file)
+        return false unless file.content
+        return true unless file.support_file?
+
+        Nokogiri::XML(file.content).root&.name == "project"
+      rescue Nokogiri::XML::SyntaxError
+        false
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }

@@ -1557,6 +1557,39 @@ RSpec.describe Dependabot::Maven::FileParser do
               .with([pom], credentials: anything)
           end
         end
+
+        context "with a cloned module POM support file" do
+          let(:module_pom) do
+            Dependabot::DependencyFile.new(
+              name: "module/pom.xml",
+              content: "<project></project>",
+              support_file: true
+            )
+          end
+          let(:settings_file) do
+            Dependabot::DependencyFile.new(
+              name: ".mvn/global-settings.xml",
+              content: "<settings/>",
+              support_file: true
+            )
+          end
+          let(:root_pom) do
+            Dependabot::DependencyFile.new(
+              name: "pom.xml",
+              content: "<project><modules><module>module</module></modules></project>"
+            )
+          end
+          let(:pom) { root_pom }
+          let(:files) { [root_pom, module_pom, settings_file, wrapper_file] }
+
+          it "passes project POM support files but excludes settings support files" do
+            dependencies
+
+            expect(Dependabot::Maven::FileParser::MavenDependencyParser)
+              .to have_received(:build_dependency_set)
+              .with([root_pom, module_pom], credentials: anything)
+          end
+        end
       end
 
       context "when the maven_wrapper_updater experiment is disabled" do
