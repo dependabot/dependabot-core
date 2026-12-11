@@ -264,6 +264,70 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
     expect(response).to contain_exactly(Gem::Version.new("0.1.0"), Gem::Version.new("0.2.0"))
   end
 
+  describe "#all_module_versions" do
+    sig { returns(String) }
+    let(:versions_url) { "https://registry.opentofu.org/v1/modules/hashicorp/consul/aws/versions" }
+
+    before do
+      stub_request(:get, "https://registry.opentofu.org/.well-known/terraform.json")
+        .and_return(body: { "modules.v1": "/v1/modules/" }.to_json)
+    end
+
+    it "rejects a missing first module with response context" do
+      [[], nil, {}].each do |modules|
+        stub_request(:get, versions_url).and_return(body: { modules: modules }.to_json)
+
+        expect { client.all_module_versions(identifier: "hashicorp/consul/aws") }
+          .to raise_error(TypeError, /module.*modules must be a non-empty array/i)
+      end
+    end
+
+    it "uses only the first module and leaves unrelated metadata opaque" do
+      stub_request(:get, versions_url).and_return(
+        body: {
+          modules: [
+            { source: false, versions: [{ version: "v1.2.3+backport-1", submodules: false }, { version: 2 }] },
+            nil,
+            { versions: [{ version: false }] }
+          ]
+        }.to_json
+      )
+
+      expect(client.all_module_versions(identifier: "hashicorp/consul/aws").map(&:to_s))
+        .to eq(["v1.2.3+backport-1", "2"])
+    end
+
+    it "identifies malformed first modules and nested version values" do
+      {
+        '{"modules":[null]}' => /modules\[0\] must be an object/i,
+        '{"modules":[{"versions":[{"version":false}]}]}' => /modules\[0\]\.versions\[0\]\.version.*string/i
+      }.each do |body, message|
+        stub_request(:get, versions_url).and_return(body: body)
+
+        expect { client.all_module_versions(identifier: "hashicorp/consul/aws") }.to raise_error(TypeError, message)
+      end
+    end
+
+    it "preserves empty version collections in an existing first module" do
+      stub_request(:get, versions_url).and_return(
+        { body: { modules: [{ versions: [] }] }.to_json },
+        { body: { modules: [{ versions: {} }] }.to_json }
+      )
+
+      2.times { expect(client.all_module_versions(identifier: "hashicorp/consul/aws")).to eq([]) }
+    end
+
+    it "preserves required-field errors in module responses" do
+      stub_request(:get, versions_url).and_return(
+        { body: "{}" },
+        { body: { modules: [{}] }.to_json },
+        { body: { modules: [{ versions: [{}] }] }.to_json }
+      )
+
+      3.times { expect { client.all_module_versions(identifier: "hashicorp/consul/aws") }.to raise_error(KeyError) }
+    end
+  end
+
   it "raises an error when it cannot find the dependency", :vcr do
     expect do
       client.all_module_versions(identifier: "does/not/exist")

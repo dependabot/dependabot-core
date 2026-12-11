@@ -26,6 +26,17 @@ module Dependabot
           versions(fields.fetch("versions"), "#{context} versions")
         end
 
+        sig { params(body: String).returns(T::Array[Version]) }
+        def self.module_versions(body)
+          context = "OpenTofu module versions response"
+          fields = object(body, context)
+          modules = fields.fetch("modules")
+          raise TypeError, "#{context} modules must be a non-empty array" unless modules.is_a?(Array) && !modules.empty?
+
+          first_module = object_fields(T.cast(modules.first, Object), "#{context} modules[0]")
+          versions(first_module.fetch("versions"), "#{context} modules[0].versions")
+        end
+
         sig do
           params(body: String, identifier: String, version: String)
             .returns(T.nilable(T::Hash[String, T::Array[String]]))
