@@ -53,6 +53,20 @@ RSpec.describe Dependabot::GitCommitChecker do
     }]
   end
 
+  describe ".normalize_tag_name" do
+    it "strips tags/ prefix" do
+      expect(described_class.normalize_tag_name("tags/v1.0.0")).to eq("v1.0.0")
+    end
+
+    it "leaves normal tag names unchanged" do
+      expect(described_class.normalize_tag_name("v1.0.0")).to eq("v1.0.0")
+    end
+
+    it "only strips the first tags/ prefix" do
+      expect(described_class.normalize_tag_name("tags/tags/v1.0.0")).to eq("tags/v1.0.0")
+    end
+  end
+
   describe "#git_dependency?" do
     subject { checker.git_dependency? }
 
@@ -1422,9 +1436,12 @@ RSpec.describe Dependabot::GitCommitChecker do
         end
 
         before do
-          github_release = Struct.new(:tag_name, :published_at)
-                                 .new("v1.13.0", Time.now)
-          allow(checker).to receive(:cached_github_releases).and_return([github_release])
+          github_release = Dependabot::Clients::GithubRelease.new(
+            tag_name: "v1.13.0",
+            prerelease: false,
+            published_at: Time.now
+          )
+          allow(checker.github_releases_lookup).to receive(:releases).and_return([github_release])
         end
 
         it "prefers the release publish date over the tag creation date" do

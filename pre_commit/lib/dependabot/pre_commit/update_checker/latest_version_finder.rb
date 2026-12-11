@@ -101,17 +101,18 @@ module Dependabot
           @cooldown_selected_tag || available_latest_version_tag
         end
 
-        sig { override.returns(T.nilable(String)) }
-        def cooldown_source_url
-          @git_helper.git_commit_checker.dependency_source_details&.url
-        end
-
-        sig { override.returns(T::Array[Dependabot::Credential]) }
-        def cooldown_credentials
-          @credentials
+        # Reuses the GitCommitChecker's lookup so GitHub Releases are fetched once.
+        sig { override.returns(Dependabot::GithubReleasesLookup) }
+        def github_releases_lookup
+          @git_helper.git_commit_checker.github_releases_lookup
         end
 
         private
+
+        sig { returns(T.nilable(String)) }
+        def source_url
+          @git_helper.git_commit_checker.dependency_source_details&.url
+        end
 
         sig do
           params(release: T.any(Dependabot::Version, String))
@@ -197,16 +198,14 @@ module Dependabot
             .returns(T.nilable(Dependabot::Version))
         end
         def check_candidates_via_github_releases(candidates)
-          releases = cached_github_releases
-          return nil if releases.empty?
+          return nil if github_releases_lookup.releases.empty?
 
           filtered_count = 0
           all_have_releases = T.let(true, T::Boolean)
 
           candidates.each do |tag|
-            tag_name = normalize_tag_name(tag.tag)
-            release = releases.find { |r| r.tag_name == tag_name }
-            published_at = release&.published_at
+            tag_name = Dependabot::GitCommitChecker.normalize_tag_name(tag.tag)
+            published_at = github_releases_lookup.find_by_tag(tag_name)&.published_at
 
             unless published_at
               all_have_releases = false
@@ -243,7 +242,7 @@ module Dependabot
             .returns(T.nilable(Dependabot::Version))
         end
         def check_candidates_via_git_clone(candidates)
-          url = cooldown_source_url
+          url = source_url
           source = T.must(Source.from_url(url))
 
           SharedHelpers.in_a_temporary_directory(File.dirname(source.repo)) do |temp_dir|
@@ -271,7 +270,7 @@ module Dependabot
             commit_sha = tag.commit_sha
             next unless commit_sha
 
-            tag_name = normalize_tag_name(tag.tag)
+            tag_name = Dependabot::GitCommitChecker.normalize_tag_name(tag.tag)
             release_date = resolve_candidate_date(tag_name, commit_sha)
 
             if release_in_cooldown_period?(release_date)

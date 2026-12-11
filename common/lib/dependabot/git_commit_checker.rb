@@ -22,6 +22,7 @@ require "dependabot/package/package_release"
 require "dependabot/package/release_cooldown_options"
 require "dependabot/update_checkers/cooldown_calculation"
 require "dependabot/git_cooldown_date_resolver"
+require "dependabot/github_releases_lookup"
 module Dependabot
   # rubocop:disable-next Metrics/ClassLength
   class GitCommitChecker
@@ -40,6 +41,14 @@ module Dependabot
 
     # String pattern for matching version tags with optional prefixes (e.g., "v1.2.3" matches "1.2.3")
     VERSION_TAG_MATCH_PATTERN = "(?:[^0-9\\.]|\\A)%s\\z"
+
+    # Strips the `tags/` prefix that may be present when the pinned ref starts
+    # with `tags/`, preventing construction of invalid refs like
+    # `refs/tags/tags/v1.0.0`.
+    sig { params(tag_name: String).returns(String) }
+    def self.normalize_tag_name(tag_name)
+      tag_name.delete_prefix("tags/")
+    end
 
     sig do
       params(
@@ -341,14 +350,14 @@ module Dependabot
       end
     end
 
-    sig { override.returns(T.nilable(String)) }
-    def cooldown_source_url
-      dependency_source_details&.url
-    end
-
-    sig { override.returns(T::Array[Dependabot::Credential]) }
-    def cooldown_credentials
-      credentials
+    # GitHub Releases for the dependency's own git source, fetched at most once
+    # per checker.
+    sig { override.returns(Dependabot::GithubReleasesLookup) }
+    def github_releases_lookup
+      @github_releases_lookup ||= T.let(
+        Dependabot::GithubReleasesLookup.new(source_url: dependency_source_details&.url, credentials: credentials),
+        T.nilable(Dependabot::GithubReleasesLookup)
+      )
     end
 
     private
@@ -875,7 +884,7 @@ module Dependabot
     # priority used by Dependabot::GitCooldownDateResolver.
     sig { params(tag_name: String).returns(T.nilable(Time)) }
     def release_date_for_tag_name(tag_name)
-      normalized = normalize_tag_name(tag_name)
+      normalized = GitCommitChecker.normalize_tag_name(tag_name)
 
       github_release_published_at(normalized) ||
         release_dates_by_tag_name[tag_name] ||
