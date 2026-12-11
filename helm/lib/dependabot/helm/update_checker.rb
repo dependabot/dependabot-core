@@ -194,7 +194,7 @@ module Dependabot
           next unless operator.nil? || OCI_VERSION_LOWER_BOUND_OPERATORS.include?(operator)
 
           version = T.must(match[:version])
-          next version unless version.match?(/[xX*]/)
+          next version unless version.match?(/\Av?\d+(?:\.\d+)*\.[xX*]\z/)
 
           wildcard_oci_lower_bound(operator, version)
         end
