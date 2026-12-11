@@ -591,12 +591,10 @@ module Dependabot
       def parse_fallback_oci_tag(tag)
         release_segments = T.let([], T::Array[Integer])
         prerelease = T.let([], T::Array[T.any(Integer, String)])
-        in_prerelease = false
         oci_tag_sort_version(tag).segments.each do |segment|
-          if !in_prerelease && segment.is_a?(Integer)
+          if prerelease.empty? && segment.is_a?(Integer)
             release_segments << segment
           else
-            in_prerelease = true
             prerelease << segment
           end
         end
