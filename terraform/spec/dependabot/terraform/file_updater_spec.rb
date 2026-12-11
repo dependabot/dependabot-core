@@ -956,13 +956,13 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         )
       end
 
-      it "updates the aws requirement in the lockfile" do
+      it "locks aws to the selected version and preserves its constraints" do
         actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
 
         expect(actual_lockfile.content).to include(
           <<~DEP
             provider "registry.terraform.io/hashicorp/aws" {
-              version     = "3.45.0"
+              version     = "3.42.0"
               constraints = ">= 3.42.0, < 3.46.0"
           DEP
         )
@@ -1082,7 +1082,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         expect(actual_lockfile.content).to include(
           <<~DEP
             provider "registry.terraform.io/hashicorp/aws" {
-              version     = "3.45.0"
+              version     = "3.42.0"
               constraints = ">= 3.42.0, < 3.46.0"
           DEP
         )
@@ -1156,7 +1156,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         expect(actual_lockfile.content).to include(
           <<~DEP
             provider "registry.terraform.io/hashicorp/aws" {
-              version     = "3.45.0"
+              version     = "3.42.0"
               constraints = ">= 3.42.0, < 3.46.0"
           DEP
         )

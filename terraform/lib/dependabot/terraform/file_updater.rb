@@ -19,8 +19,101 @@ module Dependabot
 
       include FileSelector
 
+      class LockfileVersionUpdater
+        extend T::Sig
+
+        sig do
+          params(
+            selected_version: String,
+            manifest_files: T::Array[[String, Regexp]],
+            lockfile_dependency_removed: String,
+            lockfile_dependency_present: T::Boolean,
+            platforms: String,
+            provider_source: String,
+            declaration_regex: Regexp,
+            terraform_env: T::Hash[String, String]
+          ).returns(String)
+        end
+        def self.update(
+          selected_version:,
+          manifest_files:,
+          lockfile_dependency_removed:,
+          lockfile_dependency_present:,
+          platforms:,
+          provider_source:,
+          declaration_regex:,
+          terraform_env:
+        )
+          File.write(".terraform.lock.hcl", lockfile_dependency_removed)
+          SharedHelpers.run_shell_command(
+            "terraform providers lock #{platforms} #{provider_source}",
+            fingerprint: "terraform providers lock <platforms> <provider_source>",
+            env: terraform_env
+          )
+
+          updated_lockfile = File.read(".terraform.lock.hcl")
+          updated_dependency = T.cast(updated_lockfile.scan(declaration_regex).first, String)
+          return updated_dependency unless lockfile_dependency_present
+
+          locked_version = updated_dependency.match(/^[ \t]*version[ \t]*=[ \t]*"([^"]+)"/)&.captures&.first
+          return updated_dependency if locked_version == selected_version
+
+          constraints_line = updated_dependency.match(/^[ \t]*constraints[ \t]*=.*$/)&.to_s
+          manifest_files.each do |file_name, provider_regex|
+            pin_provider_version(file_name, provider_regex, selected_version)
+          end
+
+          File.write(".terraform.lock.hcl", lockfile_dependency_removed)
+          SharedHelpers.run_shell_command(
+            "terraform providers lock #{platforms} #{provider_source}",
+            fingerprint: "terraform providers lock <platforms> <provider_source>",
+            env: terraform_env
+          )
+
+          updated_lockfile = File.read(".terraform.lock.hcl")
+          updated_dependency = T.cast(updated_lockfile.scan(declaration_regex).first, String)
+          restore_constraints(updated_dependency, constraints_line)
+        end
+
+        sig { params(file_name: String, provider_regex: Regexp, version: String).void }
+        def self.pin_provider_version(file_name, provider_regex, version)
+          content = File.read(file_name)
+          provider = content.match(provider_regex)
+          raise Dependabot::DependencyFileNotResolvable, "Unable to locate provider" unless provider
+
+          provider_content = T.must(provider[0])
+          version_regex = /^[ \t]*version[ \t]*=.*$/
+          provider_content = if provider_content.match?(version_regex)
+                               provider_content.sub(version_regex) do |line|
+                                 "#{line[/\A[ \t]*/]}version = \"= #{version}\""
+                               end
+                             else
+                               source_regex = /^[ \t]*source[ \t]*=.*$/
+                               source = provider_content.match(source_regex)
+                               unless source
+                                 raise Dependabot::DependencyFileNotResolvable, "Unable to locate provider source"
+                               end
+
+                               provider_content.sub(source_regex) do |line|
+                                 "#{line}\n#{line[/\A[ \t]*/]}version = \"= #{version}\""
+                               end
+                             end
+
+          File.write(file_name, content.sub(provider_regex, provider_content))
+        end
+
+        sig { params(provider: String, constraints_line: T.nilable(String)).returns(String) }
+        def self.restore_constraints(provider, constraints_line)
+          if constraints_line
+            provider.sub(/^[ \t]*constraints[ \t]*=.*$/) { constraints_line }
+          else
+            provider.sub(/^[ \t]*constraints[ \t]*=.*$\n?/, "")
+          end
+        end
+      end
+
       PRIVATE_MODULE_ERROR = /Could not download module.*code from\n.*\"(?<repo>\S+)\":/
-      MODULE_NOT_INSTALLED_ERROR =  /Module not installed.*module\s*\"(?<mod>\S+)\"/m
+      MODULE_NOT_INSTALLED_ERROR = /Module not installed.*module\s*\"(?<mod>\S+)\"/m
       GIT_HTTPS_PREFIX = %r{^git::https://}
 
       sig { override.returns(T::Array[Dependabot::DependencyFile]) }
@@ -284,6 +377,7 @@ module Dependabot
 
         content, provider_source, declaration_regex = lockfile_details(new_req)
         lockfile_dependency_removed = content.sub(declaration_regex, "")
+        original_dependency = content.scan(declaration_regex).first
 
         base_dir = T.must(dependency_files.first).directory
         SharedHelpers.in_a_temporary_repo_directory(base_dir, repo_contents_path) do
@@ -292,27 +386,22 @@ module Dependabot
 
           # Update the provider requirements in case the previous requirement doesn't allow the new version
           updated_manifest_files.each { |f| File.write(f.name, f.content) }
-
-          File.write(".terraform.lock.hcl", lockfile_dependency_removed)
-
-          SharedHelpers.run_shell_command(
-            "terraform providers lock #{platforms} #{provider_source}",
-            fingerprint: "terraform providers lock <platforms> <provider_source>",
-            env: terraform_env
+          updated_dependency = LockfileVersionUpdater.update(
+            selected_version: T.must(dependency.version),
+            manifest_files: files_with_requirement.map { [_1.name, provider_declaration_regex(File.read(_1.name))] },
+            lockfile_dependency_removed: lockfile_dependency_removed,
+            lockfile_dependency_present: !original_dependency.nil?,
+            platforms: platforms,
+            provider_source: provider_source,
+            declaration_regex: declaration_regex,
+            terraform_env: terraform_env
           )
-
-          updated_lockfile = File.read(".terraform.lock.hcl")
-          updated_dependency = T.cast(updated_lockfile.scan(declaration_regex).first, String)
-
-          # The lockfile may have no entry for this provider, for example because it was generated by OpenTofu,
-          # which records providers under registry.opentofu.org. There is then nothing in it to update.
-          original_dependency = content.scan(declaration_regex).first
-          next unless original_dependency
 
           # Terraform will occasionally update h1 hashes without updating the version of the dependency
           # Here we make sure the dependency's version actually changes in the lockfile
-          unless T.cast(updated_dependency.scan(declaration_regex).first, String).scan(/^\s*version\s*=.*/) ==
-                 T.cast(original_dependency, String).scan(/^\s*version\s*=.*/)
+          if original_dependency &&
+             T.cast(updated_dependency.scan(declaration_regex).first, String).scan(/^\s*version\s*=.*/) !=
+             T.cast(original_dependency, String).scan(/^\s*version\s*=.*/)
             content.sub!(declaration_regex, updated_dependency)
           end
         rescue SharedHelpers::HelperSubprocessFailed => e
