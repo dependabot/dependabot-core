@@ -866,6 +866,15 @@ RSpec.describe Dependabot::GoModules::FileParser do
             )
           end
 
+          before do
+            allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+            allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+              .with(start_with("go", "list"), any_args)
+              .and_return(
+                "example.com/tools example.com/tools false\nexample.com/tools/cmd/generate example.com/tools false\n"
+              )
+          end
+
           it "leaves the overridden requirement indirect" do
             expect(dependencies.find { |dep| dep.name == "example.com/tools" }).not_to be_top_level
           end

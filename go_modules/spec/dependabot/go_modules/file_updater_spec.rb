@@ -8,6 +8,7 @@ require "dependabot/go_modules/file_parser"
 require "dependabot/go_modules/file_updater"
 require "dependabot/go_modules/update_checker"
 require "dependabot/shared_helpers"
+require "support/go_module_proxy"
 require_common_spec "file_updaters/shared_examples_for_file_updaters"
 
 RSpec.describe Dependabot::GoModules::FileUpdater do
@@ -70,6 +71,8 @@ RSpec.describe Dependabot::GoModules::FileUpdater do
   it_behaves_like "a dependency file updater"
 
   context "with declared Go tools" do
+    include GoModuleProxy
+
     let(:project_name) { "tool_directives" }
     let(:go_sum_body) { "" }
     let(:repo_contents_path) { write_tmp_repo(files) }
@@ -80,43 +83,21 @@ RSpec.describe Dependabot::GoModules::FileUpdater do
                                           .updated_dependencies(requirements_to_unlock: :own).fetch(0)
     end
 
-    around do |example|
-      original_env = ENV.to_h
-      Dir.mktmpdir do |dir|
-        ENV.update(
-          "GOPROXY" => "file://#{dir}",
-          "GOSUMDB" => "off",
-          "GONOPROXY" => "none",
-          "GOMODCACHE" => "#{dir}/cache",
-          "GOFLAGS" => "-modcacherw"
-        )
-        example.run
-      ensure
-        ENV.replace(original_env)
-      end
-    end
+    around { |example| GoModuleProxy.with_proxy { example.run } }
 
     before do
       mod = "module example.com/tools\n\ngo 1.24\n"
       source = "package main\nfunc main() {}\n"
-      provider = write_tmp_repo(
-        [
-          Dependabot::DependencyFile.new(name: "go.mod", content: mod),
-          Dependabot::DependencyFile.new(name: "main.go", content: source),
-          Dependabot::DependencyFile.new(name: "cmd/generate/main.go", content: source),
-          Dependabot::DependencyFile.new(name: "lib/lib.go", content: "package lib\n")
-        ]
-      )
-      versions = %w(v1.0.0 v1.1.0)
-      version_dir = File.join(ENV.fetch("GOPROXY").delete_prefix("file://"), "example.com/tools/@v")
-      FileUtils.mkdir_p(version_dir)
-      File.write("#{version_dir}/list", versions.join("\n") + "\n")
-      versions.each do |version|
-        File.write("#{version_dir}/#{version}.info", JSON.generate(Version: version, Time: "2025-01-01T00:00:00Z"))
-        File.write("#{version_dir}/#{version}.mod", mod)
-        Dependabot::SharedHelpers.run_shell_command(
-          ["git", "-C", provider, "archive", "--format=zip", "--prefix=example.com/tools@#{version}/",
-           "--output=#{version_dir}/#{version}.zip", "HEAD"]
+      %w(v1.0.0 v1.1.0).each do |version|
+        publish_go_module(
+          "example.com/tools",
+          version,
+          [
+            Dependabot::DependencyFile.new(name: "go.mod", content: mod),
+            Dependabot::DependencyFile.new(name: "main.go", content: source),
+            Dependabot::DependencyFile.new(name: "cmd/generate/main.go", content: source),
+            Dependabot::DependencyFile.new(name: "lib/lib.go", content: "package lib\n")
+          ]
         )
       end
     end

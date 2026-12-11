@@ -22,6 +22,8 @@ module Dependabot
     class FileParser < Dependabot::FileParsers::Base
       extend T::Sig
 
+      require_relative "file_parser/tool_lookup"
+
       # NOTE: repo_contents_path is typed as T.nilable(String) to maintain
       # compatibility with the base FileParser class signature. However,
       # we validate it's not nil at runtime since it's always required in production.
@@ -54,15 +56,19 @@ module Dependabot
       def parse
         dependency_set = Dependabot::FileParsers::Base::DependencySet.new
         manifests = parsed_manifests
-        owners = tool_owners(manifests.values)
-        overrides = owners.empty? ? [] : workspace_tool_overrides(manifests.values)
+        overrides = workspace_tool_overrides(manifests.values)
+        offline_owners, resolved_owners = tool_owners(manifests.values, overrides)
 
         manifests.each do |file, parsed|
-          tool_modules = parsed.tool_paths.filter_map { |path| owners[path] }.to_set
+          resolved_modules = parsed.tool_paths.filter_map { |path| resolved_owners[path] }.to_set
+          offline_modules = parsed.tool_paths.filter_map do |path|
+            offline_owners[path] unless resolved_owners.key?(path)
+          end.to_set
           parsed.requirements.each do |entry|
             next if skip_dependency_in_manifest?(entry, parsed)
 
-            tool = tool_modules.include?(entry.path) && !dependency_is_replaced_in?(entry, overrides)
+            tool = resolved_modules.include?(entry.path) ||
+                   (offline_modules.include?(entry.path) && !dependency_is_replaced_in?(entry, overrides))
             dependency_set << dependency_from_details(entry, file.name, tool)
           end
         end
@@ -301,74 +307,64 @@ module Dependabot
       def workspace_tool_overrides(manifests)
         work_file = go_work
         return [] unless work_file
+        return [] if manifests.none? { |parsed| parsed.tool_paths.any? }
 
         read_manifest(work_file).replacements + manifests.flat_map(&:replacements)
       end
 
-      sig { params(manifests: T::Array[GoModManifest]).returns(T::Hash[String, String]) }
-      def tool_owners(manifests)
+      sig do
+        params(manifests: T::Array[GoModManifest], overrides: T::Array[GoModManifest::Replacement])
+          .returns([T::Hash[String, String], T::Hash[String, T.nilable(String)]])
+      end
+      def tool_owners(manifests, overrides)
         tools = manifests.flat_map(&:tool_paths).uniq
-        return {} if tools.empty?
+        return [{}, {}] if tools.empty?
 
         main_modules = manifests.filter_map(&:module_path)
         roots = main_modules | manifests.flat_map { |parsed| parsed.requirements.map(&:path) }
-        resolve_tool_modules(tools, roots).reject { |_, owner| main_modules.include?(owner) }
+        version_specific = overrides.filter_map { |replacement| replacement.old.path if replacement.old.version }
+        offline, resolved = resolve_tool_modules(tools, roots, version_specific)
+        eligible_tool_owners(offline, resolved, main_modules)
       end
 
-      sig { params(tools: T::Array[String], roots: T::Array[String]).returns(T::Hash[String, String]) }
-      def resolve_tool_modules(tools, roots)
+      sig do
+        params(
+          offline: T::Hash[String, String],
+          resolved: T::Hash[String, ToolLookup::Provider],
+          main_modules: T::Array[String]
+        ).returns([T::Hash[String, String], T::Hash[String, T.nilable(String)]])
+      end
+      def eligible_tool_owners(offline, resolved, main_modules)
+        excluded = main_modules | resolved.values.filter_map { |provider| provider.path unless provider.eligible }
+        [
+          offline.reject { |_, owner| excluded.include?(owner) },
+          resolved.transform_values { |provider| provider.path if provider.eligible }
+        ]
+      end
+
+      sig do
+        params(tools: T::Array[String], roots: T::Array[String], version_specific: T::Array[String])
+          .returns([T::Hash[String, String], T::Hash[String, ToolLookup::Provider]])
+      end
+      def resolve_tool_modules(tools, roots, version_specific)
         owners = T.let({}, T::Hash[String, String])
-        ambiguous = T.let([], T::Array[String])
+        lookup = T.let([], T::Array[String])
         tools.each do |tool|
           candidates = roots.select { |root| tool == root || tool.start_with?("#{root}/") }
-          if candidates.one?
-            owners[tool] = candidates.fetch(0)
-          elsif candidates.size > 1
-            ambiguous << tool
-          end
+          owners[tool] = candidates.fetch(0) if candidates.one?
+          lookup << tool if candidates.size > 1 || candidates.intersect?(version_specific)
         end
-        owners.merge!(lookup_tool_owners(ambiguous)) unless ambiguous.empty?
-        owners
+        [owners, lookup.empty? ? {} : lookup_tool_owners(lookup)]
       end
 
-      # Overlapping module paths do not tell us which module actually contains the package.
-      # -find inspects package locations without loading imports or running the tool.
-      sig { params(tools: T::Array[String]).returns(T::Hash[String, String]) }
+      sig { params(tools: T::Array[String]).returns(T::Hash[String, ToolLookup::Provider]) }
       def lookup_tool_owners(tools)
-        file = T.must(go_work || go_mod)
-        output = SharedHelpers.in_a_temporary_repo_directory(file.directory, repo_contents_path) do
-          SharedHelpers.with_git_configured(credentials: credentials) do
-            mode = File.file?("vendor/modules.txt") ? "vendor" : "readonly"
-            format = "{{if and (not .Error) .Module}}{{.ImportPath}}" \
-                     "{{if not (or .Module.Main .Module.Replace)}} {{.Module.Path}}{{end}}{{end}}"
-            SharedHelpers.run_shell_command(
-              ["go", "list", "-e", "-find", "-mod=#{mode}", "-f", format, "--", *tools],
-              env: { "GOWORK" => workspace? ? File.expand_path("go.work") : "off" },
-              stderr_to_stdout: false,
-              timeout: CommandHelpers::TIMEOUTS::NETWORK,
-              fingerprint: "go list -find <tool_packages>"
-            )
-          end
-        end
-        parse_tool_owners(tools, output)
-      rescue SharedHelpers::HelperSubprocessFailed
-        Dependabot.logger.warn("Could not resolve Go tool providers in #{file&.path}; leaving requirements unchanged")
-        {}
-      end
-
-      sig { params(tools: T::Array[String], output: String).returns(T::Hash[String, String]) }
-      def parse_tool_owners(tools, output)
-        owners = output.each_line.filter_map do |line|
-          tool, owner = line.split
-          [tool, owner] if tool
-        end.to_h
-        tools.filter_map do |tool|
-          owner = owners.fetch(tool) do
-            Dependabot.logger.warn("Could not resolve Go tool provider for #{tool}")
-            nil
-          end
-          [tool, owner] if owner
-        end.to_h
+        ToolLookup.new(
+          dependency_files: dependency_files,
+          repo_contents_path: T.must(repo_contents_path),
+          credentials: credentials,
+          manifest: T.must(go_work || go_mod)
+        ).resolve(tools)
       end
 
       sig { params(dep: GoModManifest::RequirementEntry, mod_manifest: GoModManifest).returns(T::Boolean) }
