@@ -10,28 +10,76 @@ require "sorbet-runtime"
 module Dependabot
   module Bundler
     class FileFetcher
-      # Finds the paths of any files included using `require_relative` and `eval` in the
-      # passed file.
+      # Finds files included by Ruby dependency files.
       class IncludedPathFinder
         extend T::Sig
 
         sig { params(file: Dependabot::DependencyFile).void }
         def initialize(file:)
           @file = file
+          @parsed_file = T.let(nil, T.nilable(Prism::Node))
         end
 
         sig { returns(T::Array[String]) }
         def find_included_paths
-          result = Prism.parse(file.content)
-          raise Dependabot::DependencyFileNotParseable, file.path if result.failure?
+          find_required_included_paths + find_optional_included_paths
+        end
 
-          find_require_relative_paths(result.value) + find_eval_paths(result.value)
+        sig { returns(T::Array[String]) }
+        def find_required_included_paths
+          find_require_relative_paths(parsed_file) + find_eval_paths(parsed_file)
+        end
+
+        sig { returns(T::Array[String]) }
+        def find_optional_included_paths
+          find_yaml_paths(parsed_file)
         end
 
         private
 
         sig { returns(Dependabot::DependencyFile) }
         attr_reader :file
+
+        sig { returns(Prism::Node) }
+        def parsed_file
+          return @parsed_file if @parsed_file
+
+          result = Prism.parse(file.content)
+          raise Dependabot::DependencyFileNotParseable, file.path if result.failure?
+
+          @parsed_file = result.value
+        end
+
+        sig { params(node: T.nilable(Prism::Node)).returns(T::Array[String]) }
+        def find_yaml_paths(node)
+          return [] unless node
+
+          path = yaml_load_path(node)
+          return [path] if path
+
+          node.child_nodes.flat_map { |child| find_yaml_paths(child) }
+        end
+
+        sig { params(node: Prism::Node).returns(T.nilable(String)) }
+        def yaml_load_path(node)
+          return unless node.is_a?(Prism::CallNode) && yaml_load?(node)
+
+          argument = node.arguments&.arguments&.first
+          return unless argument.is_a?(Prism::StringNode)
+
+          path = Pathname.new(argument.unescaped)
+          return unless path.to_s.end_with?(".yml", ".yaml")
+          return if path.absolute? || path.each_filename.any?("..")
+
+          path.cleanpath.to_path
+        end
+
+        sig { params(node: Prism::CallNode).returns(T::Boolean) }
+        def yaml_load?(node)
+          receiver = node.receiver
+          file.name.end_with?(".gemspec") && node.name == :load_file &&
+            receiver.is_a?(Prism::ConstantReadNode) && receiver.name == :YAML
+        end
 
         sig { params(node: T.nilable(Prism::Node)).returns(T::Array[String]) }
         def find_require_relative_paths(node)
