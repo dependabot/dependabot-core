@@ -494,6 +494,65 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
+      context "when upgrading an installed numeric prerelease chart" do
+        let(:version) { "1.9.0-1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything).and_return(chart_manifest)
+        end
+
+        context "when the final release exists" do
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.9.0-2\n1.9.0")
+          end
+
+          it "selects the final release over the installed prerelease" do
+            expect(latest_version.to_s).to eq("1.9.0")
+          end
+        end
+
+        context "when only a later prerelease exists" do
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.9.0-2")
+          end
+
+          it "selects the later prerelease" do
+            expect(latest_version.to_s).to eq("1.9.0-2")
+          end
+        end
+      end
+
+      context "when an exclusion contains a prerelease below a stable floor" do
+        let(:version) { ">=1.9.0 !=1.9.0-beta.1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.2")
+        end
+
+        it "does not treat the excluded prerelease as the installed version" do
+          expect(Dependabot::Helm::Helpers).not_to receive(:fetch_tags_with_release_date_using_oci)
+
+          expect(latest_version).to be_nil
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .once
+        end
+      end
+
       context "when the installed stable chart has version-like build metadata" do
         let(:version) { "1.9.0+1.9.0-beta.1" }
         let(:chart_manifest) do

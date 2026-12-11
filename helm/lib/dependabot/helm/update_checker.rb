@@ -39,6 +39,7 @@ module Dependabot
         application/vnd.oci.image.manifest.v1+json
         application/vnd.docker.distribution.manifest.v2+json
       ).freeze
+      OCI_PRERELEASE_LOWER_BOUND_OPERATORS = %w(>= > ~> = ^ ~).freeze
       OCI_TAG_VERSION = /
         \A
         [vV]?
@@ -48,7 +49,13 @@ module Dependabot
         \z
         \z
       /x
-      OCI_PRERELEASE_VERSION = /(?<![A-Za-z0-9])v?\d+(?:\.\d+)*-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*/
+      OCI_PRERELEASE_REQUIREMENT = /
+        \A
+        (?<operator>>=|>|~>|<=|<|!=|=|\^|~)?
+        \s*
+        (?<version>v?\d+(?:\.\d+)*-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)
+        \z
+      /x
 
       require_relative "update_checker/latest_version_resolver"
       require_relative "update_checker/requirements_updater"
@@ -152,13 +159,31 @@ module Dependabot
       def chart_prerelease_anchor
         anchor_segments = T.must(current_version).segments
         prerelease_versions = chart_constraints.flat_map do |constraint|
-          scan = constraint.gsub(/\+[^,\s|]+/, "").scan(OCI_PRERELEASE_VERSION)
-          T.cast(scan, T::Array[String])
+          prerelease_constraint_versions(constraint)
         end
 
         prerelease_versions
-          .select { |version| parse_oci_tag_version(version).release_segments == anchor_segments }
+          .select { |version| version_class.new(version).segments == anchor_segments }
           .min { |left, right| compare_oci_tag_versions(left, right) }
+      end
+
+      sig { params(constraint: String).returns(T::Array[String]) }
+      def prerelease_constraint_versions(constraint)
+        constraint.gsub(/\+[^,\s|]+/, "")
+                  .split(Helm::Requirement::OR_SEPARATOR)
+                  .flat_map do |branch|
+          lower_bound = branch.split(/\s+-\s+/, 2).first
+          terms = T.must(lower_bound).split(Helm::Requirement::AND_SEPARATOR)
+          terms.flat_map { |term| term.split(",") }.filter_map do |term|
+            match = term.strip.match(OCI_PRERELEASE_REQUIREMENT)
+            next unless match
+
+            operator = match[:operator]
+            next unless operator.nil? || OCI_PRERELEASE_LOWER_BOUND_OPERATORS.include?(operator)
+
+            T.must(match[:version])
+          end
+        end
       end
 
       sig { params(version: String).returns(T::Boolean) }
