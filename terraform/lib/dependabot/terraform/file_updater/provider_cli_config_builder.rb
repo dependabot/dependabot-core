@@ -23,16 +23,21 @@ module Dependabot
           end
         end
 
-        sig { params(contents: T.nilable(String)).returns(T::Boolean) }
-        def self.json_override_declares_providers?(contents)
-          return true unless contents
-
-          parsed = T.cast(JSON.parse(contents), Object)
+        sig { params(parsed: Object).returns(T::Boolean) }
+        def self.json_value_declares_providers?(parsed)
           return true unless parsed.is_a?(Hash)
 
           contains_required_providers?(T.cast(parsed.fetch("terraform", nil), Object))
-        rescue JSON::ParserError
-          true
+        end
+
+        sig { params(filename: String).returns(T::Boolean) }
+        def self.root_override_file?(filename)
+          filename.match?(%r{(?:\A|/)(?:[^/]*_)?override\.tf\z})
+        end
+
+        sig { params(filename: String).returns(T::Boolean) }
+        def self.root_json_override_file?(filename)
+          filename.match?(%r{(?:\A|/)(?:[^/]*_)?override\.tf\.json\z})
         end
 
         sig { params(value: T.nilable(Object)).returns(T::Boolean) }
@@ -58,15 +63,15 @@ module Dependabot
           @root = root
           @parser = parser
           @visited = T.let([], T::Array[String])
-          @files = T.let([], T::Array[String])
+          @parsed_files = T.let({}, T::Hash[String, Object])
         end
 
-        sig { returns(T.nilable(T::Array[String])) }
+        sig { returns(T.nilable(T::Hash[String, Object])) }
         def config_files
           @root = File.realpath(@root)
           return unless inspect_directory(@root)
 
-          @files
+          @parsed_files
         rescue SystemCallError
           nil
         end
@@ -86,8 +91,8 @@ module Dependabot
         sig { returns(T::Array[String]) }
         attr_reader :visited
 
-        sig { returns(T::Array[String]) }
-        attr_reader :files
+        sig { returns(T::Hash[String, Object]) }
+        attr_reader :parsed_files
 
         sig { params(directory: String).returns(T::Boolean) }
         def inspect_directory(directory)
@@ -108,6 +113,7 @@ module Dependabot
           parsed = parser.call(filename, root)
           return false unless parsed
 
+          parsed_files[filename] = parsed
           sources = module_sources(parsed)
           return false unless sources
 
@@ -132,7 +138,6 @@ module Dependabot
           if directory == root
             config_files.reject! { |filename| File.basename(filename) == "zz_dependabot_override.tf" }
           end
-          files.concat(config_files)
           config_files
         end
 
@@ -198,20 +203,12 @@ module Dependabot
         def target_provider_configuration
           target = target_provider_source
           return unless target
-          return if root_module_provider_override?
-          return if module_graph_requires_normal_resolution?(target, T.must(dependency.version))
 
-          declarations = root_module_terraform_files.flat_map do |file|
-            provider_declarations(parse_hcl_file(file), file.path, target)
-          end
-          local_names = declarations.map(&:first).uniq
+          parsed_files = inspect_module_graph
+          return unless parsed_files
+          return if pinning_unsafe?(parsed_files, target)
 
-          return unless local_names.one?
-
-          local_name = local_names.first
-          return unless local_name
-
-          [local_name, declarations.filter_map(&:last).uniq]
+          provider_configuration(parsed_files, target)
         end
 
         sig { void }
@@ -237,96 +234,107 @@ module Dependabot
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :terraform_files
 
-        sig { returns(T::Array[Dependabot::DependencyFile]) }
-        def root_module_terraform_files
-          terraform_files.select do |file|
-            File.dirname(file.path) == file.directory &&
-              file.name.end_with?(".tf") &&
-              !generated_override_file?(file.name)
-          end
-        end
-
         sig { params(filename: String).returns(T::Boolean) }
         def generated_override_file?(filename)
           File.basename(filename) == "zz_dependabot_override.tf"
         end
 
-        sig { returns(T::Boolean) }
-        def root_module_provider_override?
-          root_module_terraform_files.any? do |file|
-            next false unless root_override_file?(file.name)
-
-            hcl_override_declares_providers?(file)
-          end ||
-            root_module_json_override_files.any? do |file|
-              json_override_declares_providers?(file.content)
-            end ||
-            disk_root_override_files.any? { |filename| disk_override_declares_providers?(filename) }
-        end
-
-        sig { returns(T::Array[Dependabot::DependencyFile]) }
-        def root_module_json_override_files
-          terraform_files.select do |file|
-            File.dirname(file.path) == file.directory &&
-              file.name.match?(%r{(?:\A|/)(?:[^/]*_)?override\.tf\.json\z}) &&
-              !generated_override_file?(file.name)
-          end
-        end
-
-        sig { params(filename: String).returns(T::Boolean) }
-        def root_override_file?(filename)
-          filename.match?(%r{(?:\A|/)(?:[^/]*_)?override\.tf\z})
-        end
-
-        sig { returns(T::Array[String]) }
-        def disk_root_override_files
-          Dir.glob(["*override.tf", "*override.tf.json"]).select do |filename|
-            filename.match?(/\A(?:.*_)?override\.tf(?:\.json)?\z/) && !generated_override_file?(filename)
-          end
-        end
-
-        sig { params(filename: String).returns(T::Boolean) }
-        def disk_override_declares_providers?(filename)
-          contents = File.read(filename)
-          if filename.end_with?(".json")
-            json_override_declares_providers?(contents)
-          else
-            file = Dependabot::DependencyFile.new(name: filename, content: contents)
-            hcl_override_declares_providers?(file)
-          end
-        rescue SystemCallError
-          true
-        end
-
-        sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
-        def hcl_override_declares_providers?(file)
-          parsed = parse_hcl_file(file)
-          content = file.content
-          return true if content && !content.empty? && parsed == {}
-
-          terraform_blocks(parsed, file.path).any? do |terraform_block|
-            object_hash(terraform_block, "#{file.path} terraform").key?("required_providers")
-          end
-        end
-
-        sig { params(contents: T.nilable(String)).returns(T::Boolean) }
-        def json_override_declares_providers?(contents)
-          LocalModuleGraphInspector.json_override_declares_providers?(contents)
-        end
-
-        sig { params(target: String, selected_version: String).returns(T::Boolean) }
-        def module_graph_requires_normal_resolution?(target, selected_version)
+        sig { returns(T.nilable(T::Hash[String, Object])) }
+        def inspect_module_graph
           inspector = FileUpdater::LocalModuleGraphInspector.new(
             root: Dir.pwd,
             parser: ->(filename, root) { parse_module_config(T.cast(filename, String), T.cast(root, String)) }
           )
-          config_files = inspector.config_files
-          return true unless config_files
+          parsed_files = inspector.config_files
+          return unless parsed_files
+          return parsed_files unless parsed_files.empty?
 
-          config_files.any? do |filename|
-            parsed = parse_module_config(filename, File.realpath(Dir.pwd))
-            !parsed || module_config_has_exact_constraint?(parsed, filename, target, selected_version)
+          root = File.realpath(Dir.pwd)
+          files = root_terraform_files
+          fallback_files = files.each_with_object(T.let({}, T::Hash[String, Object])) do |file, result|
+            parsed = parse_dependency_file(file)
+            next unless parsed
+
+            filename = File.expand_path(file.name.delete_prefix("/"), root)
+            result[filename] = parsed
           end
+          return unless fallback_files.length == files.length
+
+          parsed_files.merge!(fallback_files)
+          parsed_files
+        end
+
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        def root_terraform_files
+          terraform_files.select do |file|
+            File.dirname(file.path) == file.directory &&
+              file.name.end_with?(".tf", ".tf.json") &&
+              !generated_override_file?(file.name)
+          end
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(T.nilable(Object)) }
+        def parse_dependency_file(file)
+          return T.cast(JSON.parse(T.must(file.content)), Object) if file.name.end_with?(".json")
+
+          parse_hcl_file(file)
+        rescue JSON::ParserError
+          nil
+        end
+
+        sig do
+          params(parsed_files: T::Hash[String, Object], target: String, selected_version: String).returns(T::Boolean)
+        end
+        def module_graph_has_exact_constraint?(parsed_files, target, selected_version)
+          parsed_files.any? do |filename, parsed|
+            module_config_has_exact_constraint?(parsed, filename, target, selected_version)
+          end
+        end
+
+        sig { params(parsed_files: T::Hash[String, Object]).returns(T::Boolean) }
+        def root_module_provider_override?(parsed_files)
+          root = File.realpath(Dir.pwd)
+          parsed_files.any? do |filename, parsed|
+            File.dirname(filename) == root &&
+              (LocalModuleGraphInspector.root_override_file?(filename) ||
+                LocalModuleGraphInspector.root_json_override_file?(filename)) &&
+              override_file_declares_providers?(filename, parsed)
+          end
+        end
+
+        sig { params(filename: String, parsed: Object).returns(T::Boolean) }
+        def override_file_declares_providers?(filename, parsed)
+          return LocalModuleGraphInspector.json_value_declares_providers?(parsed) if filename.end_with?(".json")
+
+          terraform_blocks(parsed, filename).any? do |terraform_block|
+            object_hash(terraform_block, "#{filename} terraform").key?("required_providers")
+          end
+        end
+
+        sig { params(parsed_files: T::Hash[String, Object], target: String).returns(T::Boolean) }
+        def pinning_unsafe?(parsed_files, target)
+          root_module_provider_override?(parsed_files) ||
+            module_graph_has_exact_constraint?(parsed_files, target, T.must(dependency.version))
+        end
+
+        sig do
+          params(parsed_files: T::Hash[String, Object], target: String).returns(T.nilable([String, T::Array[String]]))
+        end
+        def provider_configuration(parsed_files, target)
+          root = File.realpath(Dir.pwd)
+          declarations = parsed_files.flat_map do |filename, parsed|
+            next [] unless File.dirname(filename) == root && filename.end_with?(".tf")
+            next [] if generated_override_file?(filename)
+
+            provider_declarations(parsed, filename, target)
+          end
+          local_names = declarations.map(&:first).uniq
+          return unless local_names.one?
+
+          local_name = local_names.first
+          return unless local_name
+
+          [local_name, declarations.filter_map(&:last).uniq]
         end
 
         sig { params(filename: String, checkout_root: String).returns(T.nilable(Object)) }
@@ -336,8 +344,7 @@ module Dependabot
           return {} if contents.strip.empty?
 
           relative_path = Pathname.new(filename).relative_path_from(Pathname.new(checkout_root)).to_path
-          parsed = parse_hcl_file(Dependabot::DependencyFile.new(name: relative_path, content: contents))
-          parsed unless parsed == {}
+          parse_hcl_file(Dependabot::DependencyFile.new(name: relative_path, content: contents))
         rescue SystemCallError, JSON::ParserError
           nil
         end
@@ -416,7 +423,8 @@ module Dependabot
         sig { returns(T::Array[String]) }
         def collect_provider_sources_from_files
           terraform_files.flat_map do |file|
-            provider_sources(parse_hcl_file(file), file.path)
+            parsed = parse_hcl_file(file)
+            provider_sources(parsed.nil? ? {} : parsed, file.path)
           end.uniq
         end
 
@@ -527,7 +535,7 @@ module Dependabot
           end
         end
 
-        sig { params(file: Dependabot::DependencyFile).returns(Object) }
+        sig { params(file: Dependabot::DependencyFile).returns(T.nilable(Object)) }
         def parse_hcl_file(file)
           return {} unless file.content
 
@@ -535,12 +543,12 @@ module Dependabot
             File.write("tmp.tf", file.content)
             command = "#{terraform_hcl2_parser_path} < tmp.tf"
             stdout, _stderr, process = Open3.capture3(command)
-            return {} unless process.success?
+            return unless process.success?
 
             T.cast(JSON.parse(stdout), Object)
           end
         rescue StandardError
-          {}
+          nil
         end
 
         sig { params(provider_sources: T::Array[String]).returns(String) }

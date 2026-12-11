@@ -1663,6 +1663,54 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             end
           end
 
+          context "when a local module contains a comment-only Terraform file" do
+            let(:versions_tf_override) { base_versions_tf }
+            let(:repo_contents_path) do
+              path = super()
+              File.write(File.join(path, "main.tf"), %(module "child" { source = "./modules/child" }))
+              child_path = File.join(path, "modules/child")
+              FileUtils.mkdir_p(child_path)
+              File.write(File.join(child_path, "outputs.tf"), "# Outputs are defined in the root module.\n")
+              system("git", "-C", path, "add", "main.tf", "modules/child/outputs.tf")
+              system(
+                "git",
+                "-C",
+                path,
+                "-c",
+                "user.name=Dependabot",
+                "-c",
+                "user.email=dependabot@example.com",
+                "commit",
+                "--quiet",
+                "-m",
+                "Add comment-only child config"
+              )
+              path
+            end
+
+            it "still pins the selected provider version" do
+              original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
+              override_seen = []
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                   **kwargs|
+                if command.start_with?("terraform providers lock")
+                  override_seen << File.exist?("zz_dependabot_override.tf")
+                  File.write(
+                    ".terraform.lock.hcl",
+                    original_lockfile.sub('version     = "3.37.0"', 'version     = "3.45.0"')
+                  )
+                  ""
+                else
+                  original.call(command, **kwargs)
+                end
+              end
+
+              updated_dependency_files
+
+              expect(override_seen).to eq([true])
+            end
+          end
+
           context "when a module call uses a non-local source" do
             let(:versions_tf_override) { base_versions_tf }
             let(:repo_contents_path) do
