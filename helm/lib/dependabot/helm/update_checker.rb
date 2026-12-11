@@ -25,6 +25,11 @@ module Dependabot
     class UpdateChecker < Dependabot::UpdateCheckers::Base # rubocop:disable Metrics/ClassLength
       extend T::Sig
 
+      class OciTagScanResult < T::Struct
+        const :version, T.nilable(Gem::Version)
+        const :stop_index_fallback, T::Boolean
+      end
+
       MAX_OCI_TAGS_TO_CHECK = 20
 
       require_relative "update_checker/latest_version_resolver"
@@ -400,8 +405,11 @@ module Dependabot
         releases = fetch_releases_with_helm_cli(chart_name, repo_name, repo_url)
         return releases if releases
 
-        tag = fetch_latest_oci_tag(chart_name, repo_url) if repo_url&.start_with?("oci://")
-        return tag if tag
+        if repo_url&.start_with?("oci://")
+          oci_result = fetch_latest_oci_tag(chart_name, repo_url)
+          return oci_result.version if oci_result.version
+          return nil if oci_result.stop_index_fallback
+        end
 
         from_index = fetch_releases_from_index(chart_name, repo_url)
         return from_index if from_index
@@ -414,10 +422,10 @@ module Dependabot
         nil
       end
 
-      sig { params(chart_name: String, repo_url: String).returns(T.nilable(Gem::Version)) }
+      sig { params(chart_name: String, repo_url: String).returns(OciTagScanResult) }
       def fetch_latest_oci_tag(chart_name, repo_url)
         tags = fetch_oci_tags(chart_name, repo_url)
-        return nil unless tags && !tags.empty?
+        return OciTagScanResult.new(version: nil, stop_index_fallback: false) unless tags && !tags.empty?
 
         oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
         valid_tags = filter_valid_versions(tags)
@@ -430,22 +438,27 @@ module Dependabot
             tags_with_release_date
           )
         end
-        return nil if valid_tags.empty?
+        return OciTagScanResult.new(version: nil, stop_index_fallback: false) if valid_tags.empty?
 
-        highest_tag = valid_tags.find do |tag|
+        highest_tag = find_latest_oci_chart_tag(oci_repo, valid_tags)
+        unless highest_tag
+          Dependabot.logger.debug("No Helm chart found among the #{MAX_OCI_TAGS_TO_CHECK} newest OCI tags")
+          return OciTagScanResult.new(version: nil, stop_index_fallback: true)
+        end
+
+        Dependabot.logger.info("Highest valid OCI tag for #{chart_name} is #{highest_tag}")
+        OciTagScanResult.new(version: version_class.new(highest_tag), stop_index_fallback: true)
+      end
+
+      sig { params(oci_repo: String, valid_tags: T::Array[String]).returns(T.nilable(String)) }
+      def find_latest_oci_chart_tag(oci_repo, valid_tags)
+        valid_tags.find do |tag|
           manifest = fetch_oci_manifest(oci_repo, tag)
           parsed = JSON.parse(manifest)
           next false if parsed["manifests"].is_a?(Array) || parsed["blobs"].is_a?(Array)
 
           parsed.dig("config", "mediaType") == "application/vnd.cncf.helm.config.v1+json"
         end
-        unless highest_tag
-          Dependabot.logger.debug("No Helm chart found among the #{MAX_OCI_TAGS_TO_CHECK} newest OCI tags")
-          return nil
-        end
-
-        Dependabot.logger.info("Highest valid OCI tag for #{chart_name} is #{highest_tag}")
-        version_class.new(highest_tag)
       end
 
       sig { params(chart_name: String, repo_url: String).returns(T.nilable(T::Array[String])) }
@@ -467,10 +480,20 @@ module Dependabot
 
       sig { params(repo_url: String, tag: String).returns(String) }
       def fetch_oci_manifest(repo_url, tag)
-        @oci_manifest_responses ||= T.let({}, T.nilable(T::Hash[String, String]))
+        @oci_manifest_responses ||= T.let({}, T.nilable(T::Hash[String, T.any(String, StandardError)]))
         cache = @oci_manifest_responses
         oci_tag = tag.tr("+", "_")
-        cache["#{repo_url}:#{oci_tag}"] ||= Helpers.fetch_tags_with_release_date_using_oci(repo_url, oci_tag)
+        cache_key = "#{repo_url}:#{oci_tag}"
+        cached_response = cache[cache_key]
+        raise cached_response if cached_response.is_a?(StandardError)
+        return cached_response if cached_response.is_a?(String)
+
+        begin
+          cache[cache_key] = Helpers.fetch_tags_with_release_date_using_oci(repo_url, oci_tag)
+        rescue StandardError => e
+          cache[cache_key] = e
+          raise
+        end
       end
 
       sig { params(repo_url: T.nilable(String)).returns(T.nilable(String)) }

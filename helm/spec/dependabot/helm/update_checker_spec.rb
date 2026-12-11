@@ -414,6 +414,46 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
           expect(Dependabot::Helm::Helpers)
             .to have_received(:fetch_tags_with_release_date_using_oci).exactly(2).times
         end
+
+        context "when a non-chart image has no release date" do
+          let(:image_manifest) do
+            { config: { mediaType: "application/vnd.docker.container.image.v1+json" } }.to_json
+          end
+          let(:chart_manifest) do
+            {
+              config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+              annotations: { "org.opencontainers.image.created" => (Time.now + 1).utc.iso8601 }
+            }.to_json
+          end
+
+          before do
+            stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml").to_return(status: 404)
+          end
+
+          it "does not allow the non-chart tag to bypass cooldown for charts" do
+            expect(latest_version).to be_nil
+          end
+        end
+
+        context "when manifest fetches fail for a long tag list" do
+          before do
+            tags = (1..171).map { |number| "1.9.#{number}" }
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return(tags.join("\n"))
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", anything)
+              .and_raise(
+                Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "unauthorized", error_context: {})
+              )
+          end
+
+          it "does not retry failed manifest requests" do
+            expect { latest_version }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
+            expect(Dependabot::Helm::Helpers)
+              .to have_received(:fetch_tags_with_release_date_using_oci).exactly(20).times
+          end
+        end
       end
 
       context "when fetching the highest manifest fails" do
@@ -443,12 +483,18 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
 
       context "when every newer tag is a non-chart artifact" do
         let(:chart_manifest) { image_manifest }
-
-        before do
-          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml").to_return(status: 404)
+        let(:image_manifest) do
+          { config: { mediaType: "application/vnd.docker.container.image.v1+json" } }.to_json
         end
 
-        it { is_expected.to be_nil }
+        before do
+          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml")
+            .to_return(status: 200, body: { entries: { karpenter: [{ version: "2.0.0" }] } }.to_yaml)
+        end
+
+        it "does not use the index after exhausting non-chart OCI tags" do
+          expect(latest_version).to be_nil
+        end
       end
 
       context "when the OCI repository has more than 20 candidate tags" do
@@ -878,7 +924,9 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
       before do
         allow(checker).to receive(:fetch_latest_oci_tag)
           .with(dependency_name, repo_url)
-          .and_return(nil)
+          .and_return(
+            Dependabot::Helm::UpdateChecker::OciTagScanResult.new(version: nil, stop_index_fallback: false)
+          )
       end
 
       let(:repo_url) { "oci://charts.bitnami.com/bitnami" }
