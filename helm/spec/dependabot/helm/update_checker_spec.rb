@@ -824,6 +824,26 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
       end
     end
 
+    context "with v-prefixed upper bounds" do
+      let(:latest) { Dependabot::Helm::ImageTag.new("v2.5.0") }
+
+      context "when used in a comparator range" do
+        let(:version) { ">=v1.0.0 <v2.0.0" }
+
+        it "widens the upper bound and preserves its prefix" do
+          expect(checker.updated_requirements.first[:requirement]).to eq(">=v1.0.0 <v3.0.0")
+        end
+      end
+
+      context "when used in a hyphen range" do
+        let(:version) { "v1.0.0 - v2.0.0" }
+
+        it "widens the upper bound and preserves its prefix" do
+          expect(checker.updated_requirements.first[:requirement]).to eq("v1.0.0 - v3.0.0")
+        end
+      end
+    end
+
     context "with the default strategy (increase) and an in-range comparator range" do
       # Regression: the updater leaves a comparator range untouched when the
       # latest version already satisfies it, so can_update? must not report an
