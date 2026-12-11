@@ -1145,6 +1145,18 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_chart_version).to eq(Dependabot::Helm::Version.new("20.11.3"))
       end
 
+      context "when the index only has an older prerelease than the current version" do
+        let(:version) { "1.9.0-beta10" }
+        let(:index_content) do
+          { "entries" => { "redis" => [{ "version" => "1.9.0-beta2" }] } }.to_yaml
+        end
+
+        it "does not treat the older prerelease as a stable update" do
+          expect(latest_chart_version).to be_nil
+          expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+        end
+      end
+
       context "when the request returns a string" do
         before do
           stub_request(:get, "#{repo_url}/index.yaml")

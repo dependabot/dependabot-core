@@ -284,8 +284,8 @@ module Dependabot
         # Compare against current_version (the anchored floor) rather than
         # dependency.version: for a range constraint (">=1.0.0 <2.0.0") the raw
         # version string isn't a single parseable version.
-        newer = releases.select do |release|
-          chart_version_is_newer?(T.cast(release["version"], String))
+        newer = releases.reject do |release|
+          version_class.new(T.cast(release["version"], String)) <= current_version
         end
         filtered = newer.reject do |release|
           release_version = version_class.new(T.cast(release["version"], String))
@@ -349,12 +349,18 @@ module Dependabot
 
       sig { params(requirements_to_unlock: T.nilable(Symbol)).returns(T::Boolean) }
       def version_can_update?(requirements_to_unlock:)
-        return false unless latest_version
+        latest = latest_version
+        return false unless latest
         # Non-chart deps (docker images) keep the base behavior — including its
         # nilable current_version handling.
         return super unless dependency_type == :helm_chart
 
-        return false unless chart_version_is_newer?(latest_version.to_s)
+        newer = if latest.is_a?(ImageTag)
+                  chart_version_is_newer?(latest.to_s)
+                else
+                  version_class.new(latest.to_s) > T.must(current_version)
+                end
+        return false unless newer
 
         # For a chart dependency, an "update" means the authored Chart.yaml
         # constraint actually changes. The RequirementsUpdater deliberately
@@ -491,7 +497,7 @@ module Dependabot
           next unless helm_chart_manifest?(parsed)
 
           chart_tags << tag
-          valid_chart_tags = filter_valid_versions(chart_tags)
+          valid_chart_tags = filter_valid_oci_chart_versions(chart_tags)
           next unless valid_chart_tags.include?(tag)
 
           next if chart_in_cooldown?(parsed)
@@ -505,7 +511,7 @@ module Dependabot
           return OciTagScanResult.new(version: nil, stop_index_fallback: true)
         end
 
-        valid_chart_tags = filter_valid_versions(chart_tags)
+        valid_chart_tags = filter_valid_oci_chart_versions(chart_tags)
         return OciTagScanResult.new(version: nil, stop_index_fallback: false) if valid_chart_tags.empty?
 
         OciTagScanResult.new(version: nil, stop_index_fallback: true)
@@ -724,6 +730,17 @@ module Dependabot
 
       sig { params(all_versions: T::Array[String]).returns(T::Array[String]) }
       def filter_valid_versions(all_versions)
+        newer = all_versions.reject { |version| version_class.new(version) <= current_version }
+        filtered = newer.reject do |version|
+          helm_ignore_requirements.any? { |r| r.satisfied_by?(version_class.new(version)) }
+        end
+
+        record_ignore_outcome(newer: newer.any?, surviving: filtered.any?)
+        filtered
+      end
+
+      sig { params(all_versions: T::Array[String]).returns(T::Array[String]) }
+      def filter_valid_oci_chart_versions(all_versions)
         newer = all_versions.select { |version| chart_version_is_newer?(version) }
         filtered = newer.reject do |version|
           helm_ignore_requirements.any? { |r| r.satisfied_by?(version_class.new(version)) }
