@@ -429,7 +429,7 @@ module Dependabot
 
         oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
         valid_tags = filter_valid_versions(tags)
-        valid_tags = valid_tags.sort_by { |tag| version_class.new(tag) }.reverse.take(MAX_OCI_TAGS_TO_CHECK)
+        valid_tags = sort_versions_descending(valid_tags).take(MAX_OCI_TAGS_TO_CHECK)
         if cooldown_enabled?
           # Filter out versions that are in cooldown period
           tags_with_release_date = fetch_tags_with_release_date_using_oci(valid_tags, oci_repo)
@@ -459,6 +459,14 @@ module Dependabot
 
           parsed.dig("config", "mediaType") == "application/vnd.cncf.helm.config.v1+json"
         end
+      end
+
+      sig { params(versions: T::Array[String]).returns(T::Array[String]) }
+      def sort_versions_descending(versions)
+        versions.each_with_index
+                .sort_by { |version, index| [version_class.new(version), -index] }
+                .reverse
+                .map { |version, _index| version }
       end
 
       sig { params(chart_name: String, repo_url: String).returns(T.nilable(T::Array[String])) }

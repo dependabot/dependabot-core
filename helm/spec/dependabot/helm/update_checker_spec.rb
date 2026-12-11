@@ -381,6 +381,26 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
       end
 
+      context "when candidate tags compare equally" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.8.3-beta.1\n1.8.3-beta.2")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3-beta.1").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3-beta.2").and_return(chart_manifest)
+        end
+
+        it "preserves registry order when parsed versions compare equally" do
+          latest_version
+
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3-beta.1")
+        end
+      end
+
       context "when the highest tag is a manifest list" do
         let(:image_manifest) { { schemaVersion: 2, manifests: [] }.to_json }
 
