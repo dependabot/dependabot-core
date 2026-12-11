@@ -126,13 +126,27 @@ module Dependabot
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
         def json_override_declares_providers?(file)
-          parsed = T.cast(JSON.parse(T.must(file.content)), Object)
-          return false unless parsed.is_a?(Hash)
+          return true unless file.content
 
-          terraform = T.cast(parsed.fetch("terraform", nil), Object)
-          terraform.is_a?(Hash) && terraform.key?("required_providers")
+          parsed = T.cast(JSON.parse(T.must(file.content)), Object)
+          return true unless parsed.is_a?(Hash)
+
+          contains_required_providers?(T.cast(parsed.fetch("terraform", nil), Object))
         rescue JSON::ParserError
-          false
+          true
+        end
+
+        sig { params(value: T.nilable(Object)).returns(T::Boolean) }
+        def contains_required_providers?(value)
+          case value
+          when Hash
+            value.key?("required_providers") ||
+              value.values.any? { |entry| contains_required_providers?(T.cast(entry, T.nilable(Object))) }
+          when Array
+            value.any? { |entry| contains_required_providers?(T.cast(entry, T.nilable(Object))) }
+          else
+            false
+          end
         end
 
         sig { returns(T::Array[String]) }

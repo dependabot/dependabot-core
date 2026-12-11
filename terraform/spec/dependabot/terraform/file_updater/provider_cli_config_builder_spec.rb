@@ -546,6 +546,38 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
       it "does not resolve a pin through the overridden provider names" do
         expect(builder.target_provider_configuration).to be_nil
       end
+
+      context "when the terraform block is an array" do
+        let(:terraform_files) do
+          super().tap do |files|
+            T.must(files.last).content = '{"terraform":[{"required_providers":{"aws":{}}}]}'
+          end
+        end
+
+        it "does not resolve a pin" do
+          expect(builder.target_provider_configuration).to be_nil
+        end
+      end
+
+      context "when the JSON cannot be parsed" do
+        let(:terraform_files) do
+          super().tap { |files| T.must(files.last).content = '{"terraform":' }
+        end
+
+        it "does not resolve a pin" do
+          expect(builder.target_provider_configuration).to be_nil
+        end
+      end
+
+      context "when the override has no provider declarations" do
+        let(:terraform_files) do
+          super().tap { |files| T.must(files.last).content = '{"terraform":{"required_version":">= 1.0"}}' }
+        end
+
+        it "keeps the pin available" do
+          expect(builder.target_provider_configuration).to eq(["aws", [">= 3.0"]])
+        end
+      end
     end
   end
 

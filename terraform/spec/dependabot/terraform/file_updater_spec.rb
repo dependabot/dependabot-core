@@ -6,6 +6,8 @@
 require "spec_helper"
 require "dependabot/dependency"
 require "dependabot/dependency_file"
+require "dependabot/terraform/file_fetcher"
+require "dependabot/terraform/file_parser"
 require "dependabot/terraform/file_updater"
 require_common_spec "file_updaters/shared_examples_for_file_updaters"
 
@@ -1225,16 +1227,41 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         end
 
         context "when a root JSON override declares required providers" do
+          let(:source) { Dependabot::Source.new(provider: "github", repo: "gocardless/bump", directory: "/") }
+          let(:override_contents) do
+            '{"terraform":{"required_providers":{"aws":{"source":"hashicorp/aws",' \
+              '"version":">= 3.37.0, != 3.42.0, < 3.46.0"}}}}'
+          end
+          let(:repo_contents_path) do
+            path = super()
+            File.write(File.join(path, "z_override.tf.json"), override_contents)
+            system("git", "-C", path, "add", "z_override.tf.json")
+            system(
+              "git",
+              "-C",
+              path,
+              "-c",
+              "user.name=Dependabot",
+              "-c",
+              "user.email=dependabot@example.com",
+              "commit",
+              "--quiet",
+              "-m",
+              "Add JSON override"
+            )
+            path
+          end
           let(:files) do
-            super() + [
-              Dependabot::DependencyFile.new(
-                name: "z_override.tf.json",
-                content: '{"terraform":{"required_providers":{"aws":{"source":"hashicorp/random"}}}}'
-              )
-            ]
+            Dependabot::Terraform::FileFetcher.new(
+              source: source, credentials: [], repo_contents_path: repo_contents_path
+            ).files
           end
 
-          it "uses normal lock resolution without generating a pin override" do
+          it "parses the project and uses normal lock resolution without generating a pin override" do
+            parsed = Dependabot::Terraform::FileParser.new(dependency_files: files, source: source).parse
+            expect(parsed.map(&:name)).to include("hashicorp/aws")
+            expect(files.map(&:name)).to include("z_override.tf.json")
+
             override_contents_seen = []
             allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
                                                                                                  **kwargs|
