@@ -36,6 +36,10 @@ module Dependabot
       end
 
       MAX_OCI_TAGS_TO_CHECK = 20
+      OCI_MANIFEST_MEDIA_TYPES = %w(
+        application/vnd.oci.image.manifest.v1+json
+        application/vnd.docker.distribution.manifest.v2+json
+      ).freeze
       OCI_TAG_VERSION = /
         \A
         [vV]?
@@ -149,7 +153,8 @@ module Dependabot
       def chart_prerelease_anchor
         anchor_segments = T.must(current_version).segments
         prerelease_versions = chart_constraints.flat_map do |constraint|
-          constraint.gsub(/\+[^,\s|]+/, "").scan(OCI_PRERELEASE_VERSION)
+          scan = constraint.gsub(/\+[^,\s|]+/, "").scan(OCI_PRERELEASE_VERSION)
+          T.cast(scan, T::Array[String])
         end
 
         prerelease_versions
@@ -355,7 +360,7 @@ module Dependabot
         return super unless dependency_type == :helm_chart
 
         newer = if latest.is_a?(ImageTag)
-                  chart_version_is_newer?(latest.to_s)
+                  chart_version_is_newer?(T.must(latest.to_s))
                 else
                   version_class.new(latest.to_s) > T.must(current_version)
                 end
@@ -523,6 +528,9 @@ module Dependabot
         return false if parsed["manifests"].is_a?(Array)
         return false if parsed["blobs"].is_a?(Array)
 
+        manifest_media_type = parsed["mediaType"]
+        return false if manifest_media_type && !OCI_MANIFEST_MEDIA_TYPES.include?(manifest_media_type)
+
         config = parsed["config"]
         return false unless config.is_a?(Hash)
 
@@ -624,10 +632,11 @@ module Dependabot
         release_segments = T.let([], T::Array[Integer])
         prerelease = T.let([], T::Array[T.any(Integer, String)])
         oci_tag_sort_version(tag).segments.each do |segment|
-          if prerelease.empty? && segment.is_a?(Integer)
-            release_segments << segment
+          identifier = segment.to_s
+          if prerelease.empty? && identifier.match?(/\A\d+\z/)
+            release_segments << identifier.to_i
           else
-            prerelease << segment
+            prerelease << (identifier.match?(/\A\d+\z/) ? identifier.to_i : identifier)
           end
         end
         OciTagVersion.new(

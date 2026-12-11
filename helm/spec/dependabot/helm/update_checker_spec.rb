@@ -655,6 +655,18 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
       end
 
+      context "when the highest tag has an unknown manifest media type" do
+        let(:image_manifest) do
+          {
+            schemaVersion: 2,
+            mediaType: "application/example.unknown",
+            config: { mediaType: "application/vnd.cncf.helm.config.v1+json" }
+          }.to_json
+        end
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
+      end
+
       context "when the date-style tag is a chart" do
         let(:image_manifest) { chart_manifest }
 
