@@ -136,6 +136,7 @@ module Dependabot
             f_content = target_file.binary? ? File.binread(target_path) : File.read(target_path)
             updated_target = target_file.dup
             updated_target.content = updated_target.binary? ? Base64.encode64(f_content) : f_content
+            updated_target.mode ||= target_file_mode(file, real_path)
             files[T.must(files.index(target_file))] = updated_target
           end
 
@@ -193,8 +194,7 @@ module Dependabot
           def build_target_file(file, real_path)
             source_directory = file.directory == "/" ? "." : file.directory.delete_prefix("/")
             target_name = Pathname.new(real_path).relative_path_from(Pathname.new(source_directory)).to_path
-            mode = target_file_mode(real_path)
-            mode ||= file.mode if file.mode == Dependabot::DependencyFile::Mode::EXECUTABLE
+            mode = target_file_mode(file, real_path)
 
             Dependabot::DependencyFile.new(
               name: target_name,
@@ -205,8 +205,20 @@ module Dependabot
             )
           end
 
+          sig do
+            params(file: Dependabot::DependencyFile, real_path: String)
+              .returns(T.nilable(String))
+          end
+          def target_file_mode(file, real_path)
+            repository_mode = repository_target_file_mode(real_path)
+            return repository_mode unless repository_mode.nil?
+            return unless file.mode == Dependabot::DependencyFile::Mode::EXECUTABLE
+
+            file.mode
+          end
+
           sig { params(real_path: String).returns(T.nilable(String)) }
-          def target_file_mode(real_path)
+          def repository_target_file_mode(real_path)
             return unless @repo_contents_path
 
             path = File.join(@repo_contents_path, real_path)
