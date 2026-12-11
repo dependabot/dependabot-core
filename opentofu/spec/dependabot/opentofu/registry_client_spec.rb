@@ -66,6 +66,100 @@ RSpec.describe Dependabot::Opentofu::RegistryClient do
     expect(response).to contain_exactly(Gem::Version.new("3.42.0"), Gem::Version.new("3.41.0"))
   end
 
+  describe "#all_provider_versions" do
+    sig { returns(String) }
+    let(:versions_url) { "https://registry.opentofu.org/v1/providers/hashicorp/aws/versions" }
+
+    before do
+      stub_request(:get, "https://registry.opentofu.org/.well-known/terraform.json")
+        .and_return(body: { "providers.v1": "/v1/providers/" }.to_json)
+    end
+
+    it "rejects malformed provider version values with field context" do
+      [{ private: "raw-version-value" }, false, 1.25, ["raw-version-value"]].each do |version|
+        stub_request(:get, versions_url).and_return(
+          body: { versions: [{ version: "1.0.0" }, { version: version }] }.to_json
+        )
+
+        expect { client.all_provider_versions(identifier: "hashicorp/aws") }
+          .to raise_error(TypeError, /provider.*versions\[1\]\.version.*string, integer, or null/i) do |error|
+            expect(error.message).not_to include("raw-version-value")
+          end
+      end
+    end
+
+    it "preserves integer versions, original text, order and duplicates" do
+      stub_request(:get, versions_url).and_return(
+        body: {
+          versions: [
+            { version: "v1.2.3+backport-1", protocols: false },
+            { version: 2 },
+            { version: " 0.9.0 " },
+            { version: "v1.2.3+backport-1" }
+          ]
+        }.to_json
+      )
+
+      expect(client.all_provider_versions(identifier: "hashicorp/aws").map(&:to_s))
+        .to eq(["v1.2.3+backport-1", "2", " 0.9.0 ", "v1.2.3+backport-1"])
+    end
+
+    it "preserves empty array and object version collections" do
+      stub_request(:get, versions_url).and_return(
+        { body: { versions: [] }.to_json },
+        { body: { versions: {} }.to_json }
+      )
+
+      2.times { expect(client.all_provider_versions(identifier: "hashicorp/aws")).to eq([]) }
+    end
+
+    it "rejects malformed version collections without treating them as empty" do
+      [nil, "invalid", { first: { version: "1.0.0" } }].each do |versions|
+        stub_request(:get, versions_url).and_return(body: { versions: versions }.to_json)
+
+        expect { client.all_provider_versions(identifier: "hashicorp/aws") }
+          .to raise_error(TypeError, /provider.*versions must be an array/i)
+      end
+    end
+
+    it "identifies non-object provider responses and version entries" do
+      {
+        "[]" => /provider versions response must be an object/i,
+        '{"versions":["invalid"]}' => /provider.*versions\[0\] must be an object/i
+      }.each do |body, message|
+        stub_request(:get, versions_url).and_return(body: body)
+
+        expect { client.all_provider_versions(identifier: "hashicorp/aws") }.to raise_error(TypeError, message)
+      end
+    end
+
+    it "preserves missing-field errors" do
+      stub_request(:get, versions_url).and_return(
+        { body: "{}" },
+        { body: { versions: [{}] }.to_json }
+      )
+
+      2.times { expect { client.all_provider_versions(identifier: "hashicorp/aws") }.to raise_error(KeyError) }
+    end
+
+    it "preserves version-construction errors before reading later entries" do
+      [nil, "", "invalid"].each do |version|
+        stub_request(:get, versions_url).and_return(
+          body: { versions: [{ version: version }, { version: false }] }.to_json
+        )
+
+        expect { client.all_provider_versions(identifier: "hashicorp/aws") }
+          .to raise_error(ArgumentError, /Malformed version number string/)
+      end
+    end
+
+    it "preserves JSON errors for invalid and empty bodies" do
+      stub_request(:get, versions_url).and_return({ body: "{" }, { body: "" })
+
+      2.times { expect { client.all_provider_versions(identifier: "hashicorp/aws") }.to raise_error(JSON::ParserError) }
+    end
+  end
+
   it "raises an error when the registry does not support the provider API" do
     hostname = "registry.example.org"
     stub_request(:get, "https://#{hostname}/.well-known/terraform.json").and_return(
