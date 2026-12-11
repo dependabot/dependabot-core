@@ -164,6 +164,18 @@ RSpec.describe Dependabot::MetadataFinders::Base::ReleaseFinder do
               expect(WebMock).to have_requested(:get, github_url).once
             end
 
+            context "when the release is a draft" do
+              let(:github_response) do
+                releases = JSON.parse(fixture("github", "business_releases.json"))
+                releases.each { |r| r["draft"] = true if r["tag_name"] == "v1.8.0" }
+                releases.to_json
+              end
+
+              it "doesn't include it" do
+                expect(releases_text.to_s).not_to include("TARGET holiday")
+              end
+            end
+
             context "with git tags" do
               let(:dependency) do
                 Dependabot::Dependency.new(

@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "json"
@@ -33,7 +33,7 @@ module Dependabot
         sig { returns(Dependabot::Dependency) }
         attr_reader :dependency
 
-        sig { returns(T::Array[T.untyped]) }
+        sig { returns(T::Array[Dependabot::Credential]) }
         attr_reader :credentials
 
         sig { returns(T.nilable(T::Array[Dependabot::Package::PackageRelease])) }
@@ -58,6 +58,9 @@ module Dependabot
         end
 
         private
+
+        ObjectHash = T.type_alias { T::Hash[String, Object] }
+        private_constant :ObjectHash
 
         sig { returns(T::Array[GitTagWithDetail]) }
         def fetch_latest_tag_info
@@ -89,18 +92,12 @@ module Dependabot
               while parsed_results.length < TARGET_COMMITS_TO_FETCH
                 max_len = Dependabot::GitMetadataFetcher::MAX_COMMITS_PER_PAGE
                 max_len -= 1 unless sha.nil?
-                commits = get_commits(client, sha)
-                break if commits.empty?
-
-                commits.each do |commit|
-                  sha = commit["sha"]
-                  parsed_results << GitTagWithDetail.new(
-                    tag: sha,
-                    release_date: commit["commit"]["committer"]["date"]
-                  )
+                count = each_commit(client, sha) do |commit|
+                  sha = commit.tag
+                  parsed_results << commit
                   throw :found if sha == dependency.version
                 end
-                break if commits.length < max_len
+                break if count < max_len
               end
             end
             parsed_results
@@ -125,7 +122,7 @@ module Dependabot
 
         sig { returns(T::Hash[String, T::Array[String]]) }
         def build_sha_to_tags
-          build_client.tags.each_with_object({}) do |tag, sha_to_tags|
+          build_client.tags.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |tag, sha_to_tags|
             (sha_to_tags[tag.commit_sha] ||= []) << tag.name
           end
         end
@@ -133,10 +130,11 @@ module Dependabot
         sig do
           params(
             client: Dependabot::GitCommitChecker,
-            sha: T.nilable(String)
-          ).returns(T::Array[T::Hash[String, T.untyped]])
+            sha: T.nilable(String),
+            _block: T.proc.params(commit: GitTagWithDetail).void
+          ).returns(Integer)
         end
-        def get_commits(client, sha)
+        def each_commit(client, sha, &_block)
           response = sha.nil? ? client.ref_details_for_pinned_ref : client.ref_details(sha)
 
           unless response.status == 200
@@ -146,10 +144,50 @@ module Dependabot
             )
           end
 
-          return [] unless response.status == 200
+          return 0 unless response.status == 200
 
-          commits = JSON.parse(response.body)
-          sha.nil? || commits.empty? ? commits : commits[1..]
+          values = T.cast(JSON.parse(response.body), Object)
+          raise TypeError, "Git submodule commit response must be an array" unless values.is_a?(Array)
+
+          offset = sha.nil? ? 0 : 1
+          commits = values.drop(offset)
+          commits.each_with_index do |entry, index|
+            yield commit_details(T.cast(entry, Object), index + offset)
+          end
+          commits.length
+        end
+
+        sig { params(value: Object, index: Integer).returns(GitTagWithDetail) }
+        def commit_details(value, index)
+          context = "Git submodule commits[#{index}]"
+          fields = object_hash(value, context)
+          details = object_hash(fields["commit"], "#{context}.commit")
+          committer = object_hash(details["committer"], "#{context}.commit.committer")
+          date = committer["date"]
+
+          GitTagWithDetail.new(
+            tag: string_value(fields["sha"], "#{context}.sha"),
+            release_date: date.nil? ? nil : string_value(date, "#{context}.commit.committer.date")
+          )
+        end
+
+        sig { params(value: Object, context: String).returns(ObjectHash) }
+        def object_hash(value, context)
+          raise TypeError, "#{context} must be an object" unless value.is_a?(Hash)
+
+          value.to_h do |raw_key, raw_value|
+            key = T.cast(raw_key, Object)
+            raise TypeError, "#{context} keys must be strings" unless key.is_a?(String)
+
+            [key, T.cast(raw_value, Object)]
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(String) }
+        def string_value(value, context)
+          return value if value.is_a?(String)
+
+          raise TypeError, "#{context} must be a string"
         end
 
         sig do

@@ -8,8 +8,146 @@ require "dependabot/npm_and_yarn/file_parser"
 require "dependabot/npm_and_yarn/helpers"
 require "dependabot/shared_helpers"
 require_relative "../../support/corepack_registry"
+require_relative "../../support/node_runtime"
 
 RSpec.describe Dependabot::NpmAndYarn::Helpers do
+  context "with a selected Node runtime" do
+    before do
+      manager = Dependabot::NpmAndYarn::NodeVersionManager.new(["26.x"], preferred_requirement: nil)
+      allow(ENV).to receive(:key?).and_call_original
+      allow(ENV).to receive(:key?).with("NVM_DIR").and_return(true)
+      allow(manager).to receive(:bin_directory).and_return("/home/dependabot/.nvm/versions/node/v26.0.0/bin")
+      allow(Dependabot::NpmAndYarn::NodeVersionManager).to receive(:new)
+        .with(["26.x"], preferred_requirement: nil).and_return(manager)
+      described_class.dependency_files = [
+        Dependabot::DependencyFile.new(
+          name: "package.json", content: '{"devEngines":{"runtime":{"name":"node","version":"26.x"}}}'
+        )
+      ]
+      allow(described_class).to receive(:setup_yarn_berry)
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_return("26.0.0")
+    end
+
+    it "passes the selected runtime and existing environment to every package-manager command" do
+      env = { "CUSTOM_VAR" => "preserved", "PATH" => "/custom/bin" }
+      selected_env = env.merge(
+        "PATH" => "/opt/node-tools:/home/dependabot/.nvm/versions/node/v26.0.0/bin:/custom/bin",
+        "DEPENDABOT_PROJECT_NODE" => "/home/dependabot/.nvm/versions/node/v26.0.0/bin/node"
+      )
+
+      described_class.run_npm_command("-v", env: env)
+      described_class.run_pnpm_command("-v", env: env)
+      described_class.run_yarn_command("-v", env: env)
+      described_class.npm_version_selector = "11"
+      described_class.run_npm_command("-v", env: env)
+
+      expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+        .with("npm -v", fingerprint: "npm -v", output_observer: kind_of(Proc), env: selected_env)
+      expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+        .with("pnpm -v", fingerprint: "pnpm -v", env: selected_env)
+      expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+        .with("yarn -v", fingerprint: "yarn -v", env: selected_env, stderr_to_stdout: true)
+      expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+        .with("corepack npm@11 -v",
+              fingerprint: "corepack npm@11 -v",
+              output_observer: kind_of(Proc),
+              env: selected_env)
+      expect(env).to eq("CUSTOM_VAR" => "preserved", "PATH" => "/custom/bin")
+    end
+
+    it "reports the selected Node version without changing the native-helper environment" do
+      inherited_path = ENV.fetch("PATH")
+
+      expect(described_class.node_version).to eq("26.0.0")
+      expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+        "/home/dependabot/.nvm/versions/node/v26.0.0/bin/node -v",
+        fingerprint: "node -v",
+        env: {
+          "PATH" => "/opt/node-tools:/home/dependabot/.nvm/versions/node/v26.0.0/bin:#{inherited_path}",
+          "DEPENDABOT_PROJECT_NODE" => "/home/dependabot/.nvm/versions/node/v26.0.0/bin/node"
+        }
+      )
+      expect(ENV.fetch("PATH")).to eq(inherited_path)
+    end
+
+    it "does not leak the selected runtime into a subsequent repository without requirements" do
+      env = { "CUSTOM_VAR" => "preserved" }
+      described_class.node_env(env)
+      described_class.dependency_files = [Dependabot::DependencyFile.new(name: "package.json", content: "{}")]
+
+      expect(described_class.node_env(env)).to eq(env)
+    end
+
+    it "prefers .nvmrc to .node-version and engines.node" do
+      described_class.dependency_files = [
+        Dependabot::DependencyFile.new(name: "package.json", content: '{"engines":{"node":"18"}}'),
+        Dependabot::DependencyFile.new(name: ".node-version", content: "22"),
+        Dependabot::DependencyFile.new(name: ".nvmrc", content: "26.x")
+      ]
+
+      expect(described_class.node_env).to include(
+        "PATH" => start_with("/opt/node-tools:/home/dependabot/.nvm/versions/node/v26.0.0/bin:")
+      )
+    end
+
+    it "uses .node-version when there is no .nvmrc" do
+      described_class.dependency_files = [
+        Dependabot::DependencyFile.new(name: "package.json", content: '{"engines":{"node":"18"}}'),
+        Dependabot::DependencyFile.new(name: ".node-version", content: "26.x")
+      ]
+
+      expect(described_class.node_env).to include(
+        "PATH" => start_with("/opt/node-tools:/home/dependabot/.nvm/versions/node/v26.0.0/bin:")
+      )
+    end
+
+    it "does not suppress runtime installation failures while reporting the Node version" do
+      manager = Dependabot::NpmAndYarn::NodeVersionManager.new(["26.x"], preferred_requirement: nil)
+      allow(manager).to receive(:bin_directory).and_raise(
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "Download failed", error_context: {})
+      )
+
+      expect { described_class.node_version }
+        .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /Download failed/)
+    end
+  end
+
+  it "updates the selected runtime when an optional runtime preference changes" do
+    allow(ENV).to receive(:key?).and_call_original
+    allow(ENV).to receive(:key?).with("NVM_DIR").and_return(true)
+    allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+      "node -v", fingerprint: "node -v"
+    ).and_return("v24.15.0\n")
+    allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+      ["bash", "/opt/node-version-manager", "list"], fingerprint: "nvm ls-remote"
+    ).and_return("v22.20.0\nv26.0.0\n")
+    %w(22.20.0 26.0.0).each do |version|
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+        ["bash", "/opt/node-version-manager", "install", version],
+        fingerprint: "nvm install <version>",
+        stderr_to_stdout: false
+      ).and_return("/home/dependabot/.nvm/versions/node/v#{version}/bin/node\n")
+    end
+    described_class.dependency_files = [
+      Dependabot::DependencyFile.new(
+        name: "package.json",
+        content: '{"devEngines":{"runtime":{"name":"node","version":"22.x","onFail":"warn"}}}'
+      )
+    ]
+    expect(described_class.node_env).to include(
+      "PATH" => start_with("/opt/node-tools:/home/dependabot/.nvm/versions/node/v22.20.0/bin:")
+    )
+    described_class.dependency_files = [
+      Dependabot::DependencyFile.new(
+        name: "package.json",
+        content: '{"devEngines":{"runtime":{"name":"node","version":"26.x","onFail":"warn"}}}'
+      )
+    ]
+    expect(described_class.node_env).to include(
+      "PATH" => start_with("/opt/node-tools:/home/dependabot/.nvm/versions/node/v26.0.0/bin:")
+    )
+  end
+
   describe "::activate_npm_version_selector" do
     let(:legacy_files) do
       [Dependabot::DependencyFile.new(name: "package.json", content: "{}", directory: "/legacy")]
@@ -170,11 +308,12 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     context "with an unparseable package.json" do
       let(:manifest_content) { "{" }
 
-      it "treats pnpm as unpinned" do
-        described_class.run_pnpm_command("install", env: env)
+      it "reports the manifest that cannot be read for runtime selection" do
+        allow(ENV).to receive(:key?).and_call_original
+        allow(ENV).to receive(:key?).with("NVM_DIR").and_return(true)
 
-        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
-          .with("corepack pnpm@8 install", fingerprint: "corepack pnpm@8 install", env: env)
+        expect { described_class.run_pnpm_command("install", env: env) }
+          .to raise_error(Dependabot::DependencyFileNotParseable)
       end
     end
 
@@ -259,7 +398,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
         "yarn install",
         fingerprint: "yarn install dependencies",
-        env: env
+        env: env,
+        stderr_to_stdout: true
       ).and_return("")
 
       described_class.run_yarn_command("install", fingerprint: "install dependencies", env: env)
@@ -267,7 +407,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
         "yarn install",
         fingerprint: "yarn install dependencies",
-        env: env
+        env: env,
+        stderr_to_stdout: true
       )
     end
   end
@@ -298,12 +439,12 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
     it "checks the local npm binary directly instead of Corepack's unqualified default" do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-        .with("npm -v", fingerprint: "npm -v")
+        .with("npm -v", fingerprint: "npm -v", stderr_to_stdout: false)
         .and_return("12.2.0\n")
 
       expect(described_class.npm_version).to eq(Dependabot::NpmAndYarn::Version.new("12.2.0"))
       expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
-        .with("npm -v", fingerprint: "npm -v")
+        .with("npm -v", fingerprint: "npm -v", stderr_to_stdout: false)
     end
   end
 
@@ -466,6 +607,32 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       message = "Error: ERR_PNPM_FETCH_401\n\n  × installing dependencies\n  ╰─▶ Unauthorized"
 
       expect(described_class.pnpm_indirect_dependency_names(message)).to eq([])
+    end
+  end
+
+  describe "::local_package_manager_version" do
+    it "ignores npm's Node.js compatibility warning before the version" do
+      output = "npm warn cli npm v12.2.0 does not support Node.js v20.20.2. " \
+               "This version of npm supports the following node versions: `^22.22.2 || ^24.15.0 || >=26.0.0`. " \
+               "You can find the latest version at https://nodejs.org/.\n12.2.0\n"
+      allow(described_class).to receive(:node_env).and_return(nil)
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+        .with("npm -v", fingerprint: "npm -v", stderr_to_stdout: false)
+        .and_return(output)
+
+      expect(described_class.local_package_manager_version("npm")).to eq("12.2.0")
+    end
+
+    it "parses stdout when stderr contains a warning split across reads" do
+      script = '$stderr.write("Warning: " + ("x" * 131_072)); puts "12.2.0"'
+      allow(described_class).to receive(:node_env).and_return(nil)
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+        .with("npm -v", any_args)
+        .and_wrap_original do |run_command, _command, **options|
+          run_command.call([RbConfig.ruby, "-e", script], **options)
+        end
+
+      expect(described_class.local_package_manager_version("npm")).to eq("12.2.0")
     end
   end
 
@@ -797,6 +964,73 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "::yarn_major_version" do
+    subject(:yarn_major_version) { described_class.yarn_major_version }
+
+    before do
+      allow(described_class).to receive(:run_single_yarn_command)
+        .with("--version", stderr_to_stdout: false)
+        .and_return(output)
+    end
+
+    context "when Node prints a warning before the version" do
+      let(:output) do
+        "(node:1851) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, " \
+          "expect them to change at any time.\n" \
+          "(Use `node --trace-warnings ...` to show where the warning was created)\n4.17.1\n"
+      end
+
+      it { is_expected.to eq(4) }
+    end
+
+    context "when Node prints a warning after a prerelease version" do
+      let(:output) { "3.0.0-rc.1\n(node:1851) Warning: Experimental feature\n" }
+
+      it { is_expected.to eq(3) }
+    end
+
+    context "when no valid version is printed" do
+      let(:output) { "(node:1851) Warning: Experimental feature\nnot-a-version\n" }
+
+      it "raises rather than guessing a major version" do
+        expect { yarn_major_version }.to raise_error(ArgumentError, /did not contain a version/)
+      end
+    end
+
+    context "when only a Corepack download notice containing a version is printed" do
+      let(:output) { "! Corepack is about to download https://repo.yarnpkg.com/4.17.1/packages/yarnpkg-cli/bin/yarn.js\n" }
+
+      it "raises rather than extracting the version from the notice" do
+        expect { yarn_major_version }.to raise_error(ArgumentError, /did not contain a version/)
+      end
+    end
+
+    context "when the version command prints no stdout" do
+      let(:output) { "" }
+
+      it "raises rather than treating an empty version as zero" do
+        expect { yarn_major_version }.to raise_error(ArgumentError, /did not contain a version/)
+      end
+    end
+  end
+
+  describe "Yarn version detection" do
+    it "parses stdout when stderr contains a warning split across reads" do
+      # Fill the stderr pipe with an unterminated line so merged output would put the version mid-line.
+      script = '$stderr.write("Warning: " + ("x" * 131_072)); puts "4.17.1"'
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+        .with("yarn --version", any_args)
+        .and_wrap_original do |run_command, _command, **options|
+          run_command.call([RbConfig.ruby, "-e", script], **options)
+        end
+
+      expect(described_class.yarn_major_version).to eq(4)
+      expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(true)
+    ensure
+      Thread.current[:npm_and_yarn_package_manager_versions] = nil
+    end
+  end
+
   describe "::package_manager_version" do
     it "retrieves the correct package manager version" do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
@@ -815,6 +1049,49 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       ).and_return("Downloading the pnpm 12.10.1 binary for linux-x64...\n12.10.1\n")
 
       expect(described_class.package_manager_version("pnpm")).to eq("12.10.1")
+    end
+
+    it "records the version for subprocess error context" do
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+        "corepack pnpm@8 -v",
+        fingerprint: "corepack pnpm@8 -v",
+        env: nil
+      ).and_return("8.15.9\n")
+
+      described_class.package_manager_version("pnpm@8")
+
+      expect(described_class.package_manager_version_for("pnpm@8")).to eq("8.15.9")
+    ensure
+      Thread.current[:npm_and_yarn_package_manager_versions] = nil
+    end
+
+    it "does not record output that only starts with a version" do
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+        "corepack pnpm@8 -v",
+        fingerprint: "corepack pnpm@8 -v",
+        env: nil
+      ).and_return("8.15.9 warning: https://user:token@npm.example.com/private\n")
+
+      described_class.package_manager_version("pnpm@8")
+
+      expect(described_class.package_manager_version_for("pnpm@8")).to be_nil
+    ensure
+      Thread.current[:npm_and_yarn_package_manager_versions] = nil
+    end
+
+    it "records a version printed by an in-project version command" do
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+        "yarn --version",
+        fingerprint: "yarn --version",
+        env: nil,
+        stderr_to_stdout: false
+      ).and_return("3.6.4\n")
+
+      described_class.yarn_major_version
+
+      expect(described_class.package_manager_version_for("yarn")).to eq("3.6.4")
+    ensure
+      Thread.current[:npm_and_yarn_package_manager_versions] = nil
     end
 
     it "passes env through to the corepack version command" do
@@ -981,7 +1258,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         # Mock for `local_package_manager_version("npm")`
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
           "npm -v",
-          fingerprint: "npm -v"
+          fingerprint: "npm -v",
+          stderr_to_stdout: false
         ).and_return("10.8.2")
 
         # Mock for `package_manager_activate("npm", "10.8.2")`
@@ -1036,7 +1314,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         # Mock for `local_package_manager_version("npm")`
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
           "npm -v",
-          fingerprint: "npm -v"
+          fingerprint: "npm -v",
+          stderr_to_stdout: false
         ).and_return("10.8.2")
 
         # Mock for `package_manager_version("npm")`
@@ -1102,10 +1381,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         ).and_return("10.0.0")
 
         # It must not fall back to the locally installed npm version
-        expect(Dependabot::SharedHelpers).not_to receive(:run_shell_command).with(
-          "npm -v",
-          fingerprint: "npm -v"
-        )
+        expect(Dependabot::SharedHelpers).not_to receive(:run_shell_command).with("npm -v", any_args)
 
         result = described_class.install("npm", "10.0.0", env: private_registry_env)
         expect(result).to eq("10.0.0")
@@ -1122,7 +1398,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         # Fallback: npm -v returns the container's installed version
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
           "npm -v",
-          fingerprint: "npm -v"
+          fingerprint: "npm -v",
+          stderr_to_stdout: false
         ).and_return("11.9.0")
 
         # Fallback must use the same private registry env vars
@@ -1203,6 +1480,124 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
     it "returns true if lockfile is nil" do
       expect(described_class.parse_npm8?(nil_lockfile)).to be true
+    end
+  end
+
+  describe "subprocess error context" do
+    let(:files) { [] }
+    let(:failure) do
+      Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+        message: "request to https://npm.example.com/private-pkg failed",
+        error_context: { command: "secret command line", fingerprint: "fingerprint" }
+      )
+    end
+
+    before do
+      described_class.dependency_files = files
+      described_class.credentials = []
+      described_class.register_package_manager_version("npm", "10.9.2")
+      described_class.register_package_manager_version("pnpm@8", "8.15.9")
+      described_class.register_package_manager_version("yarn", "4.5.0")
+      allow(described_class).to receive(:setup_yarn_berry)
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_raise(failure)
+    end
+
+    after do
+      described_class.dependency_files = []
+      described_class.credentials = []
+      Thread.current[:npm_and_yarn_package_manager_versions] = nil
+    end
+
+    def context_for
+      yield
+      raise "expected a subprocess failure"
+    rescue Dependabot::SharedHelpers::HelperSubprocessFailed => e
+      expect(e).to be(failure)
+      Dependabot::ErrorReportContext.build(error: e)
+    end
+
+    context "when npm fails with a private registry configured" do
+      let(:files) do
+        [Dependabot::DependencyFile.new(name: ".npmrc", content: "registry=https://npm.example.com/org/path/\n")]
+      end
+
+      it "attaches the subcommand, version and registry host, but no command line or URL" do
+        context = context_for { described_class.run_npm_command("install --ignore-scripts private-pkg@1.0.0") }
+
+        expect(context).to include(
+          "command-name" => "npm install",
+          "package-manager-version" => "10.9.2",
+          "registry-host" => "npm.example.com"
+        )
+        expect(context.values.flatten.join(" ")).not_to match(%r{private-pkg|--ignore-scripts|/org/path|secret})
+      end
+    end
+
+    context "when pnpm runs through a major-only Corepack selector" do
+      it "reports the version read for the same selector" do
+        context = context_for { described_class.package_manager_run_command("pnpm@8", "update left-pad") }
+
+        expect(context).to include("command-name" => "pnpm update", "package-manager-version" => "8.15.9")
+      end
+
+      it "omits the version when none was read for that selector" do
+        context = context_for { described_class.package_manager_run_command("pnpm@7", "update left-pad") }
+
+        expect(context).not_to have_key("package-manager-version")
+      end
+    end
+
+    it "omits a version recorded for another project" do
+      described_class.dependency_files = [
+        Dependabot::DependencyFile.new(name: "package.json", content: "{}", directory: "/other")
+      ]
+
+      context = context_for { described_class.run_npm_command("install") }
+
+      expect(context).not_to have_key("package-manager-version")
+    end
+
+    it "omits a version recorded in another working directory" do
+      context = Dir.mktmpdir { |dir| Dir.chdir(dir) { context_for { described_class.run_npm_command("install") } } }
+
+      expect(context).not_to have_key("package-manager-version")
+    end
+
+    it "reports an exact Corepack selector as the version" do
+      context = context_for { described_class.package_manager_run_command("npm@10.8.2", "install") }
+
+      expect(context).to include("command-name" => "npm install", "package-manager-version" => "10.8.2")
+    end
+
+    context "when a Yarn command fails with YN0001" do
+      let(:failure) do
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+          message: "YN0001: │ Error: left-pad@npm:9.9.9: No candidates found",
+          error_context: { command: "yarn up left-pad@9.9.9", fingerprint: "yarn up" }
+        )
+      end
+
+      it "attaches the Yarn version and the default registry host" do
+        context = context_for { described_class.run_yarn_command("up left-pad@9.9.9") }
+
+        expect(context).to include(
+          "command-name" => "yarn up",
+          "package-manager-version" => "4.5.0",
+          "registry-host" => "registry.npmjs.org"
+        )
+      end
+    end
+
+    it "reports only the package manager for a command that isn't allowlisted" do
+      context = context_for { described_class.run_pnpm_command("--secret-flag value") }
+
+      expect(context).to include("command-name" => "pnpm")
+    end
+
+    it "re-raises the original failure when building the context fails" do
+      allow(Dependabot::NpmAndYarn::SubprocessErrorContext).to receive(:attach).and_raise(TypeError)
+
+      expect { described_class.run_npm_command("install") }.to raise_error(failure)
     end
   end
 
@@ -1534,9 +1929,72 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
   end
 
   describe "::yarn_berry_supports_minimal_age_gate?" do
+    context "when Node prints warnings around a supported Yarn version" do
+      it "recognizes support without logging a detection warning" do
+        output = "(node:2196) [UNDICI-EHPA] Warning: EnvHttpProxyAgent is experimental, " \
+                 "expect them to change at any time.\n" \
+                 "(Use `node --trace-warnings ...` to show where the warning was created)\n" \
+                 "4.17.1\n(node:2196) Warning: Experimental feature\n"
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return(output)
+        expect(Dependabot.logger).not_to receive(:warn)
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(true)
+      end
+    end
+
+    context "when Node prints a warning before an unsupported Yarn version" do
+      it "logs the parsed version and returns false" do
+        output = "(node:2196) Warning: Experimental feature\n4.9.2\n"
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return(output)
+        expect(Dependabot.logger).to receive(:info)
+          .with(a_string_including("Yarn 4.9.2").and(including("does not support npmMinimalAgeGate")))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
+    context "when no valid version is printed" do
+      it "logs a detection warning and returns false" do
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("not-a-version")
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("did not contain a version"))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
+    context "when only a Corepack download notice containing a supported version is printed" do
+      it "logs a detection warning and returns false" do
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("! Corepack is about to download https://repo.yarnpkg.com/4.17.1/packages/yarnpkg-cli/bin/yarn.js\n")
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("did not contain a version"))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
+    context "when the version command prints no stdout" do
+      it "logs a detection warning and returns false" do
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("")
+        expect(Dependabot.logger).to receive(:warn).with(a_string_including("did not contain a version"))
+
+        expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
+      end
+    end
+
     context "when Yarn version is >= 4.10.0" do
       it "logs version and support decision, returns true" do
-        allow(described_class).to receive(:run_single_yarn_command).with("--version").and_return("4.10.0")
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("4.10.0")
         expect(Dependabot.logger).to receive(:info)
           .with(a_string_including("Yarn 4.10.0").and(including("supports npmMinimalAgeGate")))
         expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(true)
@@ -1545,7 +2003,9 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
     context "when Yarn version is < 4.10.0" do
       it "logs version and no-support decision, returns false" do
-        allow(described_class).to receive(:run_single_yarn_command).with("--version").and_return("4.9.2")
+        allow(described_class).to receive(:run_single_yarn_command)
+          .with("--version", stderr_to_stdout: false)
+          .and_return("4.9.2")
         expect(Dependabot.logger).to receive(:info)
           .with(a_string_including("Yarn 4.9.2").and(including("does not support npmMinimalAgeGate")))
         expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
@@ -1555,7 +2015,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     context "when the version command raises an error" do
       it "logs a warning and returns false" do
         allow(described_class).to receive(:run_single_yarn_command)
-          .with("--version")
+          .with("--version", stderr_to_stdout: false)
           .and_raise(StandardError, "command failed")
         expect(Dependabot.logger).to receive(:warn).with(a_string_including("command failed"))
         expect(described_class.yarn_berry_supports_minimal_age_gate?).to be(false)
@@ -1563,7 +2023,7 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
       it "warns that a configured gate may still block security updates" do
         allow(described_class).to receive(:run_single_yarn_command)
-          .with("--version")
+          .with("--version", stderr_to_stdout: false)
           .and_raise(StandardError, "command failed")
         expect(Dependabot.logger).to receive(:warn)
           .with(a_string_including("may still block security updates"))
@@ -1801,6 +2261,123 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     it "is false when the npm version cannot be determined" do
       allow(described_class).to receive(:npm_version).and_return(nil)
       expect(described_class.npm_supports_min_release_age?).to be(false)
+    end
+  end
+
+  describe "Node runtime integration" do
+    include NodeRuntimeSpecHelper
+
+    let(:files) { project_dependency_files("npm/node22_dev_engines") }
+
+    before { stub_node_runtime(22) }
+
+    it "installs a project requiring Node 22 even when the default runtime is incompatible" do
+      default_node = Dependabot::SharedHelpers.run_shell_command("node -v").strip
+      described_class.dependency_files = files
+      described_class.npm_version_selector = nil
+
+      Dependabot::SharedHelpers.in_a_temporary_directory do
+        File.write("package.json", files.find { |file| file.name == "package.json" }.content)
+        command = "install --package-lock-only --ignore-scripts --offline"
+
+        expect { Dependabot::SharedHelpers.run_shell_command("npm #{command}") }
+          .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /EBADDEVENGINES/)
+
+        described_class.run_npm_command(command)
+
+        expect(described_class.node_version).to start_with("22.")
+        expect(JSON.parse(File.read("package-lock.json"))["packages"][""]["name"]).to eq("node22-dev-engines")
+        expect(Dependabot::SharedHelpers.run_shell_command("node -v").strip).to eq(default_node)
+        expect(JSON.parse(File.read("package.json"))["devEngines"]["runtime"])
+          .to eq("name" => "node", "version" => "22.x", "onFail" => "error")
+      end
+    end
+
+    it "selects Node 22 for a warning-only runtime in a real npm command" do
+      manifest = Dependabot::DependencyFile.new(
+        name: "package.json",
+        content: '{"name":"warn-runtime","devEngines":{"runtime":{"name":"node","version":"22.x","onFail":"warn"}}}'
+      )
+      described_class.dependency_files = [manifest]
+      described_class.npm_version_selector = nil
+
+      Dependabot::SharedHelpers.in_a_temporary_directory do
+        File.write("package.json", manifest.content)
+        described_class.run_npm_command("install --package-lock-only --ignore-scripts --offline")
+
+        expect(described_class.node_version).to start_with("22.")
+        expect(JSON.parse(File.read("package-lock.json"))["packages"][""]["name"]).to eq("warn-runtime")
+      end
+    end
+
+    %w(.nvmrc .node-version).each do |name|
+      it "selects Node 22 from #{name} for a real npm command" do
+        default_node = Dependabot::SharedHelpers.run_shell_command("node -v").strip
+        manifest = Dependabot::DependencyFile.new(name: "package.json", content: '{"name":"version-file-test"}')
+        version_file = Dependabot::DependencyFile.new(name: name, content: "22\n", support_file: true)
+        described_class.dependency_files = [manifest, version_file]
+        described_class.npm_version_selector = nil
+
+        Dependabot::SharedHelpers.in_a_temporary_directory do
+          File.write("package.json", manifest.content)
+          described_class.run_npm_command("install --package-lock-only --ignore-scripts --offline")
+
+          expect(described_class.node_version).to start_with("22.")
+          expect(JSON.parse(File.read("package-lock.json"))["packages"][""]["name"]).to eq("version-file-test")
+          expect(Dependabot::SharedHelpers.run_shell_command("node -v").strip).to eq(default_node)
+        end
+      end
+    end
+  end
+
+  describe "Corepack with a selected Node runtime" do
+    include NodeRuntimeSpecHelper
+
+    it "downloads an uncached pinned pnpm through the proxy and runs it with Node 18" do
+      previous_files = described_class.dependency_files
+      previous_selector = described_class.npm_version_selector
+      registry = CorepackRegistry.new(proxy_only: true)
+      manifest = Dependabot::DependencyFile.new(
+        name: "package.json",
+        content: '{"engines":{"node":"18.x"},"packageManager":"pnpm@10.0.0"}'
+      )
+      stub_node_runtime(18)
+      described_class.dependency_files = [manifest]
+      described_class.npm_version_selector = nil
+
+      Dependabot::SharedHelpers.in_a_temporary_directory do
+        File.write("package.json", manifest.content)
+        env = {
+          "COREPACK_HOME" => File.join(Dir.pwd, "empty-corepack-cache"),
+          "COREPACK_NPM_REGISTRY" => registry.url,
+          "COREPACK_INTEGRITY_KEYS" => registry.integrity_keys,
+          "COREPACK_DEFAULT_TO_LATEST" => "0",
+          "COREPACK_ENABLE_AUTO_PIN" => "0",
+          "COREPACK_ENABLE_DOWNLOAD_PROMPT" => "0",
+          "COREPACK_ENABLE_NETWORK" => "1",
+          "COREPACK_ENABLE_PROJECT_SPEC" => "1",
+          "COREPACK_ENABLE_STRICT" => "1",
+          "COREPACK_ENV_FILE" => "0",
+          "NODE_USE_ENV_PROXY" => "1",
+          "HTTP_PROXY" => registry.proxy_url,
+          "HTTPS_PROXY" => registry.proxy_url,
+          "http_proxy" => registry.proxy_url,
+          "https_proxy" => registry.proxy_url,
+          "NO_PROXY" => "",
+          "no_proxy" => ""
+        }
+
+        expect(described_class.run_pnpm_command("--node-version", env: env).strip).to start_with("v18.")
+        expect(registry.proxy.requests).to include("corepack-registry.invalid:80")
+        expect(registry.requests).to include("/pnpm/10.0.0", "/pnpm", "/pnpm/-/pnpm-10.0.0.tgz")
+        expect(described_class.package_manager_run_command("pnpm@10.1.0", "--node-version", env: env))
+          .to start_with("v18.")
+        expect(registry.requests).to include("/pnpm/10.1.0", "/pnpm/-/pnpm-10.1.0.tgz")
+      end
+    ensure
+      registry&.close
+      described_class.dependency_files = previous_files
+      described_class.npm_version_selector = previous_selector
     end
   end
 

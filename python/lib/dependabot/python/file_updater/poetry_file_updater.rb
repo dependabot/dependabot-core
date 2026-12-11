@@ -16,6 +16,7 @@ require "dependabot/python/native_helpers"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/poetry_plugin_installer"
 require "dependabot/python/poetry_subdependency_pin"
+require "dependabot/python/subprocess_error_context"
 require "dependabot/package/release_cooldown_options"
 
 module Dependabot
@@ -24,6 +25,7 @@ module Dependabot
       class PoetryFileUpdater
         require_relative "pyproject_preparer"
         require_relative "poetry_file_updater/pep621_updater"
+        require_relative "poetry_file_updater/locked_version_checker"
         extend T::Sig
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -188,6 +190,7 @@ module Dependabot
           @updated_lockfile_content ||=
             begin
               new_lockfile = updated_lockfile_content_for(prepared_pyproject)
+              LockedVersionChecker.new(dependencies: dependencies).check(new_lockfile)
 
               original_locked_python =
                 FileParser::PoetryLock.from_content(T.must(T.must(lockfile).content)).python_versions
@@ -336,6 +339,11 @@ module Dependabot
         sig { params(command: String, fingerprint: T.nilable(String)).returns(String) }
         def run_poetry_command(command, fingerprint: nil)
           SharedHelpers.run_shell_command(command, fingerprint: fingerprint)
+        rescue SharedHelpers::HelperSubprocessFailed => e
+          SubprocessErrorContext.attach(
+            e, command: command, dependency_files: dependency_files, credentials: credentials
+          )
+          raise
         end
 
         sig { params(pyproject_content: String).returns(Integer) }
