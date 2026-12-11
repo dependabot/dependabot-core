@@ -71,12 +71,6 @@ module Dependabot
 
         private
 
-        sig { returns(T.nilable(Dependabot::Dependency)) }
-        def dependency
-          # For now, we'll only ever be updating a single dependency
-          dependencies.first
-        end
-
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def fetch_updated_dependency_files
           updated_compiled_files = compile_new_requirement_files
@@ -126,22 +120,24 @@ module Dependabot
           options = compile_options(filename)
           options_fingerprint = compile_options_fingerprint(options)
 
-          name_part = "pyenv exec uv pip compile " \
-                      "#{options} -P " \
-                      "#{T.must(dependency).name}"
-          fingerprint_name_part = "pyenv exec uv pip compile " \
-                                  "#{options_fingerprint} -P " \
-                                  "<dependency_name>"
+          upgrade_options = dependencies.map do |dep|
+            "-P #{SharedHelpers.escape_command("#{dep.name}==#{dep.version}")}"
+          end.join(" ")
+          fingerprint_upgrade_options = dependencies.map do
+            "-P <dependency_name>==<dependency_version>"
+          end.join(" ")
 
-          version_part = "#{T.must(dependency).version} #{filename}"
-          fingerprint_version_part = "<dependency_version> <filename>"
+          escaped_command = SharedHelpers.escape_command("pyenv exec uv pip compile #{options}")
+          name_part = "#{escaped_command} #{upgrade_options} #{SharedHelpers.escape_command(filename)}"
+          fingerprint_command = SharedHelpers.escape_command(
+            "pyenv exec uv pip compile #{options_fingerprint}"
+          )
+          fingerprint = "#{fingerprint_command} #{fingerprint_upgrade_options} <filename>"
 
-          # Don't escape pyenv `dep-name==version` syntax
           run_uv_compile_command(
-            "#{SharedHelpers.escape_command(name_part)}==" \
-            "#{SharedHelpers.escape_command(version_part)}",
+            name_part,
             allow_unsafe_shell_command: true,
-            fingerprint: "#{fingerprint_name_part}==#{fingerprint_version_part}"
+            fingerprint: fingerprint
           )
         rescue SharedHelpers::HelperSubprocessFailed => e
           retry_count ||= 0
@@ -165,7 +161,9 @@ module Dependabot
             next unless file.name.end_with?(".in")
 
             file = file.dup
-            updated_content = update_dependency_requirement(file)
+            updated_content = dependencies.reduce(T.must(file.content)) do |content, dep|
+              update_dependency_requirement(file, dep, content)
+            end
             next if updated_content == file.content
 
             file.content = updated_content
@@ -275,7 +273,7 @@ module Dependabot
           dependency_files.each do |file|
             path = file.name
             FileUtils.mkdir_p(Pathname.new(path).dirname)
-            File.write(path, freeze_dependency_requirement(file))
+            File.write(path, freeze_dependency_requirements(file))
           end
 
           # Overwrite the .python-version with updated content
@@ -283,39 +281,43 @@ module Dependabot
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(T.nilable(String)) }
-        def freeze_dependency_requirement(file)
+        def freeze_dependency_requirements(file)
           return file.content unless file.name.end_with?(".in")
 
-          old_req = T.must(dependency).previous_requirements
-          old_req = old_req&.find { |r| r.file == file.name }
+          dependencies.reduce(T.must(file.content)) do |content, dep|
+            old_req = dep.previous_requirements&.find { |r| r.file == file.name }
+            next content unless old_req
+            next content if old_req.requirement_string == "==#{dep.version}"
 
-          return file.content unless old_req
-          return file.content if old_req.requirement_string == "==#{T.must(dependency).version}"
-
-          RequirementReplacer.new(
-            content: T.must(file.content),
-            dependency_name: T.must(dependency).name,
-            old_requirement: old_req.requirement_string,
-            new_requirement: "==#{T.must(dependency).version}",
-            index_urls: @index_urls,
-            dependency_file_name: file.name
-          ).updated_content
+            RequirementReplacer.new(
+              content: content,
+              dependency_name: dep.name,
+              old_requirement: old_req.requirement_string,
+              new_requirement: "==#{dep.version}",
+              index_urls: @index_urls,
+              dependency_file_name: file.name
+            ).updated_content
+          end
         end
 
-        sig { params(file: Dependabot::DependencyFile).returns(T.nilable(String)) }
-        def update_dependency_requirement(file)
-          return file.content unless file.name.end_with?(".in")
+        sig do
+          params(
+            file: Dependabot::DependencyFile,
+            dependency: Dependabot::Dependency,
+            content: String
+          ).returns(String)
+        end
+        def update_dependency_requirement(file, dependency, content)
+          return content unless file.name.end_with?(".in")
 
-          old_req = T.must(dependency).previous_requirements
-          old_req = old_req&.find { |r| r.file == file.name }
-          new_req = T.must(dependency).requirements
-          new_req = new_req.find { |r| r.file == file.name }
-          return file.content unless old_req&.requirement_string
-          return file.content if old_req == new_req
+          old_req = dependency.previous_requirements&.find { |r| r.file == file.name }
+          new_req = dependency.requirements.find { |r| r.file == file.name }
+          return content unless old_req&.requirement_string
+          return content if old_req == new_req
 
           RequirementReplacer.new(
-            content: T.must(file.content),
-            dependency_name: T.must(dependency).name,
+            content: content,
+            dependency_name: dependency.name,
             old_requirement: old_req.requirement_string,
             new_requirement: T.must(T.must(new_req).requirement_string),
             index_urls: @index_urls,
@@ -575,10 +577,9 @@ module Dependabot
 
         sig { returns(T::Array[String]) }
         def filenames_to_compile
-          files_from_reqs =
-            T.must(dependency).requirements
-             .filter_map(&:file)
-             .select { |fn| fn.end_with?(".in") }
+          files_from_reqs = dependencies.flat_map do |dep|
+            dep.requirements.filter_map(&:file).select { |fn| fn.end_with?(".in") }
+          end
 
           files_from_compiled_files =
             compile_files.map(&:name).select do |fn|
@@ -617,7 +618,12 @@ module Dependabot
 
           matches = []
           T.must(compiled_file.content).scan(regex) { matches << Regexp.last_match }
-          matches.any? { |m| normalise(m[:name]) == T.must(dependency).name }
+          matches.any? { |match| dependency_names.include?(normalise(match[:name])) }
+        end
+
+        sig { returns(T::Array[String]) }
+        def dependency_names
+          dependencies.map { |dep| normalise(dep.name) }
         end
 
         sig { params(name: String).returns(String) }

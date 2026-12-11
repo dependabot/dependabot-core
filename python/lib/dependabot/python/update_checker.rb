@@ -214,32 +214,45 @@ module Dependabot
         versions = pip_version_resolver.resolvable_versions_with_full_unlock
         return [] unless versions
 
-        updates = versions.map do |name, version|
-          original = T.must(
-            group.dependencies.find do |dep|
-              NameNormaliser.normalise(dep.name) == name && dep.directory == dependency.directory
-            end
-          )
-          requirements = RequirementsUpdater.new(
-            requirements: original.requirements,
-            latest_resolvable_version: version.to_s,
-            update_strategy: requirements_update_strategy,
-            has_lockfile: false
-          ).updated_requirements
-          return [] if requirements.any? { |req| req.requirement == :unfixable }
+        updates = versions.filter_map { |name, version| full_unlock_update_for(name, version) }
+        updates.length == versions.length ? updates : []
+      end
 
-          Dependency.new(
-            name: original.name,
-            version: version.to_s,
-            requirements: requirements,
-            previous_version: original.version,
-            previous_requirements: original.requirements,
-            package_manager: original.package_manager,
-            metadata: original.metadata,
-            subdependency_metadata: original.subdependency_metadata
-          )
+      sig do
+        params(name: String, version: Dependabot::Version)
+          .returns(T.nilable(Dependabot::Dependency))
+      end
+      def full_unlock_update_for(name, version)
+        original = full_unlock_original_dependency(name)
+        return unless original
+
+        requirements = RequirementsUpdater.new(
+          requirements: original.requirements,
+          latest_resolvable_version: version.to_s,
+          update_strategy: requirements_update_strategy,
+          has_lockfile: false
+        ).updated_requirements
+        return if requirements.any? { |req| req.requirement == :unfixable }
+
+        Dependency.new(
+          name: original.name,
+          version: version.to_s,
+          requirements: requirements,
+          previous_version: original.version,
+          previous_requirements: original.requirements,
+          package_manager: original.package_manager,
+          metadata: original.metadata,
+          subdependency_metadata: original.subdependency_metadata
+        )
+      end
+
+      sig { params(name: String).returns(T.nilable(Dependabot::Dependency)) }
+      def full_unlock_original_dependency(name)
+        return dependency if NameNormaliser.normalise(dependency.name) == name
+
+        full_unlock_group_dependencies.find do |dep|
+          NameNormaliser.normalise(dep.name) == name && dep.directory == dependency.directory
         end
-        updates
       end
 
       sig { returns(T.nilable(Gem::Version)) }
@@ -363,10 +376,28 @@ module Dependabot
             security_advisories: security_advisories,
             dependency_group: dependency_group,
             grouped_dependency_ignored_versions: T.cast(
-              options.fetch(:grouped_dependency_ignored_versions, {}), T::Hash[String, T::Array[String]]
-            )
+              options.fetch(:grouped_dependency_ignored_versions, {}),
+              T::Hash[[String, String], T::Array[String]]
+            ),
+            grouped_dependency_security_advisories: T.cast(
+              options.fetch(:grouped_dependency_security_advisories, {}),
+              T::Hash[[String, String], T::Array[Dependabot::SecurityAdvisory]]
+            ),
+            grouped_dependency_directory: T.cast(
+              options.fetch(:grouped_dependency_directory, dependency.directory),
+              T.nilable(String)
+            ),
+            grouped_dependencies: full_unlock_group_dependencies
           ),
           T.nilable(PipVersionResolver)
+        )
+      end
+
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      def full_unlock_group_dependencies
+        T.cast(
+          options.fetch(:grouped_dependencies, dependency_group&.dependencies || [dependency]),
+          T::Array[Dependabot::Dependency]
         )
       end
 

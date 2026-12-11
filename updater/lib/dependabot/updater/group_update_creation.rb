@@ -115,7 +115,6 @@ module Dependabot
       # rubocop:disable Metrics/AbcSize
       # rubocop:disable Metrics/MethodLength
       # rubocop:disable Metrics/PerceivedComplexity
-      # rubocop:disable Metrics/CyclomaticComplexity
       sig do
         params(
           group: Dependabot::DependencyGroup,
@@ -150,61 +149,13 @@ module Dependabot
         # Kept local until the aggregate change passes validation, since a rejected change is never submitted.
         removed_names = T.let(Set.new, T::Set[String])
         group.dependencies.each do |dependency|
-          # We still want to update a dependency if it's been updated in another manifest files,
-          # but we should skip it if it's been updated in _the same_ manifest file
-          next if skip_dependency?(dependency, group)
-
-          # Get the current state of the dependency files for use in this iteration, filter by directory
-          dependency_files = group_changes.current_dependency_files(job)
-
-          # Reparse the current files
-          reparsed_dependencies = dependency_file_parser(dependency_files).parse
-          group_dependency_name = dependency.name
-          dependency = reparsed_dependencies.find { |d| d.name == group_dependency_name }
-
-          # If the dependency can not be found in the reparsed files then it was likely removed by a previous
-          # dependency update
-          removed_names << group_dependency_name.downcase if dependency.nil?
-          next if dependency.nil?
-
-          # If the dependency version changed, then we can deduce that the dependency was updated already.
-          original_dependency = original_dependencies.find { |d| d.name == dependency.name }
-          updated_dependency = deduce_updated_dependency(dependency, original_dependency)
-          unless updated_dependency.nil?
-            group_changes.add_updated_dependency(updated_dependency)
-            next
-          end
-
-          updated_dependencies = compile_updates_for(dependency, dependency_files, group)
-          if original_dependency &&
-             Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(dependency)
-            original_dependency.metadata[
-              Dependabot::UpdateCheckers::CooldownCalculation::DATE_UNAVAILABLE_METADATA_KEY
-            ] = true
-          end
-          next unless updated_dependencies.any?
-
-          lead_dependency = updated_dependencies.find do |dep|
-            dep.name.casecmp(dependency.name)&.zero?
-          end
-
-          next unless lead_dependency
-
-          dependency_change = create_change_for(lead_dependency, updated_dependencies, dependency_files, group)
-
-          # Move on to the next dependency using the existing files if we
-          # could not create a change for any reason
-          unless dependency_change
-            Dependabot.logger.info(
-              "Skipping #{lead_dependency.name} in group #{group.name}: " \
-              "No dependency change was created"
-            )
-            next
-          end
-
-          # Store the updated files for the next loop
-          group_changes.merge(dependency_change)
-          store_changes(dependency)
+          compile_group_dependency(
+            dependency,
+            group,
+            group_changes,
+            original_dependencies,
+            removed_names
+          )
         end
 
         removed_names.each { |name| record_skipped_dependency(name, "not-in-dependency-files") }
@@ -241,6 +192,71 @@ module Dependabot
         cleanup_created_workspace_files(workspace_files) if workspace_files
         cleanup_workspace
       end
+
+      private
+
+      sig do
+        params(
+          dependency: Dependabot::Dependency,
+          group: Dependabot::DependencyGroup,
+          group_changes: Dependabot::Updater::DependencyGroupChangeBatch,
+          original_dependencies: T::Array[Dependabot::Dependency],
+          removed_names: T::Set[String]
+        ).void
+      end
+      def compile_group_dependency(dependency, group, group_changes, original_dependencies, removed_names)
+        # We still want to update a dependency if it's been updated in another manifest files,
+        # but we should skip it if it's been updated in the same manifest file.
+        return if skip_dependency?(dependency, group)
+
+        dependency_files = group_changes.current_dependency_files(job)
+        reparsed_dependencies = dependency_file_parser(dependency_files).parse
+        group_dependency_name = dependency.name
+        dependency = reparsed_dependencies.find { |current| current.name == group_dependency_name }
+
+        # If the dependency can not be found in the reparsed files then it was likely removed by a previous update.
+        removed_names << group_dependency_name.downcase if dependency.nil?
+        return if dependency.nil?
+
+        original_dependency = original_dependencies.find { |original| original.name == dependency.name }
+        updated_dependency = deduce_updated_dependency(dependency, original_dependency)
+        unless updated_dependency.nil?
+          group_changes.add_updated_dependency(updated_dependency)
+          return
+        end
+
+        updated_dependencies = compile_updates_for(
+          dependency,
+          dependency_files,
+          group,
+          current_dependencies: reparsed_dependencies
+        )
+        if original_dependency &&
+           Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(dependency)
+          original_dependency.metadata[
+            Dependabot::UpdateCheckers::CooldownCalculation::DATE_UNAVAILABLE_METADATA_KEY
+          ] = true
+        end
+        return unless updated_dependencies.any?
+
+        lead_dependency = updated_dependencies.find do |updated|
+          updated.name.casecmp(dependency.name)&.zero?
+        end
+        return unless lead_dependency
+
+        dependency_change = create_change_for(lead_dependency, updated_dependencies, dependency_files, group)
+        unless dependency_change
+          Dependabot.logger.info(
+            "Skipping #{lead_dependency.name} in group #{group.name}: No dependency change was created"
+          )
+          return
+        end
+
+        group_changes.merge(dependency_change)
+        store_changes(dependency)
+      end
+
+      public
 
       sig { params(group: Dependabot::DependencyGroup).returns(T.nilable(Dependabot::DependencyChange)) }
       def compile_all_dependency_changes_for_directories(group)
@@ -413,7 +429,6 @@ module Dependabot
         false
       end
 
-      # rubocop:enable Metrics/CyclomaticComplexity
       # rubocop:enable Metrics/PerceivedComplexity
       # rubocop:enable Metrics/AbcSize
       # rubocop:enable Metrics/MethodLength
@@ -493,16 +508,23 @@ module Dependabot
         params(
           dependency: Dependabot::Dependency,
           dependency_files: T::Array[Dependabot::DependencyFile],
-          group: Dependabot::DependencyGroup
+          group: Dependabot::DependencyGroup,
+          current_dependencies: T.nilable(T::Array[Dependabot::Dependency])
         )
           .returns(T::Array[Dependabot::Dependency])
       end
-      def compile_updates_for(dependency, dependency_files, group) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
+      def compile_updates_for(
+        dependency,
+        dependency_files,
+        group,
+        current_dependencies: nil
+      ) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
         checker = update_checker_for(
           dependency,
           dependency_files,
           group,
-          raise_on_ignored: raise_on_ignored?(dependency)
+          raise_on_ignored: raise_on_ignored?(dependency),
+          current_dependencies: current_dependencies
         )
 
         log_checking_for_update(dependency)
@@ -604,11 +626,18 @@ module Dependabot
           dependency: Dependabot::Dependency,
           dependency_files: T::Array[Dependabot::DependencyFile],
           dependency_group: Dependabot::DependencyGroup,
-          raise_on_ignored: T::Boolean
+          raise_on_ignored: T::Boolean,
+          current_dependencies: T.nilable(T::Array[Dependabot::Dependency])
         )
           .returns(Dependabot::UpdateCheckers::Base)
       end
-      def update_checker_for(dependency, dependency_files, dependency_group, raise_on_ignored:)
+      def update_checker_for(
+        dependency,
+        dependency_files,
+        dependency_group,
+        raise_on_ignored:,
+        current_dependencies: nil
+      )
         Dependabot::UpdateCheckers.for_package_manager(job.package_manager).new(
           dependency: dependency,
           dependency_files: dependency_files,
@@ -620,19 +649,68 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: group_update_checker_options(dependency_group)
+          options: group_update_checker_options(dependency_group, current_dependencies)
         )
       end
 
-      sig { params(dependency_group: Dependabot::DependencyGroup).returns(T::Hash[Symbol, T.anything]) }
-      def group_update_checker_options(dependency_group)
+      sig do
+        params(
+          dependency_group: Dependabot::DependencyGroup,
+          current_dependencies: T.nilable(T::Array[Dependabot::Dependency])
+        ).returns(T::Hash[Symbol, T.anything])
+      end
+      def group_update_checker_options(dependency_group, current_dependencies = nil)
         return job.experiments unless %w(pip uv).include?(job.package_manager)
 
+        grouped_dependencies = current_grouped_dependencies(dependency_group, current_dependencies)
+        name_normaliser = T.must(Dependabot::Dependency.name_normaliser_for_package_manager(job.package_manager))
+        grouped_dependencies_with_policy = grouped_dependencies.to_h do |peer|
+          [[peer.directory || job.source.directory || "/", name_normaliser.call(peer.name)], peer]
+        end
+
         job.experiments.merge(
-          grouped_dependency_ignored_versions: dependency_group.dependencies.to_h do |peer|
-            [peer.name, job.ignore_conditions_for(peer)]
-          end
+          grouped_dependencies: grouped_dependencies,
+          grouped_dependency_directory: job.source.directory || "/",
+          grouped_dependency_ignored_versions: grouped_dependency_ignored_versions(grouped_dependencies_with_policy),
+          grouped_dependency_security_advisories:
+            grouped_dependency_security_advisories(grouped_dependencies_with_policy)
         )
+      end
+
+      sig do
+        params(
+          dependency_group: Dependabot::DependencyGroup,
+          current_dependencies: T.nilable(T::Array[Dependabot::Dependency])
+        ).returns(T::Array[Dependabot::Dependency])
+      end
+      def current_grouped_dependencies(dependency_group, current_dependencies)
+        return dependency_group.dependencies unless current_dependencies
+
+        current_dependencies.select { |peer| dependency_group.contains?(peer) }
+      end
+
+      sig do
+        params(
+          grouped_dependencies: T::Hash[[String, String], Dependabot::Dependency]
+        ).returns(T::Hash[[String, String], T::Array[String]])
+      end
+      def grouped_dependency_ignored_versions(grouped_dependencies)
+        grouped_dependencies.to_h do |identity, peer|
+          [identity, job.ignore_conditions_for(peer)]
+        end
+      end
+
+      sig do
+        params(
+          grouped_dependencies: T::Hash[[String, String], Dependabot::Dependency]
+        ).returns(T::Hash[[String, String], T::Array[Dependabot::SecurityAdvisory]])
+      end
+      def grouped_dependency_security_advisories(grouped_dependencies)
+        return {} unless job.security_updates_only?
+
+        grouped_dependencies.to_h do |identity, peer|
+          [identity, job.security_advisories_for(peer)]
+        end
       end
 
       sig { params(dependency: Dependabot::Dependency).void }

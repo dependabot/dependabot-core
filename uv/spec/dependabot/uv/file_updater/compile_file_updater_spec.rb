@@ -3,6 +3,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "shellwords"
 require "dependabot/dependency"
 require "dependabot/dependency_file"
 require "dependabot/uv/file_updater/compile_file_updater"
@@ -76,6 +77,101 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
 
   describe "#updated_dependency_files" do
     subject(:updated_files) { updater.updated_dependency_files }
+
+    context "when updating coupled dependencies" do
+      let(:dependency_files) { [pydantic_manifest, pydantic_compiled, core_manifest, core_compiled] }
+      let(:updater) do
+        described_class.new(
+          dependency_files: dependency_files,
+          dependencies: [pydantic_update, core_update],
+          credentials: credentials
+        )
+      end
+      let(:pydantic_manifest) do
+        Dependabot::DependencyFile.new(name: "requirements/pydantic.in", content: "pydantic==2.13.5\n")
+      end
+      let(:pydantic_compiled) do
+        Dependabot::DependencyFile.new(name: "requirements/pydantic.txt", content: "pydantic==2.13.5\n")
+      end
+      let(:core_manifest) do
+        Dependabot::DependencyFile.new(name: "requirements/core.in", content: "pydantic-core==2.46.5\n")
+      end
+      let(:core_compiled) do
+        Dependabot::DependencyFile.new(name: "requirements/core.txt", content: "pydantic-core==2.46.5\n")
+      end
+      let(:pydantic_update) do
+        Dependabot::Dependency.new(
+          name: "pydantic",
+          version: "2.14.4",
+          previous_version: "2.13.5",
+          requirements: [{
+            file: "requirements/pydantic.in", requirement: "==2.14.4", groups: [], source: nil
+          }],
+          previous_requirements: [{
+            file: "requirements/pydantic.in", requirement: "==2.13.5", groups: [], source: nil
+          }],
+          package_manager: "uv"
+        )
+      end
+      let(:core_update) do
+        Dependabot::Dependency.new(
+          name: "pydantic-core",
+          version: "2.50.5",
+          previous_version: "2.46.5",
+          requirements: [{
+            file: "requirements/core.in", requirement: "==2.50.5", groups: [], source: nil
+          }],
+          previous_requirements: [{
+            file: "requirements/core.in", requirement: "==2.46.5", groups: [], source: nil
+          }],
+          package_manager: "uv"
+        )
+      end
+      let(:compile_attempts) { [] }
+
+      before do
+        language_manager = instance_double(
+          Dependabot::Uv::LanguageVersionManager,
+          install_required_python: nil,
+          python_major_minor: "3.11"
+        )
+        allow(updater).to receive(:language_version_manager).and_return(language_manager)
+        allow(updater).to receive(:run_uv_compile_command) do |command, **_kwargs|
+          compile_attempts << [
+            File.read("requirements/pydantic.in"),
+            File.read("requirements/core.in"),
+            Shellwords.split(command)
+          ]
+
+          if command.include?("requirements/pydantic.in")
+            File.write("requirements/pydantic.txt", "pydantic==2.14.4\n")
+          else
+            File.write("requirements/core.txt", "pydantic-core==2.50.5\n")
+          end
+        end
+      end
+
+      it "stages all pins and recompiles each affected consumer with the selected versions" do
+        files = updated_files
+        expect(compile_attempts.length).to eq(2)
+        expect(compile_attempts.map { |pydantic, core, _args| [pydantic, core] }).to all(
+          eq(["pydantic==2.14.4\n", "pydantic-core==2.50.5\n"])
+        )
+        expect(compile_attempts.map(&:last)).to all(
+          include("-P", "pydantic==2.14.4", "-P", "pydantic-core==2.50.5")
+        )
+        expect(files.map(&:name)).to contain_exactly(
+          "requirements/pydantic.in",
+          "requirements/pydantic.txt",
+          "requirements/core.in",
+          "requirements/core.txt"
+        )
+        expect(files.find { |file| file.name == "requirements/pydantic.txt" }.content)
+          .to include("pydantic==2.14.4")
+        expect(files.find { |file| file.name == "requirements/core.txt" }.content)
+          .to include("pydantic-core==2.50.5")
+      end
+    end
 
     it "updates the requirements.txt" do
       expect(updated_files.count).to eq(1)

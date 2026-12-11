@@ -89,6 +89,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         Dependabot::Dependency,
         name: "dep1",
         version: "1.0.0",
+        directory: nil,
         all_versions: ["1.0.0"],
         requirements: [],
         metadata: {}
@@ -97,6 +98,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         Dependabot::Dependency,
         name: "dep2",
         version: "2.0.0",
+        directory: nil,
         all_versions: ["2.0.0"],
         requirements: [],
         metadata: {}
@@ -192,8 +194,74 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
       expect(result.options).to eq(
         existing_experiment: true,
-        grouped_dependency_ignored_versions: { "dep1" => [], "dep2" => [">= 3"] }
+        grouped_dependencies: dependencies,
+        grouped_dependency_directory: "/",
+        grouped_dependency_ignored_versions: { ["/", "dep1"] => [], ["/", "dep2"] => [">= 3"] },
+        grouped_dependency_security_advisories: {}
       )
+    end
+
+    it "keeps same-named peers' policies distinct and includes permitted security peers" do
+      allow(job).to receive_messages(package_manager: "pip", security_updates_only?: true)
+      name_normaliser = ->(name) { name.downcase.gsub(/[-_.]+/, "-") }
+      allow(Dependabot::Dependency).to receive(:name_normaliser_for_package_manager) do |package_manager|
+        name_normaliser if package_manager == "pip"
+      end
+      lead = Dependabot::Dependency.new(
+        name: "pydantic",
+        version: "2.13.5",
+        requirements: [{ file: "constraints.txt", requirement: "==2.13.5", groups: [], source: nil }],
+        package_manager: "pip",
+        directory: "/one"
+      )
+      peer_one = Dependabot::Dependency.new(
+        name: "pydantic-core",
+        version: "2.46.5",
+        requirements: [{ file: "constraints.txt", requirement: "==2.46.5", groups: [], source: nil }],
+        package_manager: "pip",
+        directory: "/one"
+      )
+      peer_two = Dependabot::Dependency.new(
+        name: "pydantic_core",
+        version: "1.46.5",
+        requirements: [{ file: "constraints.txt", requirement: "==1.46.5", groups: [], source: nil }],
+        package_manager: "pip",
+        directory: "/two"
+      )
+      excluded_peer = Dependabot::Dependency.new(
+        name: "pydantic-blocked",
+        version: "1.0.0",
+        requirements: [{ file: "constraints.txt", requirement: "==1.0.0", groups: [], source: nil }],
+        package_manager: "pip",
+        directory: "/one"
+      )
+      security_group = Dependabot::DependencyGroup.new(
+        name: "pydantic",
+        rules: { "patterns" => ["pydantic*"], "exclude-patterns" => ["pydantic-blocked*"] },
+        applies_to: "security-updates"
+      )
+      security_group.dependencies << lead
+
+      allow(job).to receive(:ignore_conditions_for) do |peer|
+        peer.directory == "/one" ? [">= 3"] : ["< 2"]
+      end
+      result = test_instance.update_checker_for(
+        lead,
+        [],
+        security_group,
+        raise_on_ignored: false,
+        current_dependencies: [lead, peer_one, peer_two, excluded_peer]
+      )
+      options = result.options
+
+      expect(options[:grouped_dependencies]).to eq([lead, peer_one, peer_two])
+      expect(options[:grouped_dependency_ignored_versions]).to eq(
+        ["/one", "pydantic"] => [">= 3"],
+        ["/one", "pydantic-core"] => [">= 3"],
+        ["/two", "pydantic-core"] => ["< 2"]
+      )
+      expect(options[:grouped_dependency_security_advisories].keys)
+        .to contain_exactly(["/one", "pydantic"], ["/one", "pydantic-core"], ["/two", "pydantic-core"])
     end
   end
 

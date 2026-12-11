@@ -134,6 +134,11 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     let(:requires_dist) { ["django==1.2.4", "idna<4,>=2.5"] }
 
     before do
+      registry_finder = instance_double(
+        Dependabot::Python::Package::PackageRegistryFinder,
+        registry_urls: ["https://pypi.org/simple/"]
+      )
+      allow(Dependabot::Python::Package::PackageRegistryFinder).to receive(:new).and_return(registry_finder)
       stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
         .to_return(status: 200, body: { info: { requires_dist: requires_dist } }.to_json)
     end
@@ -182,6 +187,23 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
       it "does not allow an unchecked candidate" do
         expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "when fetching candidate metadata" do
+      let(:requires_dist) { ["django>=1.2"] }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      end
+
+      it "does not use RegistryClient's host-wide failure cache" do
+        allow(Dependabot::RegistryClient).to receive(:get).and_call_original
+
+        expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+        expect(Dependabot::RegistryClient).not_to have_received(:get)
+          .with(url: "https://pypi.org/pypi/django/3.2.4/json/")
       end
     end
 
@@ -266,6 +288,26 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
       it "allows the update because the pin does not apply" do
         expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+      end
+    end
+
+    context "with a quoted comment marker value" do
+      let(:constraints_content) do
+        "requests==2.31.0; os_name == \"ignored # value\" or python_version >= \"3.11\"\ndjango==1.2.4\n"
+      end
+
+      it "keeps the applicable peer pin" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with a quoted option marker value" do
+      let(:constraints_content) do
+        "requests==2.31.0; os_name == \"ignored --hash=value\" or python_version >= \"3.11\"\ndjango==1.2.4\n"
+      end
+
+      it "keeps the applicable peer pin" do
+        expect(latest_resolvable_version).to be_nil
       end
     end
   end

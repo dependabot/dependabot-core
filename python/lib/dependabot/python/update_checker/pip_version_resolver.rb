@@ -77,7 +77,10 @@ module Dependabot
             update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
             raise_on_ignored: T::Boolean,
             dependency_group: T.nilable(Dependabot::DependencyGroup),
-            grouped_dependency_ignored_versions: T::Hash[String, T::Array[String]]
+            grouped_dependency_ignored_versions: T::Hash[[String, String], T::Array[String]],
+            grouped_dependency_security_advisories: T::Hash[[String, String], T::Array[Dependabot::SecurityAdvisory]],
+            grouped_dependency_directory: T.nilable(String),
+            grouped_dependencies: T.nilable(T::Array[Dependabot::Dependency])
           ).void
         end
         def initialize(
@@ -89,7 +92,10 @@ module Dependabot
           update_cooldown: nil,
           raise_on_ignored: false,
           dependency_group: nil,
-          grouped_dependency_ignored_versions: {}
+          grouped_dependency_ignored_versions: {},
+          grouped_dependency_security_advisories: {},
+          grouped_dependency_directory: nil,
+          grouped_dependencies: nil
         )
           @dependency = dependency
           @dependency_files = dependency_files
@@ -100,17 +106,16 @@ module Dependabot
           @raise_on_ignored = raise_on_ignored
           @dependency_group = dependency_group
           @grouped_dependency_ignored_versions = grouped_dependency_ignored_versions
-          @latest_version_finder = T.let(nil, T.nilable(LatestVersionFinder))
-          @python_requirement_parser = T.let(nil, T.nilable(FileParser::PythonRequirementParser))
-          @language_version_manager = T.let(nil, T.nilable(LanguageVersionManager))
-          @marker_evaluator = T.let(nil, T.nilable(Dependabot::Python::MarkerEvaluator))
-          @registry_json_urls = T.let(nil, T.nilable(T::Array[String]))
+          @grouped_dependency_security_advisories = grouped_dependency_security_advisories
+          @grouped_dependency_directory = grouped_dependency_directory
+          @grouped_dependencies = T.let(
+            grouped_dependencies || dependency_group&.dependencies || [dependency],
+            T::Array[Dependabot::Dependency]
+          )
           @transitive_requirements_cache = T.let({}, T::Hash[String, T::Array[String]])
           @transitive_requirement_available_cache = T.let({}, T::Hash[String, T::Boolean])
-          @constraints_files = T.let(nil, T.nilable(T::Array[String]))
-          @constraints_file_basenames = T.let(nil, T.nilable(T::Array[String]))
-          @requirement_file_directories = T.let(nil, T.nilable(T::Array[String]))
           @pyproject_document_cache = T.let({}, T::Hash[String, FileParser::PyprojectDocument])
+          initialize_caches
         end
 
         sig { returns(T.nilable(Dependabot::Version)) }
@@ -182,17 +187,20 @@ module Dependabot
 
             entries.filter_map { |entry| parse_target_requirement(entry) }
           end
-          return latest_candidate_version if requirements.empty?
 
           releases = latest_version_finder.eligible_releases(language_version: language_version_manager.python_version)
-          releases&.map(&:version)&.select { |version| requirements_allow_version?(requirements, version) }&.max
+          releases&.map(&:version)&.select do |version|
+            group_candidate_allowed?(dependency, version) &&
+              requirements_allow_version?(requirements, version)
+          end&.max
         end
 
         sig { params(candidate: Dependabot::Version).returns(T.nilable(T::Array[String])) }
         def candidate_metadata_requirements(candidate)
           response, metadata_available = dependency_metadata_response(
             name: NameNormaliser.normalise(dependency.name),
-            version: candidate.to_s
+            version: candidate.to_s,
+            bypass_registry_error_cache: true
           )
           return nil unless metadata_available
           return [] unless response
@@ -229,9 +237,24 @@ module Dependabot
 
         private
 
+        sig { void }
+        def initialize_caches
+          @latest_version_finder = T.let(nil, T.nilable(LatestVersionFinder))
+          @python_requirement_parser = T.let(nil, T.nilable(FileParser::PythonRequirementParser))
+          @language_version_manager = T.let(nil, T.nilable(LanguageVersionManager))
+          @marker_evaluator = T.let(nil, T.nilable(Dependabot::Python::MarkerEvaluator))
+          @registry_json_urls = T.let(nil, T.nilable(T::Array[String]))
+          @constraints_files = T.let(nil, T.nilable(T::Array[String]))
+          @constraints_file_basenames = T.let(nil, T.nilable(T::Array[String]))
+          @requirement_file_directories = T.let(nil, T.nilable(T::Array[String]))
+        end
+
         sig { returns(T.nilable(Dependabot::Version)) }
         def full_unlock_candidate
-          return latest_candidate_version if security_advisories.empty?
+          installed_version = dependency.version
+          vulnerable_installed_version =
+            installed_version && security_advisories.any? { |advisory| advisory.affects_version?(installed_version) }
+          return latest_candidate_version unless vulnerable_installed_version
 
           latest_version_finder.lowest_security_fix_version(
             language_version: language_version_manager.python_version
@@ -264,7 +287,7 @@ module Dependabot
         def add_group_peer?(name:, version:, versions:, resolvers:)
           return false if versions.key?(name)
 
-          peer = @dependency_group&.dependencies&.find do |dep|
+          peer = @grouped_dependencies.find do |dep|
             NameNormaliser.normalise(dep.name) == name &&
               dep.version == version && dep.directory == dependency.directory
           end
@@ -395,17 +418,33 @@ module Dependabot
             dependency: peer,
             dependency_files: dependency_files,
             credentials: credentials,
-            ignored_versions: @grouped_dependency_ignored_versions.fetch(peer.name, []),
-            security_advisories: [],
-            update_cooldown: @update_cooldown
+            ignored_versions: @grouped_dependency_ignored_versions.fetch(group_peer_identity(peer), []),
+            security_advisories: @grouped_dependency_security_advisories.fetch(group_peer_identity(peer), []),
+            update_cooldown: @update_cooldown,
+            dependency_group: @dependency_group,
+            grouped_dependency_ignored_versions: @grouped_dependency_ignored_versions,
+            grouped_dependency_security_advisories: @grouped_dependency_security_advisories,
+            grouped_dependency_directory: @grouped_dependency_directory,
+            grouped_dependencies: @grouped_dependencies
           )
+        end
+
+        sig { params(peer: Dependabot::Dependency).returns([String, String]) }
+        def group_peer_identity(peer)
+          [peer.directory || @grouped_dependency_directory || "", NameNormaliser.normalise(peer.name)]
         end
 
         sig { params(peer: Dependabot::Dependency, candidate: Dependabot::Version).returns(T::Boolean) }
         def group_candidate_allowed?(peer, candidate)
           return false unless plain_requirements_peer?(peer)
           return false unless peer.version && candidate > Python::Version.new(peer.version)
+          return false if security_advisories.any? { |advisory| advisory.affects_version?(candidate) }
 
+          candidate_allowed_by_update_types?(peer, candidate)
+        end
+
+        sig { params(peer: Dependabot::Dependency, candidate: Dependabot::Version).returns(T::Boolean) }
+        def candidate_allowed_by_update_types?(peer, candidate)
           update_types = @dependency_group&.update_types
           return true unless update_types
 
@@ -492,10 +531,41 @@ module Dependabot
 
         sig { params(line: String).returns(T.nilable(String)) }
         def constraints_line_entry(line)
-          entry = line.sub(/(?:\A|\s)#.*/, "").sub(/\s--.*/, "").strip
+          entry = strip_unquoted_constraints_suffix(line).strip
           return nil if entry.empty? || entry.start_with?("-")
 
           entry
+        end
+
+        sig { params(line: String).returns(String) }
+        # rubocop:disable-next Metrics/PerceivedComplexity
+        def strip_unquoted_constraints_suffix(line)
+          quote = T.let(nil, T.nilable(String))
+          escaped = T.let(false, T::Boolean)
+
+          line.each_char.with_index do |char, index|
+            if quote
+              if escaped
+                escaped = false
+              elsif char == "\\"
+                escaped = true
+              elsif char == quote
+                quote = nil
+              end
+              next
+            end
+
+            if char == "'" || char == '"'
+              quote = char
+              next
+            end
+
+            preceded_by_space = index.positive? && T.must(line[index - 1]).match?(/\s/)
+            return T.must(line[0...index]) if char == "#" && (index.zero? || preceded_by_space)
+            return T.must(line[0...index]) if char == "-" && line[index + 1] == "-" && preceded_by_space
+          end
+
+          line
         end
 
         sig { params(entry: String).returns(T.nilable([String, String])) }
@@ -580,7 +650,10 @@ module Dependabot
           []
         end
 
-        sig { params(name: String, version: String, optional: T::Boolean).returns([T::Array[String], T::Boolean]) }
+        sig do
+          params(name: String, version: String, optional: T::Boolean)
+            .returns([T::Array[String], T::Boolean])
+        end
         def transitive_requirement_for(name:, version:, optional:)
           cache_key = "#{name}@#{version}"
           if @transitive_requirements_cache.key?(cache_key)
@@ -604,16 +677,25 @@ module Dependabot
         end
 
         sig do
-          params(name: String, version: String, optional: T::Boolean)
+          params(
+            name: String,
+            version: String,
+            optional: T::Boolean,
+            bypass_registry_error_cache: T::Boolean
+          )
             .returns([T.nilable(Excon::Response), T::Boolean])
         end
-        def dependency_metadata_response(name:, version:, optional: false)
+        def dependency_metadata_response(name:, version:, optional: false, bypass_registry_error_cache: false)
           had_transport_error = T.let(false, T::Boolean)
           saw_not_found = T.let(false, T::Boolean)
 
           registry_json_urls.each do |registry_url|
             url = "#{registry_url}#{name}/#{version}/json/"
-            response = PipVersionResolver.fetch_metadata(credentials: credentials, url: url, optional: optional)
+            response = PipVersionResolver.fetch_metadata(
+              credentials: credentials,
+              url: url,
+              optional: optional || bypass_registry_error_cache
+            )
             return [response, true] if response.status == 200
 
             if response.status == 404

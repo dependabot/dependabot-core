@@ -266,7 +266,9 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
       group.dependencies.concat(coupled_dependencies)
     end
   end
+  let(:grouped_dependencies) { group&.dependencies || [] }
   let(:grouped_ignored_versions) { {} }
+  let(:grouped_security_advisories) { {} }
   let(:coupled_security_advisories) { [] }
   let(:checker) do
     described_class.new(
@@ -275,15 +277,21 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
       credentials: [],
       dependency_group: group,
       security_advisories: coupled_security_advisories,
-      options: { grouped_dependency_ignored_versions: grouped_ignored_versions }
+      options: {
+        grouped_dependencies: grouped_dependencies,
+        grouped_dependency_ignored_versions: grouped_ignored_versions,
+        grouped_dependency_security_advisories: grouped_security_advisories
+      }
     )
   end
+
   let(:lead_index) { 0 }
+  let(:available_pydantic_versions) { ["2.14.4"] }
   let(:available_core_versions) { ["2.50.5"] }
 
   before do
-    { "pydantic" => "2.14.4", "pydantic-core" => "2.50.5" }.each do |name, version|
-      versions = name == "pydantic-core" ? available_core_versions : [version]
+    %w(pydantic pydantic-core).each do |name|
+      versions = name == "pydantic-core" ? available_core_versions : available_pydantic_versions
       stub_request(:get, "https://pypi.org/pypi/#{name}/json").to_return(
         status: 200,
         body: {
@@ -299,14 +307,19 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
       stub_request(:get, "https://pypi.org/simple/#{name}/")
         .to_return(
           status: 200,
-          body: "<a href=\"#{name.tr('-', '_')}-#{version}.tar.gz\">#{name} #{version}</a>"
+          body: versions.map do |release_version|
+            "<a href=\"#{name.tr('-', '_')}-#{release_version}.tar.gz\">#{name} #{release_version}</a>"
+          end.join
         )
     end
     {
       "pydantic/2.13.5" => ["pydantic-core==2.46.5"],
+      "pydantic/2.13.6" => ["pydantic-core==2.46.6"],
       "pydantic/2.14.4" => ["pydantic-core==2.50.5"],
       "pydantic-core/2.46.5" => [],
-      "pydantic-core/2.50.5" => []
+      "pydantic-core/2.46.6" => [],
+      "pydantic-core/2.50.5" => [],
+      "pydantic-core/2.51.0" => []
     }.each do |path, requirements|
       stub_request(:get, "https://pypi.org/pypi/#{path}/json/")
         .to_return(status: 200, body: { info: { requires_dist: requirements } }.to_json)
@@ -342,6 +355,54 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
     end
   end
 
+  context "with same-named dependencies from another directory in the group" do
+    let(:current_dependencies) do
+      coupled_dependencies.map do |dep|
+        Dependabot::Dependency.new(
+          name: dep.name,
+          version: dep.version,
+          requirements: dep.requirements.map(&:to_h),
+          package_manager: package_manager,
+          directory: "/current"
+        )
+      end
+    end
+    let(:other_directory_dependencies) do
+      [["pydantic", "2.12.0"], ["pydantic-core", "2.45.0"]].map do |name, version|
+        Dependabot::Dependency.new(
+          name: name,
+          version: version,
+          requirements: [{ file: "constraints.txt", requirement: "==#{version}", groups: [], source: nil }],
+          package_manager: package_manager
+        )
+      end
+    end
+    let(:group) do
+      Dependabot::DependencyGroup.new(name: "pydantic", rules: { "patterns" => ["pydantic*"] }).tap do |group|
+        group.dependencies.concat(other_directory_dependencies)
+      end
+    end
+    let(:grouped_dependencies) { current_dependencies }
+    let(:checker) do
+      described_class.new(
+        dependency: current_dependencies.first,
+        dependency_files: dependency_files,
+        credentials: [],
+        dependency_group: group,
+        options: { grouped_dependencies: current_dependencies }
+      )
+    end
+
+    it "builds updates from the current directory's reparsed dependencies" do
+      updates = checker.updated_dependencies(requirements_to_unlock: :all)
+
+      expect(updates.to_h { |dep| [dep.name, dep.previous_version] })
+        .to eq("pydantic" => "2.13.5", "pydantic-core" => "2.46.5")
+      expect(updates.to_h { |dep| [dep.name, dep.previous_requirements.first.requirement_string] })
+        .to eq("pydantic" => "==2.13.5", "pydantic-core" => "==2.46.5")
+    end
+  end
+
   context "with a security fix for the coupled package" do
     let(:coupled_security_advisories) do
       [Dependabot::SecurityAdvisory.new(
@@ -366,7 +427,7 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
   end
 
   context "when the peer version is ignored" do
-    let(:grouped_ignored_versions) { { "pydantic-core" => [">= 2.50"] } }
+    let(:grouped_ignored_versions) { { ["", "pydantic-core"] => [">= 2.50"] } }
 
     it "does not bypass the peer's ignore conditions" do
       expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
@@ -392,6 +453,58 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
     end
   end
 
+  context "when the peer has a security advisory" do
+    let(:available_core_versions) { %w(2.50.5 2.51.0) }
+    let(:grouped_security_advisories) do
+      next {} unless lead_index.zero?
+
+      {
+        ["", "pydantic-core"] => [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: "pydantic-core",
+            package_manager: package_manager,
+            vulnerable_versions: ["<= 2.50.5"]
+          )
+        ]
+      }
+    end
+    let(:coupled_security_advisories) do
+      next [] if lead_index.zero?
+
+      [Dependabot::SecurityAdvisory.new(
+        dependency_name: "pydantic-core",
+        package_manager: package_manager,
+        vulnerable_versions: ["<= 2.50.5"]
+      )]
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.14.4/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["pydantic-core==2.50.5"] } }.to_json)
+    end
+
+    it "does not choose a vulnerable compatibility release" do
+      expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+    end
+  end
+
+  context "when an advisory does not affect the installed version" do
+    let(:coupled_security_advisories) do
+      [Dependabot::SecurityAdvisory.new(
+        dependency_name: "pydantic", package_manager: package_manager, vulnerable_versions: ["<= 2.13.0"]
+      )]
+    end
+    let(:available_pydantic_versions) { %w(2.13.6 2.14.4) }
+    let(:available_core_versions) { %w(2.46.6 2.50.5) }
+
+    it "updates to the latest candidate instead of a minimum security fix" do
+      updates = checker.updated_dependencies(requirements_to_unlock: :all)
+
+      expect(updates.to_h { |dep| [dep.name, dep.version] })
+        .to eq("pydantic" => "2.14.4", "pydantic-core" => "2.50.5")
+    end
+  end
+
   context "when the coupled version is not the peer's latest release" do
     let(:available_core_versions) { %w(2.50.5 2.51.0) }
 
@@ -400,6 +513,39 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
 
       expect(updates.to_h { |dep| [dep.name, dep.version] })
         .to eq("pydantic" => "2.14.4", "pydantic-core" => "2.50.5")
+    end
+
+    context "when a patch-only group has both patch and minor peer releases" do
+      let(:available_core_versions) { %w(2.46.6 2.50.5) }
+
+      before do
+        allow(group).to receive(:update_types).and_return(["patch"])
+        stub_request(:get, "https://pypi.org/pypi/pydantic/json").to_return(
+          status: 200,
+          body: {
+            releases: {
+              "2.13.6" => [{
+                filename: "pydantic-2.13.6.tar.gz",
+                url: "https://files.pythonhosted.org/pydantic-2.13.6.tar.gz",
+                yanked: false
+              }]
+            }
+          }.to_json
+        )
+        stub_request(:get, "https://pypi.org/simple/pydantic/")
+          .to_return(status: 200, body: "<a href=\"pydantic-2.13.6.tar.gz\">pydantic 2.13.6</a>")
+        stub_request(:get, "https://pypi.org/pypi/pydantic/2.13.6/json/")
+          .to_return(status: 200, body: { info: { requires_dist: ["pydantic-core>=2.46.6"] } }.to_json)
+        stub_request(:get, "https://pypi.org/pypi/pydantic-core/2.46.6/json/")
+          .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      end
+
+      it "selects the highest compatible peer allowed by the group's update types" do
+        updates = checker.updated_dependencies(requirements_to_unlock: :all)
+
+        expect(updates.to_h { |dep| [dep.name, dep.version] })
+          .to eq("pydantic" => "2.13.6", "pydantic-core" => "2.46.6")
+      end
     end
   end
 

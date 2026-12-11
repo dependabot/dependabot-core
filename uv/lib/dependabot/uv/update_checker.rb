@@ -142,8 +142,18 @@ module Dependabot
             security_advisories: security_advisories,
             dependency_group: dependency_group,
             grouped_dependency_ignored_versions: T.cast(
-              options.fetch(:grouped_dependency_ignored_versions, {}), T::Hash[String, T::Array[String]]
-            )
+              options.fetch(:grouped_dependency_ignored_versions, {}),
+              T::Hash[[String, String], T::Array[String]]
+            ),
+            grouped_dependency_security_advisories: T.cast(
+              options.fetch(:grouped_dependency_security_advisories, {}),
+              T::Hash[[String, String], T::Array[Dependabot::SecurityAdvisory]]
+            ),
+            grouped_dependency_directory: T.cast(
+              options.fetch(:grouped_dependency_directory, dependency.directory),
+              T.nilable(String)
+            ),
+            grouped_dependencies: full_unlock_group_dependencies
           ),
           T.nilable(PipVersionResolver)
         )
