@@ -761,6 +761,50 @@ RSpec.describe Dependabot::Cargo::FileFetcher do
       end
     end
 
+    context "when an out-of-tree member points to the workspace root" do
+      let(:source) do
+        Dependabot::Source.new(
+          provider: "github",
+          repo: "gocardless/bump",
+          directory: "/packages/rust"
+        )
+      end
+
+      let(:url) do
+        "https://api.github.com/repos/gocardless/bump/contents/packages/rust/"
+      end
+
+      let(:parent_fixture) do
+        fixture("github", "contents_cargo_manifest_workspace_root_with_external_member.json")
+      end
+
+      before do
+        stub_request(:get, "https://api.github.com/repos/gocardless/bump/contents/packages/rust?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(status: 200, body: "[]", headers: json_header)
+        stub_request(
+          :get,
+          %r{https://api\.github\.com/repos/gocardless/bump/contents/(?:packages/)?\.cargo/config(?:\.toml)?\?ref=sha}
+        )
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(status: 404, headers: json_header)
+        stub_request(:get, "https://api.github.com/repos/gocardless/bump/contents/images/gateway/Cargo.toml?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: fixture("github", "contents_cargo_manifest_external_workspace_member.json"),
+            headers: json_header
+          )
+      end
+
+      it "keeps the original workspace root when files are keyed by path" do
+        files = file_fetcher_instance.files
+        files_by_path = files.to_h { |file| [file.path, file] }
+
+        expect(files_by_path["/packages/rust/Cargo.toml"].name).to eq("Cargo.toml")
+      end
+    end
+
     context "when the workspace is not fetchable" do
       before do
         stub_request(:get, url + "lib/sub_crate/Cargo.toml?ref=sha")

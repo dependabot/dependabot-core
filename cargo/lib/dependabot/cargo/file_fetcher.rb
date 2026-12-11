@@ -308,10 +308,14 @@ module Dependabot
             File.join(current_dir, workspace_root_dir, "Cargo.toml"),
             fetch_submodules: true
           )
-          return workspace_root if parsed_file(workspace_root)["workspace"]
+          unless parsed_file(workspace_root)["workspace"]
+            # To avoid accidentally breaking backward compatibility, we don't throw errors
+            return nil
+          end
 
-          # To avoid accidentally breaking backward compatibility, we don't throw errors
-          return nil
+          return cargo_toml if workspace_root.path == cargo_toml.path
+
+          workspace_root
         end
 
         parent_dirs = current_dir.scan("/").length
