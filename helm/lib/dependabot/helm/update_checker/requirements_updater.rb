@@ -60,7 +60,7 @@ module Dependabot
           return unless latest_resolvable_version
 
           @latest_resolvable_version = T.let(
-            version_class.new(latest_resolvable_version),
+            ImageTag.new(latest_resolvable_version),
             Dependabot::Version
           )
         end

@@ -400,6 +400,30 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         it "preserves the prerelease version from the chart tag" do
           expect(latest_version.to_s).to eq("1.9.0-beta.1")
         end
+
+        it "writes the prerelease version into the chart requirement" do
+          expect(checker.updated_requirements.first[:requirement]).to eq("1.9.0-beta.1")
+        end
+      end
+
+      context "when both stable and prerelease tags are charts" do
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.1\n1.9.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.1").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0").and_return(chart_manifest)
+        end
+
+        it "prefers the stable chart over the prerelease" do
+          expect(latest_version.to_s).to eq("1.9.0")
+        end
       end
 
       context "when the only chart update is ignored and image tags remain" do
@@ -441,7 +465,7 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
-      context "when candidate tags compare equally" do
+      context "when candidate tags are prereleases" do
         before do
           allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
             .with("public.ecr.aws/karpenter/karpenter")
@@ -452,12 +476,12 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
             .with("public.ecr.aws/karpenter/karpenter", "1.8.3-beta.2").and_return(chart_manifest)
         end
 
-        it "preserves registry order when parsed versions compare equally" do
-          latest_version
+        it "selects the highest prerelease version" do
+          expect(latest_version.to_s).to eq("1.8.3-beta.2")
 
           expect(Dependabot::Helm::Helpers)
             .to have_received(:fetch_tags_with_release_date_using_oci)
-            .with("public.ecr.aws/karpenter/karpenter", "1.8.3-beta.1")
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3-beta.2")
         end
       end
 

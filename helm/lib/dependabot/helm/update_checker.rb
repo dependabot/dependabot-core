@@ -494,9 +494,18 @@ module Dependabot
       sig { params(versions: T::Array[String]).returns(T::Array[String]) }
       def sort_versions_descending(versions)
         versions.each_with_index
-                .sort_by { |version, index| [version_class.new(version), -index] }
+                .sort_by { |version, index| [oci_tag_sort_version(version), -index] }
                 .reverse
                 .map { |version, _index| version }
+      end
+
+      sig { params(tag: String).returns(Gem::Version) }
+      def oci_tag_sort_version(tag)
+        version = tag.sub(/\A[vV]/, "").split("+", 2).first
+        Gem::Version.new(T.must(version))
+      rescue ArgumentError
+        normalized_version = version_class.new(tag).to_s.split("+", 2).first
+        Gem::Version.new(T.must(normalized_version))
       end
 
       sig { params(chart_name: String, repo_url: String).returns(T.nilable(T::Array[String])) }
