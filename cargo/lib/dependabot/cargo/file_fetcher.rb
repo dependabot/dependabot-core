@@ -315,7 +315,7 @@ module Dependabot
 
           return cargo_toml if workspace_root.path == cargo_toml.path
 
-          workspace_root
+          return workspace_root
         end
 
         parent_dirs = current_dir.scan("/").length

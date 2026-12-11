@@ -805,6 +805,28 @@ RSpec.describe Dependabot::Cargo::FileFetcher do
       end
     end
 
+    context "when package.workspace points to a different workspace root" do
+      let(:parent_fixture) do
+        fixture("github", "contents_cargo_manifest_member_with_workspace_path.json")
+      end
+
+      before do
+        stub_request(:get, url + "workspace/Cargo.toml?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: fixture("github", "contents_cargo_manifest_separate_workspace_root.json"),
+            headers: json_header
+          )
+      end
+
+      it "includes the declared workspace root" do
+        files_by_path = file_fetcher_instance.files.to_h { |file| [file.path, file] }
+
+        expect(files_by_path["/workspace/Cargo.toml"].name).to eq("workspace/Cargo.toml")
+      end
+    end
+
     context "when the workspace is not fetchable" do
       before do
         stub_request(:get, url + "lib/sub_crate/Cargo.toml?ref=sha")
