@@ -156,9 +156,7 @@ module Dependabot
         base_url = service_url_for_registry("providers.v1")
         response = http_get!(URI.join(base_url, "#{identifier}/versions"))
 
-        JSON.parse(response.body)
-            .fetch("versions")
-            .map { |release| version_class.new(release.fetch("version")) }
+        RegistryResponse.provider_versions(response.body)
       rescue Excon::Error
         raise error("Could not fetch provider versions")
       end
