@@ -72,6 +72,96 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     }]
   end
 
+  describe ".fetch_metadata" do
+    it "fast-fails optional requests to a host after a transport failure" do
+      error = Excon::Error::Timeout.new("unreachable")
+      expect(Excon).to receive(:get).once.and_raise(error)
+
+      expect do
+        described_class.fetch_metadata(
+          credentials: credentials,
+          url: "https://metadata.example/package-a/1.0/json/",
+          optional: true
+        )
+      end.to raise_error(Excon::Error::Timeout)
+
+      expect do
+        described_class.fetch_metadata(
+          credentials: credentials,
+          url: "https://metadata.example/package-b/1.0/json/",
+          optional: true
+        )
+      end.to raise_error(Excon::Error::Timeout)
+    end
+  end
+
+  describe "#resolvable_versions_with_full_unlock" do
+    let(:dependency_group) do
+      Dependabot::DependencyGroup.new(name: "python", rules: { "patterns" => ["*"] })
+    end
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "sdk",
+        version: "1.0.0",
+        requirements: [{ file: "constraints.txt", requirement: "==1.0.0", groups: [], source: nil }],
+        package_manager: "pip"
+      )
+    end
+    let(:peer) do
+      Dependabot::Dependency.new(
+        name: "core",
+        version: "1.0.0",
+        requirements: [{ file: "constraints.txt", requirement: "==1.0.0", groups: [], source: nil }],
+        package_manager: "pip"
+      )
+    end
+    let(:security_advisories) do
+      [
+        Dependabot::SecurityAdvisory.new(
+          dependency_name: "sdk",
+          package_manager: "pip",
+          vulnerable_versions: [Dependabot::Python::Requirement.new("< 2.0.0")]
+        )
+      ]
+    end
+    let(:resolver) do
+      described_class.new(
+        dependency: dependency,
+        dependency_files: dependency_files,
+        credentials: credentials,
+        ignored_versions: [],
+        security_advisories: security_advisories,
+        dependency_group: dependency_group,
+        grouped_dependencies: [dependency, peer]
+      )
+    end
+    let(:sdk_candidate) { Dependabot::Python::Version.new("2.0.0") }
+    let(:core_candidate) { Dependabot::Python::Version.new("1.5.0") }
+    let(:peer_resolver) do
+      described_class.new(
+        dependency: peer,
+        dependency_files: dependency_files,
+        credentials: credentials,
+        ignored_versions: [],
+        security_advisories: [],
+        dependency_group: dependency_group,
+        grouped_dependencies: [peer]
+      )
+    end
+
+    it "does not apply the lead dependency's advisories to its peer candidate" do
+      allow(resolver).to receive_messages(constraints_dependency?: true, full_unlock_candidate: sdk_candidate)
+      allow(resolver).to receive(:conflicting_group_pins).and_return([["core", "1.0.0"]], [])
+      allow(resolver).to receive(:resolver_for_group_peer).with(peer).and_return(peer_resolver)
+      allow(peer_resolver).to receive(:latest_group_candidate).and_return(core_candidate)
+
+      expect(resolver.resolvable_versions_with_full_unlock).to eq(
+        "sdk" => sdk_candidate,
+        "core" => core_candidate
+      )
+    end
+  end
+
   it_behaves_like "a pip resolver reading pyproject constraints"
 
   describe "#latest_resolvable_version" do
@@ -200,8 +290,13 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
       it "does not use RegistryClient's host-wide failure cache" do
         allow(Dependabot::RegistryClient).to receive(:get).and_call_original
+        allow(Excon).to receive(:get).and_call_original
 
         expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+        expect(Excon).to have_received(:get).with(
+          "https://pypi.org/pypi/django/3.2.4/json/",
+          hash_including(idempotent: true, retry_interval: 5)
+        )
         expect(Dependabot::RegistryClient).not_to have_received(:get)
           .with(url: "https://pypi.org/pypi/django/3.2.4/json/")
       end

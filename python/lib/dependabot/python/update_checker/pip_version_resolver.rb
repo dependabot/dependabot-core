@@ -28,43 +28,123 @@ module Dependabot
         extend T::Sig
 
         MetadataCache = T.type_alias { T::Hash[String, [Integer, String]] }
-        @metadata_caches = T.let({}, T::Hash[Integer, [WeakRef, MetadataCache]])
+        MetadataFailureCache = T.type_alias do
+          T::Hash[String, T.any(Excon::Error::Timeout, Excon::Error::Socket)]
+        end
+        MetadataCacheScope = T.type_alias { [WeakRef, MetadataCache, MetadataFailureCache] }
+        @metadata_caches = T.let({}, T::Hash[Integer, MetadataCacheScope])
         @metadata_cache_mutex = T.let(Mutex.new, Thread::Mutex)
 
         sig do
-          params(credentials: T::Array[Dependabot::Credential], url: String, optional: T::Boolean)
+          params(
+            credentials: T::Array[Dependabot::Credential],
+            url: String,
+            optional: T::Boolean,
+            bypass_registry_error_cache: T::Boolean
+          )
             .returns(Excon::Response)
         end
-        def self.fetch_metadata(credentials:, url:, optional:)
+        def self.fetch_metadata(credentials:, url:, optional:, bypass_registry_error_cache: false)
+          key = metadata_cache_key(url, credentials)
+          @metadata_cache_mutex.synchronize do
+            scope = metadata_cache_scope(credentials)
+            fetch_metadata_from_scope(
+              scope: scope,
+              key: key,
+              url: url,
+              optional: optional,
+              bypass_registry_error_cache: bypass_registry_error_cache
+            )
+          end
+        end
+
+        sig do
+          params(
+            scope: MetadataCacheScope,
+            key: String,
+            url: String,
+            optional: T::Boolean,
+            bypass_registry_error_cache: T::Boolean
+          ).returns(Excon::Response)
+        end
+        private_class_method def self.fetch_metadata_from_scope(
+          scope:,
+          key:,
+          url:,
+          optional:,
+          bypass_registry_error_cache:
+        )
+          cached = scope[1][key]
+          return Excon::Response.new(status: cached[0], body: cached[1]) if cached
+
+          host = URI(url).host
+          if optional && host && (cached_error = scope[2][host])
+            raise cached_error
+          end
+
+          response = fetch_metadata_response(
+            url: url,
+            optional: optional,
+            bypass_registry_error_cache: bypass_registry_error_cache
+          )
+          scope[1][key] = [response.status, response.body] if [200, 404].include?(response.status)
+          response
+        rescue Excon::Error::Timeout, Excon::Error::Socket => e
+          scope[2][host] = e if optional && host && cacheable_metadata_error?(e)
+          raise
+        end
+
+        sig { params(url: String, credentials: T::Array[Dependabot::Credential]).returns(String) }
+        private_class_method def self.metadata_cache_key(url, credentials)
           credential_scope = credentials.map do |credential|
             [credential.to_h, credential.scope, credential.replaces_base?]
           end
-          key = Digest::SHA256.hexdigest(JSON.generate([url, credential_scope]))
-          @metadata_cache_mutex.synchronize do
-            @metadata_caches.delete_if { |_, (scope, _)| !T.cast(scope.weakref_alive?, T.nilable(T::Boolean)) }
-            scope_id = credentials.object_id
-            scope = @metadata_caches[scope_id]
-            unless scope && T.cast(scope[0].__getobj__, T::Array[Dependabot::Credential]).equal?(credentials)
-              scope = [WeakRef.new(credentials), {}]
-              @metadata_caches[scope_id] = scope
-            end
-
-            cache = scope[1]
-            cached = cache[key]
-            return Excon::Response.new(status: cached[0], body: cached[1]) if cached
-
-            response = fetch_metadata_response(url: url, optional: optional)
-            cache[key] = [response.status, response.body] if [200, 404].include?(response.status)
-            response
-          end
+          Digest::SHA256.hexdigest(JSON.generate([url, credential_scope]))
         end
 
-        sig { params(url: String, optional: T::Boolean).returns(Excon::Response) }
-        private_class_method def self.fetch_metadata_response(url:, optional:)
-          # Optional peer requests must not poison RegistryClient's host-wide error cache.
+        sig { params(credentials: T::Array[Dependabot::Credential]).returns(MetadataCacheScope) }
+        private_class_method def self.metadata_cache_scope(credentials)
+          @metadata_caches.delete_if do |_, (scope, _, _)|
+            !T.cast(scope.weakref_alive?, T.nilable(T::Boolean))
+          end
+          scope_id = credentials.object_id
+          scope = @metadata_caches[scope_id]
+          return scope if scope && T.cast(scope[0].__getobj__, T::Array[Dependabot::Credential]).equal?(credentials)
+
+          scope = [WeakRef.new(credentials), {}, {}]
+          @metadata_caches[scope_id] = scope
+          scope
+        end
+
+        sig { params(url: String, optional: T::Boolean, bypass_registry_error_cache: T::Boolean).returns(Excon::Response) }
+        private_class_method def self.fetch_metadata_response(url:, optional:, bypass_registry_error_cache:)
+          # Optional peer requests must not poison RegistryClient's host-wide error cache or retry timeouts.
           return Excon.get(url, **SharedHelpers.excon_defaults) if optional
 
+          # Candidate metadata is required for compatibility checks, but should not poison release discovery.
+          if bypass_registry_error_cache
+            return Excon.get(
+              url,
+              idempotent: true,
+              **SharedHelpers.excon_defaults,
+              retry_interval: 5
+            )
+          end
+
           Dependabot::RegistryClient.get(url: url)
+        end
+
+        sig do
+          params(error: T.any(Excon::Error::Timeout, Excon::Error::Socket))
+            .returns(T::Boolean)
+        end
+        private_class_method def self.cacheable_metadata_error?(error)
+          return true unless error.is_a?(Excon::Error::Socket)
+
+          case error.socket_error
+          when EOFError then false
+          else true
+          end
         end
 
         sig do
@@ -167,13 +247,6 @@ module Dependabot
           end
         end
 
-        protected
-
-        sig { returns(T.nilable(Dependabot::Version)) }
-        def latest_candidate_version
-          latest_version_finder.latest_version(language_version: language_version_manager.python_version)
-        end
-
         sig do
           params(
             resolvers: T::Hash[String, PipVersionResolver],
@@ -209,6 +282,13 @@ module Dependabot
         rescue JSON::ParserError
           Dependabot.logger.warn("Failed to parse candidate Python dependency metadata JSON response")
           nil
+        end
+
+        protected
+
+        sig { returns(T.nilable(Dependabot::Version)) }
+        def latest_candidate_version
+          latest_version_finder.latest_version(language_version: language_version_manager.python_version)
         end
 
         sig do
@@ -295,7 +375,7 @@ module Dependabot
 
           peer_resolver = resolver_for_group_peer(peer)
           candidate = peer_resolver.latest_group_candidate(resolvers: resolvers, versions: versions)
-          return false unless candidate && group_candidate_allowed?(peer, candidate)
+          return false unless candidate
 
           versions[name] = candidate
           resolvers[name] = peer_resolver
@@ -694,7 +774,8 @@ module Dependabot
             response = PipVersionResolver.fetch_metadata(
               credentials: credentials,
               url: url,
-              optional: optional || bypass_registry_error_cache
+              optional: optional,
+              bypass_registry_error_cache: bypass_registry_error_cache
             )
             return [response, true] if response.status == 200
 

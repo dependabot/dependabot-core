@@ -56,7 +56,10 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
   let(:job) do
     instance_double(
       Dependabot::Job,
-      source: instance_double(Dependabot::Source, directory: "/api")
+      source: instance_double(Dependabot::Source, directory: "/api"),
+      dependencies: [],
+      name_normaliser: ->(name) { name.downcase.gsub(/[-_.]+/, "-") },
+      security_updates_only?: false
     )
   end
 
@@ -246,6 +249,22 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
         expected_deps = %w(rails redis-client)
         included_deps = original_deps.select { |dep| expected_deps.include?(dep.name) }
         expect(included_deps.length).to eq(2)
+      end
+
+      it "retains permitted non-vulnerable security companions" do
+        allow(job).to receive_messages(security_updates_only?: true, dependencies: ["rails"])
+        allow(job).to receive(:allowed_update?) do |dep, check_vulnerability: true, **|
+          dep.name == "rails" || (!check_vulnerability && dep.name == "redis-client")
+        end
+        allow(dependency_group).to receive(:contains?) do |dep|
+          %w(rails redis-client puma).include?(dep.name)
+        end
+        allow(dependency_change.updated_dependencies).to receive(:clear).and_call_original
+        allow(dependency_change.updated_dependencies).to receive(:concat).and_call_original
+
+        selector.filter_to_group!(dependency_change)
+
+        expect(dependency_change.updated_dependencies.map(&:name)).to contain_exactly("rails", "redis-client")
       end
 
       it "preserves file diffs" do

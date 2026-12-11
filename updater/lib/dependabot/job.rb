@@ -343,6 +343,8 @@ module Dependabot
     # @param check_previous_version [Boolean] When true, checks if the previous version
     #   was vulnerable instead of the current version. This prevents security updates
     #   from being filtered out after the dependency has already been updated in group scenarios.
+    # @param check_vulnerability [Boolean] When false, applies allow rules without requiring
+    #   the dependency itself to be vulnerable (for permitted security-update companions).
     #
     # NOTE: update-types (semver-based filtering) is handled in ignore_conditions_for,
     # not here — allowed_update? runs pre-resolution when only the current version is
@@ -350,8 +352,14 @@ module Dependabot
     #
     # rubocop:disable Metrics/PerceivedComplexity
     # rubocop:disable Metrics/CyclomaticComplexity
-    sig { params(dependency: Dependency, check_previous_version: T::Boolean).returns(T::Boolean) }
-    def allowed_update?(dependency, check_previous_version: false)
+    sig do
+      params(
+        dependency: Dependency,
+        check_previous_version: T::Boolean,
+        check_vulnerability: T::Boolean
+      ).returns(T::Boolean)
+    end
+    def allowed_update?(dependency, check_previous_version: false, check_vulnerability: true)
       # Ignoring all versions is another way to say no updates allowed
       if completely_ignored?(dependency)
         Dependabot.logger.info("All versions of #{dependency.name} ignored, no update allowed")
@@ -363,7 +371,7 @@ module Dependabot
         # NOTE: Preview supports specifying a "security" update type whereas
         # native will say "security-updates-only"
         security_update = update.update_type == "security" || security_updates_only?
-        next false if security_update && !vulnerable?(dependency, check_previous_version)
+        next false if check_vulnerability && security_update && !vulnerable?(dependency, check_previous_version)
 
         # Check the dependency-name (defaulting to matching)
         condition_name = update.dependency_name || dependency.name

@@ -110,6 +110,19 @@ module Dependabot
         Dependabot.logger.info("No dependencies were filtered out")
       end
 
+      sig do
+        params(
+          dep: Dependabot::Dependency,
+          job: Dependabot::Job,
+          directory: String
+        ).returns(T::Boolean)
+      end
+      def eligible_for_group?(dep, job:, directory:)
+        group_contains_dependency?(dep, directory) &&
+          allowed_by_config?(dep, job, security_companion: security_update_companion?(dep, job)) &&
+          !dependency_belongs_to_more_specific_group?(dep, directory)
+      end
+
       sig { params(dependency_change: Dependabot::DependencyChange).void }
       def annotate_dependency_drift!(dependency_change)
         dependency_drift = T.let([], T::Array[String])
@@ -209,7 +222,8 @@ module Dependabot
         job = dependency_change.job
 
         Array(dependency_change.updated_dependencies).each do |dep|
-          if group_contains_dependency?(dep, directory) && allowed_by_config?(dep, job)
+          if group_contains_dependency?(dep, directory) &&
+             allowed_by_config?(dep, job, security_companion: security_update_companion?(dep, job))
             if dependency_belongs_to_more_specific_group?(dep, directory)
               annotate_dependency_selection(dep, :belongs_to_more_specific_group)
               filtered_out_deps << dep
@@ -230,7 +244,9 @@ module Dependabot
       sig { params(dep: Dependabot::Dependency, directory: String, job: Dependabot::Job).returns(Symbol) }
       def determine_filtering_reason(dep, directory, job)
         return :not_in_group unless group_contains_dependency?(dep, directory)
-        return :filtered_by_config unless allowed_by_config?(dep, job)
+
+        security_companion = security_update_companion?(dep, job)
+        return :filtered_by_config unless allowed_by_config?(dep, job, security_companion:)
 
         :unknown
       end
@@ -280,12 +296,20 @@ module Dependabot
         @group.applies_to
       end
 
-      sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
-      def allowed_by_config?(dep, job)
-        ignore_conditions = job.ignore_conditions_for(dep)
-        return false if ignore_conditions.any?(Dependabot::Config::IgnoreCondition::ALL_VERSIONS)
+      sig { params(dep: Dependabot::Dependency, job: Dependabot::Job, security_companion: T::Boolean).returns(T::Boolean) }
+      def allowed_by_config?(dep, job, security_companion: false)
+        return false if job.ignore_conditions_for(dep).any?(Dependabot::Config::IgnoreCondition::ALL_VERSIONS)
 
-        job.allowed_update?(dep, check_previous_version: true)
+        job.allowed_update?(dep, check_previous_version: true, check_vulnerability: !security_companion)
+      end
+
+      sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
+      def security_update_companion?(dep, job)
+        dependencies = job.dependencies
+        return false unless job.security_updates_only? && dependencies
+
+        name_normaliser = T.must(job.name_normaliser)
+        dependencies.none? { |name| name_normaliser.call(name) == name_normaliser.call(dep.name) }
       end
 
       sig { params(dep_name: String, pattern: String).returns(T::Boolean) }

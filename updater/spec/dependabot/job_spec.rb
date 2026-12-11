@@ -291,6 +291,12 @@ RSpec.describe Dependabot::Job do
         it { is_expected.to be(true) }
       end
 
+      context "when checking a permitted non-vulnerable companion" do
+        it "applies allow rules without requiring an advisory" do
+          expect(job.allowed_update?(dependency, check_vulnerability: false)).to be(true)
+        end
+      end
+
       context "when dealing with a security fix that doesn't apply" do
         let(:security_advisories) do
           [

@@ -42,7 +42,8 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       all_dependencies: all_dependencies,
       dependency_files: dependency_files,
       handled_dependencies: [],
-      notices: []
+      notices: [],
+      groups: []
     ).tap do |snapshot|
       allow(snapshot).to receive(:add_handled_dependencies)
     end
@@ -89,6 +90,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         Dependabot::Dependency,
         name: "dep1",
         version: "1.0.0",
+        previous_version: nil,
         directory: nil,
         all_versions: ["1.0.0"],
         requirements: [],
@@ -98,6 +100,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         Dependabot::Dependency,
         name: "dep2",
         version: "2.0.0",
+        previous_version: nil,
         directory: nil,
         all_versions: ["2.0.0"],
         requirements: [],
@@ -201,12 +204,61 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       )
     end
 
+    it "does not pass peers rejected by ordinary update policy to the resolver" do
+      allow(group).to receive_messages(patterns: nil, applies_to: nil, exclude_patterns: nil, update_types: nil)
+      allow(group).to receive(:contains?).and_return(true)
+      allow(job).to receive(:allowed_update?) { |peer, **| peer.name == "dep1" }
+
+      result = test_instance.update_checker_for(
+        dependencies.first,
+        [],
+        group,
+        raise_on_ignored: false,
+        current_dependencies: dependencies
+      )
+
+      expect(result.options[:grouped_dependencies]).to eq([dependencies.first])
+    end
+
+    it "does not pass peers claimed by a more-specific group to the resolver" do
+      specific_group = Dependabot::DependencyGroup.new(
+        name: "specific",
+        rules: { "patterns" => ["dep2"] }
+      )
+      allow(group).to receive_messages(
+        patterns: ["*"],
+        contains?: true,
+        exclude_patterns: nil,
+        update_types: nil,
+        applies_to: "version-updates",
+        dependencies: []
+      )
+      allow(specific_group).to receive(:contains?) { |peer| peer.name == "dep2" }
+      allow(dependency_snapshot).to receive(:groups).and_return([group, specific_group])
+      allow(job).to receive(:allowed_update?).and_return(true)
+
+      result = test_instance.update_checker_for(
+        dependencies.first,
+        [],
+        group,
+        raise_on_ignored: false,
+        current_dependencies: dependencies
+      )
+
+      expect(result.options[:grouped_dependencies]).to eq([dependencies.first])
+    end
+
     it "keeps same-named peers' policies distinct and includes permitted security peers" do
-      allow(job).to receive_messages(package_manager: "pip", security_updates_only?: true)
+      allow(job).to receive_messages(
+        package_manager: "pip",
+        security_updates_only?: true,
+        dependencies: ["pydantic"]
+      )
       name_normaliser = ->(name) { name.downcase.gsub(/[-_.]+/, "-") }
       allow(Dependabot::Dependency).to receive(:name_normaliser_for_package_manager) do |package_manager|
         name_normaliser if package_manager == "pip"
       end
+      allow(job).to receive(:name_normaliser).and_return(name_normaliser)
       lead = Dependabot::Dependency.new(
         name: "pydantic",
         version: "2.13.5",
@@ -242,6 +294,8 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       )
       security_group.dependencies << lead
 
+      allow(dependency_snapshot).to receive(:groups).and_return([security_group])
+      allow(job).to receive_messages(allowed_update?: true, matching_allow_rules: [:allowed])
       allow(job).to receive(:ignore_conditions_for) do |peer|
         peer.directory == "/one" ? [">= 3"] : ["< 2"]
       end

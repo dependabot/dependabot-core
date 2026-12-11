@@ -12,6 +12,7 @@ require "dependabot/service"
 require "dependabot/notices"
 require "dependabot/update_checkers/base"
 require "dependabot/update_checkers/cooldown_calculation"
+require "dependabot/updater/group_dependency_selector"
 
 # This module contains the methods required to build a DependencyChange for
 # a single DependencyGroup.
@@ -686,7 +687,17 @@ module Dependabot
       def current_grouped_dependencies(dependency_group, current_dependencies)
         return dependency_group.dependencies unless current_dependencies
 
-        current_dependencies.select { |peer| dependency_group.contains?(peer) }
+        selector = GroupDependencySelector.new(
+          group: dependency_group,
+          dependency_snapshot: dependency_snapshot
+        )
+        current_dependencies.select do |peer|
+          selector.eligible_for_group?(
+            peer,
+            job: job,
+            directory: peer.directory || job.source.directory || "."
+          )
+        end
       end
 
       sig do
