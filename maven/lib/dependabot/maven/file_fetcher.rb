@@ -10,6 +10,7 @@ require "dependabot/file_fetchers/base"
 require "dependabot/file_filtering"
 require "dependabot/experiments"
 require "dependabot/maven/file_parser/wrapper_mojo"
+require "dependabot/maven/version"
 
 module Dependabot
   module Maven
@@ -88,7 +89,7 @@ module Dependabot
         return [] unless properties
 
         files = T.let([properties], T::Array[DependencyFile])
-        files.concat(maven_config_files_for_dir(dir))
+        files.concat(maven_config_files_for_dir(dir, T.must(properties.content)))
         WRAPPER_ALL_SCRIPTS.each do |script|
           script_path = dir == "." ? script : File.join(dir, script)
           f = fetch_file_if_present(script_path)
@@ -104,14 +105,14 @@ module Dependabot
         []
       end
 
-      sig { params(dir: String).returns(T::Array[DependencyFile]) }
-      def maven_config_files_for_dir(dir)
+      sig { params(dir: String, properties: String).returns(T::Array[DependencyFile]) }
+      def maven_config_files_for_dir(dir, properties)
         config_path = File.join(dir, MAVEN_CONFIG_RELATIVE).delete_prefix("./")
         config = fetch_maven_support_file(config_path)
         return [] unless config
 
         settings_files = T.let([], T::Array[DependencyFile])
-        config.content = sanitized_maven_config(dir, T.must(config.content), settings_files)
+        config.content = sanitized_maven_config(dir, T.must(config.content), settings_files, properties)
 
         [config] + settings_files
       end
@@ -120,11 +121,12 @@ module Dependabot
         params(
           dir: String,
           content: String,
-          settings_files: T::Array[DependencyFile]
+          settings_files: T::Array[DependencyFile],
+          properties: String
         ).returns(String)
       end
-      def sanitized_maven_config(dir, content, settings_files)
-        arguments = normalized_maven_config_arguments(content)
+      def sanitized_maven_config(dir, content, settings_files, properties)
+        arguments = normalized_maven_config_arguments(content, properties)
         result = T.let([], T::Array[String])
 
         index = 0
@@ -166,11 +168,25 @@ module Dependabot
         content.end_with?("\n") ? "#{sanitized}\n" : sanitized
       end
 
-      sig { params(content: String).returns(T::Array[String]) }
-      def normalized_maven_config_arguments(content)
+      sig { params(content: String, properties: String).returns(T::Array[String]) }
+      def normalized_maven_config_arguments(content, properties)
+        lines = content.lines.map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+        return lines unless legacy_maven_config?(properties)
+
+        legacy_maven_config_arguments(lines)
+      end
+
+      sig { params(properties: String).returns(T::Boolean) }
+      def legacy_maven_config?(properties)
+        url = FileParser::WrapperMojo.get_property_value(properties, "distributionUrl")
+        version = url && FileParser::WrapperMojo.extract_distribution_version(url)
+        !!(version && Version.correct?(version) && Version.new(version) < Version.new("3.9"))
+      end
+
+      sig { params(lines: T::Array[String]).returns(T::Array[String]) }
+      def legacy_maven_config_arguments(lines)
         expecting_value = T.let(false, T::Boolean)
-        content.lines.map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
-               .flat_map do |line|
+        lines.flat_map do |line|
           tokens = maven_config_tokens(line)
           arguments = expecting_value && tokens.length > 1 ? [line] : tokens
           expecting_value = (GLOBAL_SETTINGS_OPTIONS + UNMATERIALIZED_CONFIG_OPTIONS).include?(arguments.last)
@@ -219,7 +235,7 @@ module Dependabot
         return next_config_argument_index(arguments, index) unless settings_file
 
         result << arguments.fetch(index)
-        result << path
+        result << Pathname.new(settings_file.name).relative_path_from(Pathname.new(dir)).to_path
         settings_files << settings_file
         index + 2
       end
@@ -241,8 +257,11 @@ module Dependabot
       end
       def append_inline_global_settings(dir, settings_path, argument, result, settings_files)
         settings_file = fetch_relative_support_file(dir, settings_path)
-        result << argument if settings_file
-        settings_files << settings_file if settings_file
+        return unless settings_file
+
+        normalized_path = Pathname.new(settings_file.name).relative_path_from(Pathname.new(dir)).to_path
+        result << "#{argument.delete_suffix(settings_path)}#{normalized_path}"
+        settings_files << settings_file
       end
 
       sig { params(argument: String).returns(T::Boolean) }

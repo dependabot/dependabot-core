@@ -894,6 +894,56 @@ RSpec.describe Dependabot::Maven::FileFetcher do
         expect(updater.update_files(files.find { |file| file.name == "pom.xml" })).not_to be_empty
       end
 
+      context "when Maven 3.9 config contains spaces in an argument" do
+        before do
+          File.write(File.join(repo_contents_path, ".mvn/maven.config"), "-Dlabel=release candidate\n-q clean\n")
+        end
+
+        it "preserves whole lines" do
+          config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+          expect(config.content.lines.map(&:strip)).to eq(["-Dlabel=release candidate", "-q clean"])
+        end
+      end
+
+      context "when the distribution version is unknown" do
+        before do
+          File.write(
+            File.join(repo_contents_path, ".mvn/wrapper/maven-wrapper.properties"),
+            "distributionUrl=https://example.com/current.zip\n"
+          )
+          File.write(File.join(repo_contents_path, ".mvn/maven.config"), "-Dlabel=release candidate\n")
+        end
+
+        it "preserves a line as one argument" do
+          config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+          expect(config.content.lines.map(&:strip)).to eq(["-Dlabel=release candidate"])
+        end
+      end
+
+      context "when global settings paths contain redundant segments" do
+        before do
+          File.write(File.join(repo_contents_path, "settings.xml"), "<settings/>")
+        end
+
+        it "normalizes an inline path to the fetched file" do
+          File.write(File.join(repo_contents_path, ".mvn/maven.config"), "--global-settings=config/../settings.xml\n")
+          files = fetched_files
+          config = files.find { |file| file.name == ".mvn/maven.config" }
+
+          expect(files.map(&:name)).to include("settings.xml")
+          expect(config.content).to eq("--global-settings=settings.xml\n")
+        end
+
+        it "normalizes a separate path to the fetched file" do
+          File.write(File.join(repo_contents_path, ".mvn/maven.config"), "--global-settings\nconfig/../settings.xml\n")
+          files = fetched_files
+          config = files.find { |file| file.name == ".mvn/maven.config" }
+
+          expect(files.map(&:name)).to include("settings.xml")
+          expect(config.content).to eq("--global-settings\nsettings.xml\n")
+        end
+      end
+
       context "when config lines contain comments and a settings path with spaces" do
         before do
           File.write(
@@ -912,6 +962,10 @@ RSpec.describe Dependabot::Maven::FileFetcher do
 
       context "when a settings option ends a multi-token line" do
         before do
+          File.write(
+            File.join(repo_contents_path, ".mvn/wrapper/maven-wrapper.properties"),
+            "distributionUrl=https://example.com/apache-maven-3.8.8-bin.zip\n"
+          )
           File.write(
             File.join(repo_contents_path, ".mvn/maven.config"),
             "-B --global-settings\n.mvn/global settings.xml\n"
@@ -1067,6 +1121,7 @@ RSpec.describe Dependabot::Maven::FileFetcher do
               "-f",
               ".mvn/alternate-pom-alias.xml",
               "--global-settings=../../settings.xml",
+              "--global-settings=/etc/maven/settings.xml",
               ""
             ].join("\n")
           )
@@ -1074,6 +1129,10 @@ RSpec.describe Dependabot::Maven::FileFetcher do
 
         context "when Maven config references a log file" do
           before do
+            File.write(
+              File.join(repo_contents_path, ".mvn/wrapper/maven-wrapper.properties"),
+              "distributionUrl=https://example.com/apache-maven-3.8.8-bin.zip\n"
+            )
             File.write(
               File.join(repo_contents_path, ".mvn/maven.config"),
               [
@@ -1174,6 +1233,10 @@ RSpec.describe Dependabot::Maven::FileFetcher do
 
           context "when a quiet flag shares a line with a goal" do
             before do
+              File.write(
+                File.join(repo_contents_path, ".mvn/wrapper/maven-wrapper.properties"),
+                "distributionUrl=https://example.com/apache-maven-3.8.8-bin.zip\n"
+              )
               File.write(File.join(repo_contents_path, ".mvn/maven.config"), "-q clean\n")
             end
 
