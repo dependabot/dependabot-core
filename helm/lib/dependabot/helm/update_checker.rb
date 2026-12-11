@@ -45,6 +45,7 @@ module Dependabot
         \z
         \z
       /x
+      OCI_PRERELEASE_VERSION = /(?<![A-Za-z0-9])v?\d+(?:\.\d+)*-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*/
 
       require_relative "update_checker/latest_version_resolver"
       require_relative "update_checker/requirements_updater"
@@ -133,11 +134,35 @@ module Dependabot
       # gate out a release that a lower one still needs updated to.
       sig { returns(Dependabot::Version) }
       def chart_anchor_version
+        T.must(chart_constraints.map { |constraint| anchor_for_constraint(constraint) }.min)
+      end
+
+      sig { returns(T::Array[String]) }
+      def chart_constraints
         constraints = dependency.requirements
                                 .select { |r| r.metadata_symbol("type") == :helm_chart }
                                 .map { |r| chart_constraint_for(r) }
-        constraints = [dependency.version.to_s] if constraints.empty?
-        T.must(constraints.map { |c| anchor_for_constraint(c) }.min)
+        constraints.empty? ? [dependency.version.to_s] : constraints
+      end
+
+      sig { returns(T.nilable(String)) }
+      def chart_prerelease_anchor
+        anchor_segments = T.must(current_version).segments
+        prerelease_versions = chart_constraints.flat_map do |constraint|
+          constraint.scan(OCI_PRERELEASE_VERSION)
+        end
+
+        prerelease_versions
+          .select { |version| parse_oci_tag_version(version).release_segments == anchor_segments }
+          .min { |left, right| compare_oci_tag_versions(left, right) }
+      end
+
+      sig { params(version: String).returns(T::Boolean) }
+      def chart_version_is_newer?(version)
+        prerelease_anchor = chart_prerelease_anchor
+        return compare_oci_tag_versions(version, prerelease_anchor).positive? if prerelease_anchor
+
+        version_class.new(version) > T.must(current_version)
       end
 
       # Anchors a single constraint on a concrete version. Single/lenient forms
@@ -259,8 +284,8 @@ module Dependabot
         # Compare against current_version (the anchored floor) rather than
         # dependency.version: for a range constraint (">=1.0.0 <2.0.0") the raw
         # version string isn't a single parseable version.
-        newer = releases.reject do |release|
-          version_class.new(T.cast(release["version"], String)) <= current_version
+        newer = releases.select do |release|
+          chart_version_is_newer?(T.cast(release["version"], String))
         end
         filtered = newer.reject do |release|
           release_version = version_class.new(T.cast(release["version"], String))
@@ -329,7 +354,7 @@ module Dependabot
         # nilable current_version handling.
         return super unless dependency_type == :helm_chart
 
-        return false unless version_class.new(latest_version.to_s) > T.must(current_version)
+        return false unless chart_version_is_newer?(latest_version.to_s)
 
         # For a chart dependency, an "update" means the authored Chart.yaml
         # constraint actually changes. The RequirementsUpdater deliberately
@@ -442,7 +467,7 @@ module Dependabot
         return OciTagScanResult.new(version: nil, stop_index_fallback: false) unless tags && !tags.empty?
 
         oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
-        newer_tags = tags.reject { |tag| version_class.new(tag) <= current_version }
+        newer_tags = tags.select { |tag| chart_version_is_newer?(tag) }
         prioritized_tags = prioritize_unignored_oci_tags(sort_versions_descending(newer_tags))
         candidate_tags = prioritized_tags.take(MAX_OCI_TAGS_TO_CHECK)
         return OciTagScanResult.new(version: nil, stop_index_fallback: false) if candidate_tags.empty?
@@ -699,7 +724,7 @@ module Dependabot
 
       sig { params(all_versions: T::Array[String]).returns(T::Array[String]) }
       def filter_valid_versions(all_versions)
-        newer = all_versions.reject { |version| version_class.new(version) <= current_version }
+        newer = all_versions.select { |version| chart_version_is_newer?(version) }
         filtered = newer.reject do |version|
           helm_ignore_requirements.any? { |r| r.satisfied_by?(version_class.new(version)) }
         end

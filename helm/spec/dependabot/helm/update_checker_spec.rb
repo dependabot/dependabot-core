@@ -437,6 +437,46 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
+      context "when upgrading an installed prerelease chart" do
+        let(:version) { "1.9.0-beta.1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.2\n1.9.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.2").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0").and_return(chart_manifest)
+        end
+
+        it "selects the final release over the installed prerelease" do
+          expect(latest_version.to_s).to eq("1.9.0")
+        end
+
+        it "reports the final release as an update" do
+          expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+        end
+
+        context "when only a later prerelease exists" do
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.9.0-beta.2")
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.2").and_return(chart_manifest)
+          end
+
+          it "selects and reports the later prerelease as an update" do
+            expect(latest_version.to_s).to eq("1.9.0-beta.2")
+            expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+          end
+        end
+      end
+
       context "when the only chart update is ignored and image tags remain" do
         let(:ignored_versions) { ["1.8.3"] }
         let(:raise_on_ignored) { true }
