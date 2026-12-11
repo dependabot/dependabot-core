@@ -910,6 +910,24 @@ RSpec.describe Dependabot::Maven::FileFetcher do
         end
       end
 
+      context "when a settings option ends a multi-token line" do
+        before do
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "-B --global-settings\n.mvn/global settings.xml\n"
+          )
+          File.write(File.join(repo_contents_path, ".mvn/global settings.xml"), "<settings/>")
+        end
+
+        it "preserves and fetches the complete settings path on the next line" do
+          files = fetched_files
+          config = files.find { |file| file.name == ".mvn/maven.config" }
+
+          expect(files.find { |file| file.name == ".mvn/global settings.xml" }).to be_support_file
+          expect(config.content.lines.map(&:strip)).to eq(["-B", "--global-settings", ".mvn/global settings.xml"])
+        end
+      end
+
       context "when settings are relative to a configured subdirectory" do
         let(:directory) { "/service" }
 
@@ -1052,6 +1070,145 @@ RSpec.describe Dependabot::Maven::FileFetcher do
               ""
             ].join("\n")
           )
+        end
+
+        context "when Maven config references a log file" do
+          before do
+            File.write(
+              File.join(repo_contents_path, ".mvn/maven.config"),
+              [
+                "--log-file=logs/maven.log",
+                "-l",
+                "logs/maven-alias.log",
+                "-llogs/attached.log",
+                "-Drevision=1.0.0",
+                ""
+              ].join("\n")
+            )
+          end
+
+          context "when Maven config has multiple arguments on a line" do
+            before do
+              File.write(
+                File.join(repo_contents_path, ".mvn/maven.config"),
+                "-Drevision=1.0.0 -Dlabel=\"release candidate\" -B\n"
+              )
+            end
+
+            it "writes each argument on its own line" do
+              config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+              expect(config.content.lines.map(&:strip)).to eq(
+                ["-Drevision=1.0.0", "-Dlabel=release candidate", "-B"]
+              )
+            end
+          end
+
+          context "when inline global settings share a line with another option" do
+            before do
+              File.write(
+                File.join(repo_contents_path, ".mvn/maven.config"),
+                "--global-settings=.mvn/global-settings.xml -Drevision=1.0.0\n"
+              )
+            end
+
+            it "handles each option independently" do
+              files = fetched_files
+              config = files.find { |file| file.name == ".mvn/maven.config" }
+
+              expect(files.map(&:name)).to include(".mvn/global-settings.xml")
+              expect(config.content.lines.map(&:strip)).to eq(
+                ["--global-settings=.mvn/global-settings.xml", "-Drevision=1.0.0"]
+              )
+            end
+          end
+
+          context "when a config line contains unmatched double quotes" do
+            before do
+              File.write(
+                File.join(repo_contents_path, ".mvn/maven.config"),
+                "-Drevision=1.0.0\n-Drelease.note=\"unterminated value\n-Drelease.note2=it's\n"
+              )
+            end
+
+            it "does not abort and keeps apostrophes literal" do
+              config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+              expect(config.content).to include("-Drelease.note=unterminated value")
+              expect(config.content).to include("-Drelease.note2=it's")
+            end
+          end
+
+          context "when a multi-option line contains a Windows path" do
+            before do
+              File.write(
+                File.join(repo_contents_path, ".mvn/maven.config"),
+                "-Dpath=C:\\maven\\settings.xml -B\n"
+              )
+            end
+
+            it "preserves backslashes in arguments" do
+              config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+              expect(config.content.lines.map(&:strip)).to eq(
+                ["-Dpath=C:\\maven\\settings.xml", "-B"]
+              )
+            end
+          end
+
+          context "when Maven config includes quiet and no-progress flags" do
+            before do
+              File.write(
+                File.join(repo_contents_path, ".mvn/maven.config"),
+                "-q\n--quiet\n-ntp\n--no-transfer-progress\n-B\n-Drevision=1.0.0\n"
+              )
+            end
+
+            it "removes flags that hide Maven progress" do
+              config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+              expect(config.content).not_to include("-q", "--quiet", "-ntp", "--no-transfer-progress")
+              expect(config.content).to include("-B", "-Drevision=1.0.0")
+            end
+          end
+
+          context "when a quiet flag shares a line with a goal" do
+            before do
+              File.write(File.join(repo_contents_path, ".mvn/maven.config"), "-q clean\n")
+            end
+
+            it "removes the quiet flag and keeps the goal" do
+              config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+              expect(config.content.lines.map(&:strip)).to eq(["clean"])
+            end
+          end
+
+          context "when a configured global settings file is excluded" do
+            before do
+              File.write(
+                File.join(repo_contents_path, ".mvn/maven.config"),
+                "--global-settings=.mvn/global-settings.xml\n-Drevision=1.0.0\n"
+              )
+              file_fetcher_instance.exclude_paths = [".mvn/global-settings.xml"]
+            end
+
+            it "removes the settings reference when its file is excluded" do
+              files = fetched_files
+              config = files.find { |file| file.name == ".mvn/maven.config" }
+
+              expect(files.map(&:name)).not_to include(".mvn/global-settings.xml")
+              expect(config.content).not_to include("--global-settings")
+              expect(config.content).to include("-Drevision=1.0.0")
+            end
+          end
+
+          it "removes log file options from the copied config" do
+            config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+            expect(config.content).not_to include("--log-file", "logs/", "-l")
+            expect(config.content).to include("-Drevision=1.0.0")
+          end
         end
 
         context "when Maven config has file options with comments and attached values" do

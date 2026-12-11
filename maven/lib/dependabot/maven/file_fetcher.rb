@@ -36,7 +36,10 @@ module Dependabot
         -f
         --settings
         -s
+        --log-file
+        -l
       ).freeze
+      PROGRESS_HIDING_OPTIONS = %w(-q --quiet -ntp --no-transfer-progress).freeze
       MAVEN_FAILURE_OPTIONS = %w(-fae -ff -fn).freeze
 
       WRAPPER_UNIX_SCRIPTS    = %w(mvnw mvnwDebug).freeze
@@ -121,7 +124,7 @@ module Dependabot
         ).returns(String)
       end
       def sanitized_maven_config(dir, content, settings_files)
-        arguments = content.lines.map(&:strip).reject { |arg| arg.empty? || arg.start_with?("#") }
+        arguments = normalized_maven_config_arguments(content)
         result = T.let([], T::Array[String])
 
         index = 0
@@ -130,6 +133,11 @@ module Dependabot
 
           if UNMATERIALIZED_CONFIG_OPTIONS.include?(argument)
             index = next_config_argument_index(arguments, index)
+            next
+          end
+
+          if PROGRESS_HIDING_OPTIONS.include?(argument)
+            index += 1
             next
           end
 
@@ -156,6 +164,44 @@ module Dependabot
 
         sanitized = result.join("\n")
         content.end_with?("\n") ? "#{sanitized}\n" : sanitized
+      end
+
+      sig { params(content: String).returns(T::Array[String]) }
+      def normalized_maven_config_arguments(content)
+        expecting_value = T.let(false, T::Boolean)
+        content.lines.map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+               .flat_map do |line|
+          tokens = maven_config_tokens(line)
+          arguments = expecting_value && tokens.length > 1 ? [line] : tokens
+          expecting_value = (GLOBAL_SETTINGS_OPTIONS + UNMATERIALIZED_CONFIG_OPTIONS).include?(arguments.last)
+          arguments
+        end
+      end
+
+      sig { params(line: String).returns(T::Array[String]) }
+      def maven_config_tokens(line)
+        tokens = T.let([], T::Array[String])
+        token = +""
+        quoted = T.let(false, T::Boolean)
+        token_started = T.let(false, T::Boolean)
+
+        line.each_char do |character|
+          if character == '"'
+            quoted = !quoted
+            token_started = true
+          elsif character.match?(/\s/) && !quoted
+            if token_started
+              tokens << token
+              token = +""
+              token_started = false
+            end
+          else
+            token << character
+            token_started = true
+          end
+        end
+        tokens << token if token_started
+        tokens
       end
 
       sig do
@@ -202,6 +248,7 @@ module Dependabot
       sig { params(argument: String).returns(T::Boolean) }
       def unmaterialized_config_option?(argument)
         return false if MAVEN_FAILURE_OPTIONS.include?(argument)
+        return true if argument.start_with?("--log-file=", "-l")
 
         UNMATERIALIZED_CONFIG_OPTIONS.any? { |option| argument.start_with?("#{option}=") } ||
           %w(-f -t -gt -s).any? { |option| argument.start_with?(option) && argument != option }
@@ -223,6 +270,11 @@ module Dependabot
         return if path.start_with?("-") || Pathname.new(path).absolute?
 
         support_path = Pathname.new(File.join(dir, path)).cleanpath.to_path
+        return if Dependabot::FileFiltering.should_exclude_path?(
+          support_path,
+          "Maven configuration support file",
+          @exclude_paths
+        )
 
         fetch_maven_support_file(support_path)
       end
