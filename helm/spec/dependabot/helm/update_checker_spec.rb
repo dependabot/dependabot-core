@@ -530,6 +530,142 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
+      context "when a stable lower bound is stronger than a prerelease bound" do
+        let(:version) { ">=1.9.0 >=1.9.0-beta.1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.2")
+        end
+
+        it "does not use the weaker prerelease bound as the installed version" do
+          expect(Dependabot::Helm::Helpers).not_to receive(:fetch_tags_with_release_date_using_oci)
+
+          expect(latest_version).to be_nil
+        end
+      end
+
+      context "when merged requirements include stable and prerelease pins" do
+        let(:dependency) do
+          constraints = ["1.9.0", "1.9.0-beta.1"]
+          requirements = constraints.map.with_index do |constraint, index|
+            {
+              requirement: nil,
+              groups: [],
+              file: index.zero? ? "Chart.yaml" : "sub/Chart.yaml",
+              source: { tag: constraint, registry: repo_url },
+              metadata: dependency_type
+            }
+          end
+
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "1.9.0-beta.1",
+            requirements: requirements,
+            package_manager: "helm"
+          )
+        end
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.2")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.2").and_return(chart_manifest)
+        end
+
+        context "when the prerelease pin omits trailing release zeros" do
+          let(:dependency) do
+            constraints = ["1.9.0", "1.9-beta.1"]
+            requirements = constraints.map.with_index do |constraint, index|
+              {
+                requirement: nil,
+                groups: [],
+                file: index.zero? ? "Chart.yaml" : "sub/Chart.yaml",
+                source: { tag: constraint, registry: repo_url },
+                metadata: dependency_type
+              }
+            end
+
+            Dependabot::Dependency.new(
+              name: dependency_name,
+              version: "1.9-beta.1",
+              requirements: requirements,
+              package_manager: "helm"
+            )
+          end
+
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.9.0-beta.2")
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.2").and_return(chart_manifest)
+          end
+
+          it "updates the prerelease occurrence and preserves the stable pin" do
+            updated = checker.updated_requirements
+
+            expect(updated.map { |req| [req.source_string("tag"), req[:requirement]] })
+              .to contain_exactly(["1.9.0", "1.9.0"], ["1.9-beta.1", "1.9.0-beta.2"])
+          end
+        end
+
+        it "updates only the prerelease pin" do
+          expect(latest_version.to_s).to eq("1.9.0-beta.2")
+
+          updated = checker.updated_requirements
+          expect(updated.map { |req| [req.source_string("tag"), req[:requirement]] })
+            .to contain_exactly(["1.9.0", "1.9.0"], ["1.9.0-beta.1", "1.9.0-beta.2"])
+        end
+      end
+
+      context "when a later prerelease is newer than a merged stable pin" do
+        let(:dependency) do
+          requirements = ["1.9.0", "1.10.0-beta.1"].map do |constraint|
+            {
+              requirement: nil,
+              groups: [],
+              file: "Chart.yaml",
+              source: { tag: constraint, registry: repo_url },
+              metadata: dependency_type
+            }
+          end
+
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "1.9.0",
+            requirements: requirements,
+            package_manager: "helm"
+          )
+        end
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.10.0-beta.2")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.10.0-beta.2").and_return(chart_manifest)
+        end
+
+        it "does not replace the stable occurrence with a prerelease from another release" do
+          updated = checker.updated_requirements
+
+          expect(updated.map { |req| [req.source_string("tag"), req[:requirement]] })
+            .to contain_exactly(["1.9.0", "1.9.0"], ["1.10.0-beta.1", "1.10.0-beta.2"])
+        end
+      end
+
       context "when an exclusion contains a prerelease below a stable floor" do
         let(:version) { ">=1.9.0 !=1.9.0-beta.1" }
         let(:chart_manifest) do

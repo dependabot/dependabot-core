@@ -39,7 +39,6 @@ module Dependabot
         application/vnd.oci.image.manifest.v1+json
         application/vnd.docker.distribution.manifest.v2+json
       ).freeze
-      OCI_PRERELEASE_LOWER_BOUND_OPERATORS = %w(>= > ~> = ^ ~).freeze
       OCI_TAG_VERSION = /
         \A
         [vV]?
@@ -49,13 +48,14 @@ module Dependabot
         \z
         \z
       /x
-      OCI_PRERELEASE_REQUIREMENT = /
+      OCI_VERSION_REQUIREMENT = /
         \A
         (?<operator>>=|>|~>|<=|<|!=|=|\^|~)?
         \s*
-        (?<version>v?\d+(?:\.\d+)*-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)
+        (?<version>v?\d+(?:\.\d+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)
         \z
       /x
+      OCI_VERSION_LOWER_BOUND_OPERATORS = %w(>= > ~> = ^ ~).freeze
 
       require_relative "update_checker/latest_version_resolver"
       require_relative "update_checker/requirements_updater"
@@ -103,12 +103,15 @@ module Dependabot
       def updated_chart_requirement(req)
         current_constraint = chart_constraint_for(req)
         synthetic = Dependabot::DependencyRequirement.create(req.merge(requirement: current_constraint))
+        latest = T.must(latest_version).to_s
+        return synthetic unless chart_version_is_newer_for_constraint?(latest, current_constraint) &&
+                                chart_constraint_allows_prerelease?(latest, current_constraint)
 
         T.must(
           RequirementsUpdater.new(
             requirements: [synthetic],
             update_strategy: resolved_update_strategy,
-            latest_resolvable_version: T.must(latest_version).to_s
+            latest_resolvable_version: latest
           ).updated_requirements.first
         )
       end
@@ -155,42 +158,85 @@ module Dependabot
         constraints.empty? ? [dependency.version.to_s] : constraints
       end
 
-      sig { returns(T.nilable(String)) }
-      def chart_prerelease_anchor
-        anchor_segments = T.must(current_version).segments
-        prerelease_versions = chart_constraints.flat_map do |constraint|
-          prerelease_constraint_versions(constraint)
-        end
-
-        prerelease_versions
-          .select { |version| version_class.new(version).segments == anchor_segments }
-          .min { |left, right| compare_oci_tag_versions(left, right) }
+      sig { returns(String) }
+      def chart_semver_anchor
+        anchors = chart_constraints.map { |constraint| chart_constraint_lower_bound(constraint) }
+        anchors.min { |left, right| compare_oci_tag_versions(left, right) } || "0"
       end
 
-      sig { params(constraint: String).returns(T::Array[String]) }
-      def prerelease_constraint_versions(constraint)
-        constraint.gsub(/\+[^,\s|]+/, "")
-                  .split(Helm::Requirement::OR_SEPARATOR)
-                  .flat_map do |branch|
-          lower_bound = branch.split(/\s+-\s+/, 2).first
-          terms = T.must(lower_bound).split(Helm::Requirement::AND_SEPARATOR)
-          terms.flat_map { |term| term.split(",") }.filter_map do |term|
-            match = term.strip.match(OCI_PRERELEASE_REQUIREMENT)
-            next unless match
+      sig { params(constraint: String).returns(String) }
+      def chart_constraint_lower_bound(constraint)
+        branches = constraint.gsub(/\+[^,\s|]+/, "").split(Helm::Requirement::OR_SEPARATOR)
+        floors = branches.map { |branch| branch_effective_lower_bound(branch) }
+        return "0" if floors.empty? || floors.any?(&:nil?)
 
-            operator = match[:operator]
-            next unless operator.nil? || OCI_PRERELEASE_LOWER_BOUND_OPERATORS.include?(operator)
+        T.must(floors.min { |left, right| compare_oci_tag_versions(T.must(left), T.must(right)) })
+      end
 
-            T.must(match[:version])
-          end
+      sig { params(branch: String).returns(T.nilable(String)) }
+      def branch_effective_lower_bound(branch)
+        versions = constraint_versions(branch)
+        return versions.max { |left, right| compare_oci_tag_versions(left, right) } unless versions.empty?
+
+        parsed_requirement = Helm::Requirement.requirements_array(branch).first
+        parsed_requirement && branch_lower_bound(parsed_requirement)&.to_s
+      end
+
+      sig { params(branch: String).returns(T::Array[String]) }
+      def constraint_versions(branch)
+        lower_bound = branch.split(/\s+-\s+/, 2).first
+        terms = T.must(lower_bound).split(Helm::Requirement::AND_SEPARATOR)
+        terms.flat_map { |term| term.split(",") }.filter_map do |term|
+          match = term.strip.match(OCI_VERSION_REQUIREMENT)
+          next unless match
+
+          operator = match[:operator]
+          next unless operator.nil? || OCI_VERSION_LOWER_BOUND_OPERATORS.include?(operator)
+
+          T.must(match[:version])
         end
       end
 
       sig { params(version: String).returns(T::Boolean) }
       def chart_version_is_newer?(version)
-        prerelease_anchor = chart_prerelease_anchor
-        comparison_anchor = prerelease_anchor || T.must(current_version).to_s
-        compare_oci_tag_versions(version, comparison_anchor).positive?
+        compare_oci_tag_versions(version, chart_semver_anchor).positive?
+      end
+
+      sig { params(version: String, constraint: String).returns(T::Boolean) }
+      def chart_version_is_newer_for_constraint?(version, constraint)
+        compare_oci_tag_versions(version, chart_constraint_lower_bound(constraint)).positive?
+      end
+
+      sig { params(version: String, constraint: String).returns(T::Boolean) }
+      def chart_constraint_allows_prerelease?(version, constraint)
+        candidate = parse_oci_tag_version(version)
+        return true unless candidate.prerelease
+
+        has_prerelease_constraints = chart_constraints.any? do |chart_constraint|
+          chart_constraint_prerelease_versions(chart_constraint).any?
+        end
+        return true unless has_prerelease_constraints
+
+        chart_constraint_prerelease_versions(constraint).any? do |anchor_version|
+          anchor = parse_oci_tag_version(anchor_version)
+          same_oci_release_segments?(anchor.release_segments, candidate.release_segments)
+        end
+      end
+
+      sig { params(left: T::Array[Integer], right: T::Array[Integer]).returns(T::Boolean) }
+      def same_oci_release_segments?(left, right)
+        [left.length, right.length].max.times.all? do |index|
+          left.fetch(index, 0) == right.fetch(index, 0)
+        end
+      end
+
+      sig { params(constraint: String).returns(T::Array[String]) }
+      def chart_constraint_prerelease_versions(constraint)
+        branches = constraint.gsub(/\+[^,\s|]+/, "").split(Helm::Requirement::OR_SEPARATOR)
+        versions = branches.flat_map { |branch| constraint_versions(branch) }
+        versions.select do |version|
+          parse_oci_tag_version(version).prerelease
+        end
       end
 
       # Anchors a single constraint on a concrete version. Single/lenient forms
