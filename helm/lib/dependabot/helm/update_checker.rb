@@ -453,7 +453,7 @@ module Dependabot
           next if chart_in_cooldown?(parsed)
 
           Dependabot.logger.info("Highest valid OCI tag for #{oci_repo} is #{tag}")
-          return OciTagScanResult.new(version: version_class.new(tag), stop_index_fallback: true)
+          return OciTagScanResult.new(version: ImageTag.new(tag), stop_index_fallback: true)
         end
 
         if chart_tags.empty?

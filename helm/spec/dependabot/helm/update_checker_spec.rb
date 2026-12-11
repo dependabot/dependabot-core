@@ -381,6 +381,27 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
       end
 
+      context "when the newer prerelease tag is a chart and the stable tag is an image" do
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.1\n1.9.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.1").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0")
+            .and_return(image_manifest)
+        end
+
+        it "preserves the prerelease version from the chart tag" do
+          expect(latest_version.to_s).to eq("1.9.0-beta.1")
+        end
+      end
+
       context "when the only chart update is ignored and image tags remain" do
         let(:ignored_versions) { ["1.8.3"] }
         let(:raise_on_ignored) { true }
