@@ -530,8 +530,9 @@ module Dependabot
 
       sig { params(left: OciTagSemver, right: OciTagSemver).returns(Integer) }
       def compare_oci_tag_semvers(left, right)
-        release_comparison = [left.major, left.minor, left.patch] <=> [right.major, right.minor, right.patch]
-        return T.must(release_comparison) unless release_comparison.zero?
+        return left.major <=> right.major unless left.major == right.major
+        return left.minor <=> right.minor unless left.minor == right.minor
+        return left.patch <=> right.patch unless left.patch == right.patch
 
         compare_oci_prereleases(left.prerelease, right.prerelease)
       end
@@ -547,8 +548,8 @@ module Dependabot
         return 1 if left.nil?
         return -1 if right.nil?
 
-        left_identifiers = T.must(left)
-        right_identifiers = T.must(right)
+        left_identifiers = left
+        right_identifiers = right
         [left_identifiers.length, right_identifiers.length].min.times do |index|
           comparison = compare_oci_prerelease_identifiers(
             T.must(left_identifiers[index]),
