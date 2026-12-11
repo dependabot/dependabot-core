@@ -1234,8 +1234,8 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
           let(:repo_contents_path) do
             path = super()
-            File.write(File.join(path, "z_override.tf.json"), override_contents)
-            system("git", "-C", path, "add", "z_override.tf.json")
+            File.write(File.join(path, "_override.tf.json"), override_contents)
+            system("git", "-C", path, "add", "_override.tf.json")
             system(
               "git",
               "-C",
@@ -1260,7 +1260,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           it "parses the project and uses normal lock resolution without generating a pin override" do
             parsed = Dependabot::Terraform::FileParser.new(dependency_files: files, source: source).parse
             expect(parsed.map(&:name)).to include("hashicorp/aws")
-            expect(files.map(&:name)).to include("z_override.tf.json")
+            expect(files.map(&:name)).to include("_override.tf.json")
 
             override_contents_seen = []
             allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
@@ -1326,6 +1326,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         end
 
         context "when a root provider override exists on disk but was not fetched" do
+          let(:on_disk_override_name) { "_override.tf" }
           let(:on_disk_override_contents) do
             <<~HCL
               terraform {
@@ -1339,8 +1340,8 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
           let(:repo_contents_path) do
             path = super()
-            File.write(File.join(path, "z_override.tf"), on_disk_override_contents)
-            system("git", "-C", path, "add", "z_override.tf")
+            File.write(File.join(path, on_disk_override_name), on_disk_override_contents)
+            system("git", "-C", path, "add", on_disk_override_name)
             system(
               "git",
               "-C",
@@ -1358,7 +1359,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
 
           it "skips pinning based on the working directory override" do
-            expect(files.map(&:name)).not_to include("z_override.tf")
+            expect(files.map(&:name)).not_to include(on_disk_override_name)
             override_contents_seen = []
             original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
             allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
@@ -1378,6 +1379,34 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
 
             expect { updated_dependency_files }.not_to raise_error
             expect(override_contents_seen).to be_empty
+          end
+
+          context "when the on-disk override is JSON" do
+            let(:on_disk_override_name) { "_override.tf.json" }
+            let(:on_disk_override_contents) do
+              '{"terraform":{"required_providers":{"random":{"source":"hashicorp/random"}}}}'
+            end
+
+            it "also skips pinning" do
+              original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
+              override_seen = false
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                   **kwargs|
+                if command.start_with?("terraform providers lock")
+                  override_seen = File.exist?("zz_dependabot_override.tf")
+                  File.write(
+                    ".terraform.lock.hcl",
+                    original_lockfile.sub('version     = "3.37.0"', 'version     = "3.45.0"')
+                  )
+                  ""
+                else
+                  original.call(command, **kwargs)
+                end
+              end
+
+              expect { updated_dependency_files }.not_to raise_error
+              expect(override_seen).to be(false)
+            end
           end
         end
 

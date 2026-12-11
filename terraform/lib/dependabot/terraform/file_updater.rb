@@ -335,7 +335,7 @@ module Dependabot
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def json_override_terraform_files
         dependency_files.select do |file|
-          file.name.match?(/\A(?:override|.+_override)\.tf\.json\z/)
+          file.name.match?(/\A(?:.*_)?override\.tf\.json\z/)
         end
       end
 

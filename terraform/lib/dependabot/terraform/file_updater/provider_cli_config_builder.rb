@@ -116,20 +116,21 @@ module Dependabot
         def root_module_json_override_files
           terraform_files.select do |file|
             File.dirname(file.path) == file.directory &&
-              file.name.match?(%r{(?:\A|/)(?:override|.+_override)\.tf\.json\z}) &&
+              file.name.match?(%r{(?:\A|/)(?:[^/]*_)?override\.tf\.json\z}) &&
               !generated_override_file?(file.name)
           end
         end
 
         sig { params(filename: String).returns(T::Boolean) }
         def root_override_file?(filename)
-          filename.match?(%r{(?:\A|/)(?:override|.+_override)\.tf\z})
+          filename.match?(%r{(?:\A|/)(?:[^/]*_)?override\.tf\z})
         end
 
         sig { returns(T::Array[String]) }
         def disk_root_override_files
-          Dir.glob(["override.tf", "?*_override.tf", "override.tf.json", "?*_override.tf.json"])
-             .reject { |filename| generated_override_file?(filename) }
+          Dir.glob(["*override.tf", "*override.tf.json"]).select do |filename|
+            filename.match?(/\A(?:.*_)?override\.tf(?:\.json)?\z/) && !generated_override_file?(filename)
+          end
         end
 
         sig { params(filename: String).returns(T::Boolean) }

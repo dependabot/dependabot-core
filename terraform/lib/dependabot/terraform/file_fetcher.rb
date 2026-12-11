@@ -66,7 +66,7 @@ module Dependabot
 
       sig { params(filename: String).returns(T::Boolean) }
       def root_json_override_file?(filename)
-        filename.match?(/\A(?:override|.+_override)\.tf\.json\z/)
+        filename.match?(/\A(?:.*_)?override\.tf\.json\z/)
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }

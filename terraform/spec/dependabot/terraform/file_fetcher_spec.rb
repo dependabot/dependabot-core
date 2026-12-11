@@ -51,10 +51,10 @@ RSpec.describe Dependabot::Terraform::FileFetcher do
 
     before do
       File.write(
-        File.join(repo_contents_path, "z_override.tf.json"),
+        File.join(repo_contents_path, "_override.tf.json"),
         '{"terraform":{"required_providers":{"aws":{"source":"hashicorp/random"}}}}'
       )
-      system("git", "-C", repo_contents_path, "add", "z_override.tf.json")
+      system("git", "-C", repo_contents_path, "add", "_override.tf.json")
       system(
         "git",
         "-C",
@@ -71,7 +71,7 @@ RSpec.describe Dependabot::Terraform::FileFetcher do
     end
 
     it "fetches the override so the updater can detect its provider declarations" do
-      expect(file_fetcher_instance.files.map(&:name)).to include("z_override.tf.json")
+      expect(file_fetcher_instance.files.map(&:name)).to include("_override.tf.json")
     end
   end
 

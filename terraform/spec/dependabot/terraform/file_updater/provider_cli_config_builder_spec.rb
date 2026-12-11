@@ -525,6 +525,36 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
       expect(builder.target_provider_configuration).to eq(["aws", [">= 3.0"]])
     end
 
+    context "with fetched provider overrides with an empty prefix" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:terraform_files) do
+        super() + [
+          Dependabot::DependencyFile.new(
+            name: override_name,
+            content: providers_json("aws" => { "source" => "hashicorp/aws" })
+          )
+        ]
+      end
+
+      context "with an HCL override" do
+        sig { returns(String) }
+        let(:override_name) { "_override.tf" }
+
+        it "does not resolve a pin" do
+          expect(builder.target_provider_configuration).to be_nil
+        end
+      end
+
+      context "with a JSON override" do
+        sig { returns(String) }
+        let(:override_name) { "_override.tf.json" }
+
+        it "does not resolve a pin" do
+          expect(builder.target_provider_configuration).to be_nil
+        end
+      end
+    end
+
     context "with a JSON override declaring required providers" do
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       let(:terraform_files) do
