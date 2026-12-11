@@ -928,10 +928,10 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
               )
           end
 
-          it "does not retry failed manifest requests" do
-            expect { latest_version }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
+          it "continues after failed manifest requests within the probe limit" do
+            expect(latest_version).to be_nil
             expect(Dependabot::Helm::Helpers)
-              .to have_received(:fetch_tags_with_release_date_using_oci).once
+              .to have_received(:fetch_tags_with_release_date_using_oci).exactly(20).times
           end
         end
       end
@@ -945,8 +945,8 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
             )
         end
 
-        it "surfaces the error rather than selecting an unverified tag" do
-          expect { latest_version }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /fetch failed/)
+        it "continues scanning for a valid chart manifest" do
+          expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
         end
       end
 

@@ -567,7 +567,12 @@ module Dependabot
       def resolve_latest_oci_chart_tag(oci_repo, candidate_tags)
         chart_tags = []
         candidate_tags.each do |tag|
-          manifest = fetch_oci_manifest(oci_repo, tag)
+          manifest = begin
+            fetch_oci_manifest(oci_repo, tag)
+          rescue StandardError => e
+            Dependabot.logger.error("Error fetching OCI manifest for tag #{tag}: #{e.message}")
+            next
+          end
           parsed_manifest = begin
             JSON.parse(manifest)
           rescue JSON::ParserError
