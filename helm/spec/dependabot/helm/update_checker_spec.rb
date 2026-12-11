@@ -381,6 +381,23 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
       end
 
+      context "when OCI tags include a version alias with a prefix" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("release-1.9.0\nv1.8.3")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything).and_return(chart_manifest)
+        end
+
+        it "ignores the prefixed alias and preserves the v-prefixed chart tag" do
+          expect(latest_version.to_s).to eq("v1.8.3")
+          expect(Dependabot::Helm::Helpers)
+            .not_to have_received(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "release-1.9.0")
+        end
+      end
+
       context "when a candidate manifest is malformed" do
         before do
           allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)

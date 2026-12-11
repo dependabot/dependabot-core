@@ -38,7 +38,7 @@ module Dependabot
       MAX_OCI_TAGS_TO_CHECK = 20
       OCI_TAG_VERSION = /
         \A
-        [A-Za-z._-]*[vV]?
+        [vV]?
         (?<release>\d+(?:\.\d+)*)
         (?:-?(?<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?
         (?:\+[^+]+)?
@@ -473,7 +473,9 @@ module Dependabot
         return OciTagScanResult.new(version: nil, stop_index_fallback: false) unless tags && !tags.empty?
 
         oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
-        newer_tags = tags.select { |tag| chart_version_is_newer?(tag) }
+        newer_tags = tags.select do |tag|
+          tag.match?(OCI_TAG_VERSION) && chart_version_is_newer?(tag)
+        end
         prioritized_tags = prioritize_unignored_oci_tags(sort_versions_descending(newer_tags))
         candidate_tags = prioritized_tags.take(MAX_OCI_TAGS_TO_CHECK)
         return OciTagScanResult.new(version: nil, stop_index_fallback: false) if candidate_tags.empty?
