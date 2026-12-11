@@ -19,6 +19,24 @@ module Dependabot
           object_fields(T.cast(JSON.parse(body), Object), context)
         end
 
+        sig { params(body: String).returns(T::Array[Version]) }
+        def self.provider_versions(body)
+          context = "OpenTofu provider versions response"
+          fields = object(body, context)
+          versions(fields.fetch("versions"), "#{context} versions")
+        end
+
+        sig { params(body: String).returns(T::Array[Version]) }
+        def self.module_versions(body)
+          context = "OpenTofu module versions response"
+          fields = object(body, context)
+          modules = fields.fetch("modules")
+          raise TypeError, "#{context} modules must be a non-empty array" unless modules.is_a?(Array) && !modules.empty?
+
+          first_module = object_fields(T.cast(modules.first, Object), "#{context} modules[0]")
+          versions(first_module.fetch("versions"), "#{context} modules[0].versions")
+        end
+
         sig do
           params(body: String, identifier: String, version: String)
             .returns(T.nilable(T::Hash[String, T::Array[String]]))
@@ -54,6 +72,26 @@ module Dependabot
               result[platform] = hashes
             end
         end
+
+        sig { params(value: Object, context: String).returns(T::Array[Version]) }
+        def self.versions(value, context)
+          return [] if value == {}
+
+          raise TypeError, "#{context} must be an array" unless value.is_a?(Array)
+
+          value.each_with_index.map do |entry, index|
+            location = "#{context}[#{index}]"
+            fields = object_fields(T.cast(entry, Object), location)
+            version = fields.fetch("version")
+            case version
+            when String, Integer, NilClass
+              Version.new(version)
+            else
+              raise TypeError, "#{location}.version must be a string, integer, or null"
+            end
+          end
+        end
+        private_class_method :versions
 
         sig { params(value: Object, context: String).returns(ObjectFields) }
         def self.object_fields(value, context)
