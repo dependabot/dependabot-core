@@ -417,12 +417,11 @@ module Dependabot
         tags = fetch_oci_tags(chart_name, repo_url)
         return nil unless tags && !tags.empty?
 
+        oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
         valid_tags = filter_valid_versions(tags)
         if cooldown_enabled?
           # Filter out versions that are in cooldown period
-          repo_url = repo_url.gsub("oci://", "")
-          repo_url = repo_url + "/" + chart_name
-          tags_with_release_date = fetch_tags_with_release_date_using_oci(valid_tags, repo_url)
+          tags_with_release_date = fetch_tags_with_release_date_using_oci(valid_tags, oci_repo)
           valid_tags = latest_version_resolver.filter_versions_in_cooldown_period_using_oci(
             valid_tags,
             tags_with_release_date
@@ -430,9 +429,14 @@ module Dependabot
         end
         return nil if valid_tags.empty?
 
-        highest_tag = valid_tags.map { |v| version_class.new(v) }.max
+        highest_tag = valid_tags.sort_by { |tag| version_class.new(tag) }.reverse.find do |tag|
+          manifest = Helpers.fetch_tags_with_release_date_using_oci(oci_repo, tag.tr("+", "_"))
+          JSON.parse(manifest).fetch("config").fetch("mediaType") == "application/vnd.cncf.helm.config.v1+json"
+        end
+        return nil unless highest_tag
+
         Dependabot.logger.info("Highest valid OCI tag for #{chart_name} is #{highest_tag}")
-        highest_tag
+        version_class.new(highest_tag)
       end
 
       sig { params(chart_name: String, repo_url: String).returns(T.nilable(T::Array[String])) }

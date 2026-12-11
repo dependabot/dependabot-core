@@ -308,6 +308,8 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
           .and_return(
             "1.0.119807+c2277fddd003556d4982b86ef4e77fc84a41ed79\n1.0.124446+3123f85bdf6d8309d3d601938564a996f5cad238"
           )
+        allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+          .and_return({ config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json)
       end
 
       let(:credentials) { [] }
@@ -342,6 +344,97 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
             Dependabot::Helm::Version.new("1.1.0")
           )
         end
+      end
+    end
+
+    context "when an OCI chart has a date-style tag alongside semantic versions" do
+      let(:credentials) { [] }
+      let(:dependency_name) { "karpenter" }
+      let(:version) { "1.8.1" }
+      let(:repo_url) { "oci://public.ecr.aws/karpenter" }
+      let(:source) { { tag: version, registry: repo_url } }
+      let(:chart_manifest) do
+        {
+          config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+          annotations: { "org.opencontainers.image.created" => "2020-01-01T00:00:00Z" }
+        }.to_json
+      end
+      let(:image_manifest) do
+        {
+          config: { mediaType: "application/vnd.docker.container.image.v1+json" },
+          annotations: { "org.opencontainers.image.created" => "2020-01-01T00:00:00Z" }
+        }.to_json
+      end
+
+      before do
+        allow(checker).to receive(:fetch_releases_with_helm_cli).and_return(nil)
+        allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+          .with("public.ecr.aws/karpenter/karpenter")
+          .and_return("1.8.1\n1.8.3\n20221219")
+        allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+          .with("public.ecr.aws/karpenter/karpenter", "20221219").and_return(image_manifest)
+        allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+          .with("public.ecr.aws/karpenter/karpenter", "1.8.3").and_return(chart_manifest)
+      end
+
+      it "skips the non-chart image and selects the latest chart version" do
+        expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
+      end
+
+      context "when the date-style tag is a chart" do
+        let(:image_manifest) { chart_manifest }
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("20221219")) }
+      end
+
+      context "when cooldown is enabled" do
+        let(:checker) do
+          described_class.new(
+            dependency: dependency,
+            dependency_files: [],
+            credentials: credentials,
+            update_cooldown: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 5)
+          )
+        end
+
+        it "checks the chart manifests at the same repository path" do
+          expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
+        end
+      end
+
+      context "when fetching the highest manifest fails" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "20221219")
+            .and_raise(
+              Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "fetch failed", error_context: {})
+            )
+        end
+
+        it "surfaces the error rather than selecting an unverified tag" do
+          expect { latest_version }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /fetch failed/)
+        end
+      end
+
+      context "when the candidate has build metadata" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .and_return("1.8.1\n1.8.3_build")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3_build").and_return(chart_manifest)
+        end
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3+build")) }
+      end
+
+      context "when every newer tag is a non-chart artifact" do
+        let(:chart_manifest) { image_manifest }
+
+        before do
+          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml").to_return(status: 404)
+        end
+
+        it { is_expected.to be_nil }
       end
     end
   end
