@@ -81,11 +81,7 @@ module Dependabot
     sig { override.returns(Dependabot::Job) }
     def job
       @job ||= T.let(
-        Job.new_fetch_job(
-          job_id: job_id,
-          job_definition: Environment.job_definition,
-          repo_contents_path: Environment.repo_contents_path
-        ),
+        Job.new(Environment.job_definition.fetch_definition),
         T.nilable(Dependabot::Job)
       )
     end
@@ -127,10 +123,13 @@ module Dependabot
     sig { params(error: StandardError).void }
     def close_pull_request_if_dependency_removed(error)
       return unless error.is_a?(Dependabot::DependencyFileNotFound)
-      return unless job.command == "update" || job.command == "recreate"
-      return if job.source.directories && !single_directory_normalized?
 
-      service.close_pull_request(job.dependencies || [], :dependency_removed)
+      current_job = constructed_job
+      return unless current_job
+      return unless current_job.command == "update" || current_job.command == "recreate"
+      return if current_job.source.directories && !single_directory_normalized?
+
+      service.close_pull_request(current_job.dependencies || [], :dependency_removed)
     end
 
     sig { void }
@@ -153,20 +152,9 @@ module Dependabot
       # Use the provided directory or fallback to job.source.directory if directory is nil.
       directory_to_use = directory || job.source.directory
 
-      job_definition = Environment.job_definition
-      job_details = job_definition["job"]
-      job_credentials_metadata =
-        if job_details.is_a?(Hash)
-          T.cast(job_details["credentials-metadata"], Object) || []
-        else
-          []
-        end
-
       # prefer credentials directly from the root of the file (will contain secrets) but if not specified, fall back to
       # the job's credentials-metadata that has no secrets
-      credentials = Job::Definition.credentials_from(
-        job_definition.fetch("credentials", job_credentials_metadata)
-      )
+      credentials = Environment.job_definition.fetch_credentials
 
       source = job.source.clone
       source.directory = directory_to_use
@@ -377,12 +365,8 @@ module Dependabot
             ErrorAttributes::FINGERPRINT =>
                     (if error.respond_to?(:sentry_context)
                        T.cast(error, Dependabot::HasSentryContext).sentry_context[:fingerprint]
-                     end),
-            ErrorAttributes::PACKAGE_MANAGER => job.package_manager,
-            ErrorAttributes::JOB_ID => job.id,
-            ErrorAttributes::DEPENDENCIES => job.dependencies,
-            ErrorAttributes::DEPENDENCY_GROUPS => job.dependency_groups.map(&:to_h)
-          }.compact,
+                     end)
+          }.compact.merge(job_error_context),
           Dependabot::ErrorDetails::DetailHash
         )
 
@@ -399,7 +383,7 @@ module Dependabot
 
       return unless error_details.error_type == "file_fetcher_error"
 
-      service.capture_exception(error: error, job: job)
+      service.capture_exception(error: error, job: constructed_job)
     end
 
     sig { params(error: StandardError).returns(T.any(Integer, Float)) }

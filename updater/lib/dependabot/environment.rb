@@ -1,7 +1,9 @@
 # typed: strong
 # frozen_string_literal: true
 
+require "json"
 require "sorbet-runtime"
+require "dependabot/job"
 
 module Dependabot
   module Environment
@@ -65,9 +67,17 @@ module Dependabot
       @deterministic_updates ||= T.let(b, T.nilable(T::Boolean))
     end
 
-    sig { returns(T::Hash[String, Object]) }
+    sig { returns(Dependabot::Job::Input) }
     def self.job_definition
       @job_definition ||= T.let(
+        Dependabot::Job.parse_input(job_id: job_id, job_definition: job_json, repo_contents_path: repo_contents_path),
+        T.nilable(Dependabot::Job::Input)
+      )
+    end
+
+    sig { returns(T::Hash[String, Object]) }
+    private_class_method def self.job_json
+      @job_json ||= T.let(
         T.cast(JSON.parse(File.read(job_path)), T::Hash[String, Object]),
         T.nilable(T::Hash[String, Object])
       )
@@ -96,7 +106,7 @@ module Dependabot
 
     sig { returns(T::Boolean) }
     private_class_method def self.job_debug_enabled?
-      job = job_definition["job"]
+      job = job_json["job"]
       return false unless job.is_a?(Hash)
 
       !!T.cast(job["debug"], Object)

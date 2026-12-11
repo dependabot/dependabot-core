@@ -42,19 +42,36 @@ RSpec.describe Dependabot::UpdateGraphCommand do
     )
   end
   let(:job_id) { "123123" }
+  let(:parsed_job_definition) do
+    Dependabot::Job.parse_input(job_id: job_id, job_definition: job_definition, repo_contents_path: nil)
+  end
 
   before do
     allow(Dependabot::Service).to receive(:new).and_return(service)
     allow(Dependabot::Environment).to receive_messages(
       job_id: job_id,
       job_token: "mock_token",
-      job_definition: job_definition,
       repo_contents_path: nil
     )
+    allow(Dependabot::Environment).to receive(:job_definition) { parsed_job_definition }
   end
 
   describe "#perform_job" do
     subject(:perform_job) { job.perform_job }
+
+    context "with an invalid command" do
+      before { job_definition["job"]["command"] = "invalid" }
+
+      it "reports the error and marks the job as processed" do
+        expect(service).to receive(:capture_exception).with(error: an_instance_of(KeyError), job: nil)
+        expect(service).to receive(:record_update_job_error).with(
+          error_type: "unknown_update_graph_error",
+          error_details: hash_including(Dependabot::ErrorAttributes::JOB_ID => job_id)
+        )
+        expect(service).to receive(:mark_job_as_processed).with(fetched_files.base_commit_sha)
+        expect { perform_job }.not_to raise_error
+      end
+    end
 
     it "emits a create_dependency_submission call to the Dependabot service" do
       expect(service).to receive(:create_dependency_submission) do |args|
