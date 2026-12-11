@@ -381,6 +381,24 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
       end
 
+      context "when a wildcard lower bound is stronger than a numeric bound" do
+        let(:version) { ">=2.0.0 >=3.x" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter").and_return("2.5.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "2.5.0").and_return(chart_manifest)
+        end
+
+        it "does not propose a chart below the effective lower bound" do
+          expect(checker.can_update?(requirements_to_unlock: :none)).to be(false)
+        end
+      end
+
       context "when OCI tags include a version alias with a prefix" do
         before do
           allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)

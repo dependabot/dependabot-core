@@ -52,7 +52,7 @@ module Dependabot
         \A
         (?<operator>>=|>|~>|<=|<|!=|=|\^|~)?
         \s*
-        (?<version>v?\d+(?:\.\d+)*(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)
+        (?<version>v?\d+(?:\.\d+)*(?:\.[xX*]|-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)
         \z
       /x
       OCI_VERSION_LOWER_BOUND_OPERATORS = %w(>= > ~> = ^ ~).freeze
@@ -193,8 +193,18 @@ module Dependabot
           operator = match[:operator]
           next unless operator.nil? || OCI_VERSION_LOWER_BOUND_OPERATORS.include?(operator)
 
-          T.must(match[:version])
+          version = T.must(match[:version])
+          next version unless version.match?(/[xX*]/)
+
+          wildcard_oci_lower_bound(operator, version)
         end
+      end
+
+      sig { params(operator: T.nilable(String), version: String).returns(String) }
+      def wildcard_oci_lower_bound(operator, version)
+        parts = version.delete_prefix("v").split(".").take_while { |part| part.match?(/\A\d+\z/) }.map(&:to_i)
+        parts[-1] = T.must(parts[-1]) + 1 if operator == ">"
+        (parts + [0, 0, 0]).first(3).join(".")
       end
 
       sig { params(version: String).returns(T::Boolean) }
