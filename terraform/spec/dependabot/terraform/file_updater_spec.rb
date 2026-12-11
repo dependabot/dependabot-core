@@ -1122,18 +1122,118 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         context "with an inline provider declaration" do
           let(:versions_tf_override) do
             base_versions_tf.sub(
-              '    aws = {\n      source  = "hashicorp/aws"\n      version = ">= 3.37.0, < 3.46.0"\n    }',
+              "    aws = {\n      source  = \"hashicorp/aws\"\n      version = \">= 3.37.0, < 3.46.0\"\n    }",
               '    aws = { source = "hashicorp/aws", version = ">= 3.37.0, < 3.46.0" }'
             )
           end
 
           it "uses the selected version without raising" do
+            expect(versions_tf_override).to include(
+              'aws = { source = "hashicorp/aws", version = ">= 3.37.0, < 3.46.0" }'
+            )
             actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
 
             expect(actual_lockfile.content).to include(
               %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.42.0")
             )
           end
+        end
+
+        context "when the selected version is excluded by a root constraint" do
+          let(:versions_tf_override) do
+            base_versions_tf.sub(
+              ">= 3.37.0, < 3.46.0", ">= 3.37.0, != 3.42.0, < 3.46.0"
+            )
+          end
+
+          it "uses the normal resolution and preserves the exclusion" do
+            actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+            expect(actual_lockfile.content).to include(
+              %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.45.0")
+            )
+            expect(actual_lockfile.content).to include("!= 3.42.0")
+          end
+        end
+
+        context "when the root already requires the selected version exactly" do
+          let(:versions_tf_override) do
+            base_versions_tf.sub(">= 3.37.0, < 3.46.0", "= 3.42.0")
+          end
+
+          it "retains the original exact constraint in the lockfile" do
+            actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+            expect(actual_lockfile.content).to include('constraints = "3.42.0"')
+          end
+        end
+
+        context "when an existing root override remaps the provider" do
+          let(:override_contents) do
+            <<~HCL
+              terraform {
+                required_providers {
+                  aws = {
+                    source = "hashicorp/random"
+                  }
+                  aws-alt = {
+                    source = "hashicorp/aws"
+                  }
+                }
+              }
+            HCL
+          end
+          let(:files) do
+            super() + [Dependabot::DependencyFile.new(name: "z_override.tf", content: override_contents)]
+          end
+          let(:repo_contents_path) do
+            path = super()
+            File.write(File.join(path, "z_override.tf"), override_contents)
+            system("git", "-C", path, "add", "z_override.tf")
+            system(
+              "git",
+              "-C",
+              path,
+              "-c",
+              "user.name=Dependabot",
+              "-c",
+              "user.email=dependabot@example.com",
+              "commit",
+              "--quiet",
+              "-m",
+              "Add override fixture"
+            )
+            path
+          end
+
+          it "does not pin using a provider name overridden at the root" do
+            override_contents_seen = []
+            allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                 **kwargs|
+              if command.start_with?("terraform providers lock") &&
+                 File.exist?("zz_dependabot_override.tf")
+                override_contents_seen << File.read("zz_dependabot_override.tf")
+              end
+              original.call(command, **kwargs)
+            end
+
+            actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+            expect(actual_lockfile.content).to include('provider "registry.terraform.io/hashicorp/aws"')
+            expect(override_contents_seen).to be_empty
+          end
+        end
+
+        it "runs the provider lock command once for a successful selected-version update" do
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+
+          updated_dependency_files
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "terraform providers lock -platform=linux_amd64 registry.terraform.io/hashicorp/aws",
+            fingerprint: "terraform providers lock <platforms> <provider_source>",
+            env: anything
+          ).once
         end
 
         context "with ambiguous local provider names" do
@@ -1238,6 +1338,26 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
                 'source  = "hashicorp/random"'
               )
               expect(File.exist?(File.join(repo_contents_path, "zz_dependabot_override.tf"))).to be(false)
+            end
+          end
+
+          context "when the root also declares the target but the child excludes the selected version" do
+            let(:versions_tf_override) { base_versions_tf }
+            let(:nested_provider_file) do
+              super().tap do |file|
+                file.content = file.content.sub(
+                  ">= 3.37.0, < 3.46.0", ">= 3.37.0, != 3.42.0, < 3.46.0"
+                )
+              end
+            end
+
+            it "falls back to normal resolution when the pinned lock fails" do
+              actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+              expect(actual_lockfile.content).to include(
+                %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.45.0")
+              )
+              expect(actual_lockfile.content).to include("!= 3.42.0")
             end
           end
         end
@@ -1856,6 +1976,22 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               version     = "2.64.0"
           DEP
         )
+      end
+
+      it "uses the selected provider version without initializing the backend" do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+        override_contents = nil
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                             **kwargs|
+          if command.start_with?("terraform providers lock") && File.exist?("zz_dependabot_override.tf")
+            override_contents = File.read("zz_dependabot_override.tf")
+          end
+          original.call(command, **kwargs)
+        end
+
+        updated_dependency_files
+
+        expect(override_contents).to include("= 2.64.0")
       end
     end
 

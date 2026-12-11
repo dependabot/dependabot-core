@@ -502,6 +502,30 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
     end
   end
 
+  describe "#target_provider_configuration" do
+    sig { returns(T::Array[Dependabot::DependencyFile]) }
+    let(:terraform_files) do
+      [
+        Dependabot::DependencyFile.new(
+          name: "versions.tf",
+          content: providers_json(
+            "aws" => { "source" => "hashicorp/aws", "version" => ">= 3.0" }
+          )
+        ),
+        Dependabot::DependencyFile.new(
+          name: "zz_dependabot_override.tf",
+          content: providers_json(
+            "aws-alias" => { "source" => "hashicorp/aws", "version" => "= 3.42.0" }
+          )
+        )
+      ]
+    end
+
+    it "ignores the generated override when resolving root provider names and constraints" do
+      expect(builder.target_provider_configuration).to eq(["aws", [">= 3.0"]])
+    end
+  end
+
   describe "#cleanup" do
     context "when env has not been called" do
       it "does not raise" do

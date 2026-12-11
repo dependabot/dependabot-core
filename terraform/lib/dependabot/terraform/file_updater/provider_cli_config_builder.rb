@@ -43,16 +43,23 @@ module Dependabot
           { "TF_CLI_CONFIG_FILE" => config_path }
         end
 
-        sig { returns(T.nilable(String)) }
-        def target_provider_local_name
+        sig { returns(T.nilable([String, T::Array[String]])) }
+        def target_provider_configuration
           target = target_provider_source
           return unless target
+          return if root_module_provider_override?
 
-          local_names = root_module_terraform_files.flat_map do |file|
-            provider_local_names(parse_hcl_file(file), file.path, target)
-          end.uniq
+          declarations = root_module_terraform_files.flat_map do |file|
+            provider_declarations(parse_hcl_file(file), file.path, target)
+          end
+          local_names = declarations.map(&:first).uniq
 
-          local_names.one? ? local_names.first : nil
+          return unless local_names.one?
+
+          local_name = local_names.first
+          return unless local_name
+
+          [local_name, declarations.filter_map(&:last).uniq]
         end
 
         sig { void }
@@ -80,7 +87,25 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def root_module_terraform_files
-          terraform_files.select { |file| File.dirname(file.path) == file.directory }
+          terraform_files.select do |file|
+            File.dirname(file.path) == file.directory && !generated_override_file?(file.name)
+          end
+        end
+
+        sig { params(filename: String).returns(T::Boolean) }
+        def generated_override_file?(filename)
+          File.basename(filename) == "zz_dependabot_override.tf"
+        end
+
+        sig { returns(T::Boolean) }
+        def root_module_provider_override?
+          root_module_terraform_files.any? do |file|
+            next false unless file.name.match?(%r{(?:\A|/)(?:override|.+_override)\.tf(?:\.json)?\z})
+
+            terraform_blocks(parse_hcl_file(file), file.path).any? do |terraform_block|
+              object_hash(terraform_block, "#{file.path} terraform").key?("required_providers")
+            end
+          end
         end
 
         sig { returns(T::Array[String]) }
@@ -142,13 +167,10 @@ module Dependabot
           normalize_provider_source(address, name)
         end
 
-        sig { params(value: Object, context: String, target: String).returns(T::Array[String]) }
-        def provider_local_names(value, context, target)
-          fields = object_hash(value, context)
-          blocks = collection_entries(fields.fetch("terraform", []), "#{context} terraform")
-          blocks.each_with_index.flat_map do |entry, block_index|
-            location = "#{context} terraform[#{block_index}]"
-            terraform_block = object_hash(entry, location)
+        sig { params(value: Object, context: String, target: String).returns(T::Array[[String, T.nilable(String)]]) }
+        def provider_declarations(value, context, target)
+          terraform_blocks(value, context).flat_map do |terraform_block|
+            location = "#{context} terraform"
             provider_groups = terraform_block.fetch("required_providers", {})
             groups = collection_entries(provider_groups, "#{location}.required_providers")
             groups.each_with_index.flat_map do |providers, group_index|
@@ -157,9 +179,22 @@ module Dependabot
                 next unless pair.is_a?(Array)
                 next unless provider_source(pair, group) == target
 
-                string_value(T.cast(pair[0], Object), "#{group}.name")
+                details = T.cast(pair[1], Object)
+                version = if details.is_a?(Hash) && details.key?("version")
+                            string_value(T.cast(details.fetch("version"), Object), "#{group}.version")
+                          end
+                [string_value(T.cast(pair[0], Object), "#{group}.name"), version]
               end
             end
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(T::Array[ObjectHash]) }
+        def terraform_blocks(value, context)
+          fields = object_hash(value, context)
+          collection_entries(fields.fetch("terraform", []), "#{context} terraform")
+            .each_with_index.map do |entry, index|
+            object_hash(entry, "#{context} terraform[#{index}]")
           end
         end
 

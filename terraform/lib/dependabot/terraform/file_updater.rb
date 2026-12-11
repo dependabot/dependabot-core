@@ -10,6 +10,7 @@ require "dependabot/file_updaters/base"
 require "dependabot/dependency_requirement"
 require "dependabot/errors"
 require "dependabot/terraform/file_selector"
+require "dependabot/terraform/requirement"
 require "dependabot/shared_helpers"
 
 module Dependabot
@@ -294,7 +295,7 @@ module Dependabot
           platforms = architecture_type.map { |arch| "-platform=#{arch}" }.join(" ")
           updated_dependency = LockfileVersionUpdater.update_for_selected_version(
             dependency: dependency,
-            terraform_files: terraform_files,
+            terraform_files: [*terraform_files, *override_terraform_files],
             updated_manifest_files: updated_manifest_files,
             selected_version: T.must(dependency.version),
             lockfile_dependency_removed: lockfile_dependency_removed,
@@ -505,23 +506,20 @@ module Dependabot
           terraform_env:
         )
           updated_manifest_files.each { |file| File.write(file.name, file.content) }
-          local_name = FileUpdater::ProviderCliConfigBuilder.new(
+          updated_files_by_name = updated_manifest_files.to_h { |file| [file.name, file] }
+          terraform_files = terraform_files.map do |file|
+            updated_files_by_name.delete(file.name) || file
+          end + updated_files_by_name.values
+          config_builder = FileUpdater::ProviderCliConfigBuilder.new(
             dependency: dependency,
             terraform_files: terraform_files
-          ).target_provider_local_name
-          override_file_contents = if local_name
-                                     override_file_contents(
-                                       local_name: local_name,
-                                       provider_source: provider_source,
-                                       selected_version: selected_version
-                                     )
-                                   end
-
+          )
+          provider_configuration = config_builder.target_provider_configuration
           update(
             selected_version: selected_version,
             lockfile_dependency_removed: lockfile_dependency_removed,
             lockfile_dependency_present: lockfile_dependency_present,
-            override_file_contents: override_file_contents,
+            provider_configuration: provider_configuration,
             platforms: platforms,
             provider_source: provider_source,
             declaration_regex: declaration_regex,
@@ -534,7 +532,7 @@ module Dependabot
             selected_version: String,
             lockfile_dependency_removed: String,
             lockfile_dependency_present: T::Boolean,
-            override_file_contents: T.nilable(String),
+            provider_configuration: T.nilable([String, T::Array[String]]),
             platforms: String,
             provider_source: String,
             declaration_regex: Regexp,
@@ -545,73 +543,140 @@ module Dependabot
           selected_version:,
           lockfile_dependency_removed:,
           lockfile_dependency_present:,
-          override_file_contents:,
+          provider_configuration:,
           platforms:,
           provider_source:,
           declaration_regex:,
           terraform_env:
         )
+          override_file = "zz_dependabot_override.tf"
+          if provider_configuration && lockfile_dependency_present && !File.exist?(override_file)
+            File.write(".terraform.lock.hcl", lockfile_dependency_removed)
+            local_name, root_constraints = provider_configuration
+            root_constraint = root_constraints.join(", ")
+            if selected_version_allowed?(root_constraint, selected_version)
+              contents = override_file_contents(
+                local_name: local_name,
+                provider_source: provider_source,
+                selected_version: selected_version,
+                root_constraint: root_constraint
+              )
+              pinned_dependency = if contents
+                                    lock_with_override(
+                                      override_file: override_file,
+                                      contents: contents,
+                                      lockfile_dependency_removed: lockfile_dependency_removed,
+                                      platforms: platforms,
+                                      provider_source: provider_source,
+                                      declaration_regex: declaration_regex,
+                                      terraform_env: terraform_env
+                                    )
+                                  end
+              return restore_constraints(pinned_dependency, selected_version, root_constraints) if pinned_dependency
+            end
+          end
+
+          lock(lockfile_dependency_removed, platforms, provider_source, declaration_regex, terraform_env)
+        end
+
+        sig do
+          params(
+            override_file: String,
+            contents: String,
+            lockfile_dependency_removed: String,
+            platforms: String,
+            provider_source: String,
+            declaration_regex: Regexp,
+            terraform_env: T::Hash[String, String]
+          ).returns(T.nilable(String))
+        end
+        def self.lock_with_override(
+          override_file:,
+          contents:,
+          lockfile_dependency_removed:,
+          platforms:,
+          provider_source:,
+          declaration_regex:,
+          terraform_env:
+        )
+          File.write(override_file, contents)
+          lock(lockfile_dependency_removed, platforms, provider_source, declaration_regex, terraform_env)
+        rescue SharedHelpers::HelperSubprocessFailed
+          # The selected version can conflict with constraints in a child module.
+          nil
+        ensure
+          FileUtils.rm_f(override_file)
+        end
+
+        sig do
+          params(
+            lockfile_dependency_removed: String,
+            platforms: String,
+            provider_source: String,
+            declaration_regex: Regexp,
+            terraform_env: T::Hash[String, String]
+          ).returns(String)
+        end
+        def self.lock(lockfile_dependency_removed, platforms, provider_source, declaration_regex, terraform_env)
           File.write(".terraform.lock.hcl", lockfile_dependency_removed)
           SharedHelpers.run_shell_command(
             "terraform providers lock #{platforms} #{provider_source}",
             fingerprint: "terraform providers lock <platforms> <provider_source>",
             env: terraform_env
           )
+          T.cast(File.read(".terraform.lock.hcl").scan(declaration_regex).first, String)
+        end
 
-          updated_lockfile = File.read(".terraform.lock.hcl")
-          updated_dependency = T.cast(updated_lockfile.scan(declaration_regex).first, String)
-          return updated_dependency unless lockfile_dependency_present
+        sig { params(constraint: String, selected_version: String).returns(T::Boolean) }
+        def self.selected_version_allowed?(constraint, selected_version)
+          return true if constraint.empty?
 
-          locked_version = updated_dependency.match(/^[ \t]*version[ \t]*=[ \t]*"([^"]+)"/)&.captures&.first
-          return updated_dependency if locked_version == selected_version
-          return updated_dependency unless override_file_contents
-
-          override_file = "zz_dependabot_override.tf"
-          return updated_dependency if File.exist?(override_file)
-
-          constraints_line = updated_dependency.match(/^[ \t]*constraints[ \t]*=.*$/)&.to_s
-          begin
-            File.write(override_file, override_file_contents)
-            File.write(".terraform.lock.hcl", lockfile_dependency_removed)
-            SharedHelpers.run_shell_command(
-              "terraform providers lock #{platforms} #{provider_source}",
-              fingerprint: "terraform providers lock <platforms> <provider_source>",
-              env: terraform_env
-            )
-          ensure
-            FileUtils.rm_f(override_file)
-          end
-
-          updated_lockfile = File.read(".terraform.lock.hcl")
-          updated_dependency = T.cast(updated_lockfile.scan(declaration_regex).first, String)
-          restore_constraints(updated_dependency, constraints_line)
+          T.cast(
+            Terraform::Requirement.new(constraint).satisfied_by?(Terraform::Version.new(selected_version)),
+            T::Boolean
+          )
+        rescue ArgumentError
+          false
         end
 
         sig do
-          params(local_name: String, provider_source: String, selected_version: String)
+          params(local_name: String, provider_source: String, selected_version: String, root_constraint: String)
             .returns(T.nilable(String))
         end
-        def self.override_file_contents(local_name:, provider_source:, selected_version:)
+        def self.override_file_contents(local_name:, provider_source:, selected_version:, root_constraint:)
           return unless local_name.match?(/\A[A-Za-z][A-Za-z0-9-]*\z/)
 
+          constraint = [root_constraint, "= #{selected_version}"].reject(&:empty?).join(", ")
           <<~HCL
             terraform {
               required_providers {
                 #{local_name} = {
                   source  = #{JSON.generate(provider_source)}
-                  version = #{JSON.generate("= #{selected_version}")}
+                  version = #{JSON.generate(constraint)}
                 }
               }
             }
           HCL
         end
 
-        sig { params(provider: String, constraints_line: T.nilable(String)).returns(String) }
-        def self.restore_constraints(provider, constraints_line)
-          if constraints_line
-            provider.sub(/^[ \t]*constraints[ \t]*=.*$/) { constraints_line }
-          else
-            provider.sub(/^[ \t]*constraints[ \t]*=.*$\n?/, "")
+        sig { params(provider: String, selected_version: String, original_constraints: T::Array[String]).returns(String) }
+        def self.restore_constraints(provider, selected_version, original_constraints)
+          exact_version = Terraform::Version.new(selected_version)
+          originally_exact = original_constraints.reject(&:empty?).any? do |constraint|
+            constraint.split(",").any? { |part| Terraform::Requirement.parse(part.strip) == ["=", exact_version] }
+          end
+          return provider if originally_exact
+
+          provider.sub(/^[ \t]*constraints[ \t]*=[ \t]*"([^"]*)"\n?/) do |line|
+            constraints = T.must(Regexp.last_match(1)).split(",").map(&:strip)
+            constraints.reject! do |constraint|
+              Terraform::Requirement.parse(constraint) == ["=", exact_version]
+            end
+            if constraints.empty?
+              ""
+            else
+              line.sub(/"[^"]*"/, JSON.generate(constraints.join(", ")))
+            end
           end
         end
       end
