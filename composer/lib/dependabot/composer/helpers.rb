@@ -79,6 +79,13 @@ module Dependabot
         V2
       end
 
+      sig { params(requirement: Object).returns(T::Boolean) }
+      def self.unlocked_dev_branch_requirement?(requirement)
+        return false unless requirement.is_a?(String)
+
+        requirement.start_with?("dev-") && !requirement.include?("#")
+      end
+
       sig { params(message: String).returns(T::Boolean) }
       def self.out_of_memory_error?(message)
         OUT_OF_MEMORY_ERROR.match?(message)
