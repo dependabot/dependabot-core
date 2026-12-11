@@ -30,7 +30,21 @@ module Dependabot
         const :stop_index_fallback, T::Boolean
       end
 
+      class OciTagSemver < T::Struct
+        const :major, Integer
+        const :minor, Integer
+        const :patch, Integer
+        const :prerelease, T.nilable(T::Array[T.any(Integer, String)])
+      end
+
       MAX_OCI_TAGS_TO_CHECK = 20
+      OCI_SEMVER_TAG = /
+        \A[vV]?
+        (?<major>\d+)\.(?<minor>\d+)(?:\.(?<patch>\d+))?
+        (?:-(?<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?
+        (?:\+[0-9A-Za-z.-]+)?
+        \z
+      /x
 
       require_relative "update_checker/latest_version_resolver"
       require_relative "update_checker/requirements_updater"
@@ -429,7 +443,8 @@ module Dependabot
 
         oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
         newer_tags = tags.reject { |tag| version_class.new(tag) <= current_version }
-        candidate_tags = sort_versions_descending(newer_tags).take(MAX_OCI_TAGS_TO_CHECK)
+        prioritized_tags = prioritize_unignored_oci_tags(sort_versions_descending(newer_tags))
+        candidate_tags = prioritized_tags.take(MAX_OCI_TAGS_TO_CHECK)
         return OciTagScanResult.new(version: nil, stop_index_fallback: false) if candidate_tags.empty?
 
         resolve_latest_oci_chart_tag(oci_repo, candidate_tags)
@@ -497,10 +512,77 @@ module Dependabot
 
       sig { params(versions: T::Array[String]).returns(T::Array[String]) }
       def sort_versions_descending(versions)
-        versions.each_with_index
-                .sort_by { |version, index| [oci_tag_sort_version(version), -index] }
-                .reverse
-                .map { |version, _index| version }
+        sorted = versions.each_with_index.sort do |(left, left_index), (right, right_index)|
+          comparison = compare_oci_tag_versions(left, right)
+          comparison.zero? ? right_index <=> left_index : comparison
+        end
+        sorted.reverse.map { |version, _index| version }
+      end
+
+      sig { params(left: String, right: String).returns(Integer) }
+      def compare_oci_tag_versions(left, right)
+        left_semver = parse_oci_tag_semver(left)
+        right_semver = parse_oci_tag_semver(right)
+        return compare_oci_tag_semvers(left_semver, right_semver) if left_semver && right_semver
+
+        T.must(oci_tag_sort_version(left) <=> oci_tag_sort_version(right))
+      end
+
+      sig { params(left: OciTagSemver, right: OciTagSemver).returns(Integer) }
+      def compare_oci_tag_semvers(left, right)
+        release_comparison = [left.major, left.minor, left.patch] <=> [right.major, right.minor, right.patch]
+        return T.must(release_comparison) unless release_comparison.zero?
+
+        compare_oci_prereleases(left.prerelease, right.prerelease)
+      end
+
+      sig do
+        params(
+          left: T.nilable(T::Array[T.any(Integer, String)]),
+          right: T.nilable(T::Array[T.any(Integer, String)])
+        ).returns(Integer)
+      end
+      def compare_oci_prereleases(left, right)
+        return 0 if left.nil? && right.nil?
+        return 1 if left.nil?
+        return -1 if right.nil?
+
+        left_identifiers = T.must(left)
+        right_identifiers = T.must(right)
+        [left_identifiers.length, right_identifiers.length].min.times do |index|
+          comparison = compare_oci_prerelease_identifiers(
+            T.must(left_identifiers[index]),
+            T.must(right_identifiers[index])
+          )
+          return comparison unless comparison.zero?
+        end
+
+        left_identifiers.length <=> right_identifiers.length
+      end
+
+      sig { params(left: T.any(Integer, String), right: T.any(Integer, String)).returns(Integer) }
+      def compare_oci_prerelease_identifiers(left, right)
+        return left <=> right if left.is_a?(Integer) && right.is_a?(Integer)
+        return -1 if left.is_a?(Integer)
+        return 1 if right.is_a?(Integer)
+
+        T.must(left <=> right)
+      end
+
+      sig { params(tag: String).returns(T.nilable(OciTagSemver)) }
+      def parse_oci_tag_semver(tag)
+        match = tag.match(OCI_SEMVER_TAG)
+        return unless match
+
+        prerelease = match[:prerelease]&.split(".")&.map do |identifier|
+          identifier.match?(/\A\d+\z/) ? identifier.to_i : identifier
+        end
+        OciTagSemver.new(
+          major: T.must(match[:major]).to_i,
+          minor: T.must(match[:minor]).to_i,
+          patch: (match[:patch] || "0").to_i,
+          prerelease: prerelease
+        )
       end
 
       sig { params(tag: String).returns(Gem::Version) }
@@ -510,6 +592,17 @@ module Dependabot
       rescue ArgumentError
         normalized_version = version_class.new(tag).to_s.split("+", 2).first
         Gem::Version.new(T.must(normalized_version))
+      end
+
+      # Use ignore conditions to prioritize the bounded manifest probes, not to
+      # discard tags. They only count as ignored after a manifest confirms they
+      # are charts; image tags must not affect ignore accounting.
+      sig { params(tags: T::Array[String]).returns(T::Array[String]) }
+      def prioritize_unignored_oci_tags(tags)
+        unignored, ignored = tags.partition do |tag|
+          helm_ignore_requirements.none? { |requirement| requirement.satisfied_by?(version_class.new(tag)) }
+        end
+        unignored + ignored
       end
 
       sig { params(chart_name: String, repo_url: String).returns(T.nilable(T::Array[String])) }

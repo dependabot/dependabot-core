@@ -496,6 +496,40 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
+      context "when prerelease tags contain numeric-looking identifiers" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta2\n1.9.0-beta10")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything).and_return(chart_manifest)
+        end
+
+        it "uses Helm prerelease ordering and returns the original tag" do
+          expect(latest_version.to_s).to eq("1.9.0-beta2")
+        end
+      end
+
+      context "when ignored tags would otherwise fill the scan limit" do
+        let(:ignored_versions) { [">= 2.0.0"] }
+
+        before do
+          tags = (1..20).map { |number| "2.0.#{number}" }
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return((tags + ["1.8.3"]).join("\n"))
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything).and_return(chart_manifest)
+        end
+
+        it "checks non-ignored tags before using remaining probes for ignored tags" do
+          expect(latest_version.to_s).to eq("1.8.3")
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3").once
+        end
+      end
+
       context "when the highest tag is a manifest list" do
         let(:image_manifest) { { schemaVersion: 2, manifests: [] }.to_json }
 
