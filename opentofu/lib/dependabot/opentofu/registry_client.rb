@@ -173,9 +173,7 @@ module Dependabot
         base_url = service_url_for_registry("modules.v1")
         response = http_get!(URI.join(base_url, "#{identifier}/versions"))
 
-        JSON.parse(response.body)
-            .fetch("modules").first.fetch("versions")
-            .map { |release| version_class.new(release.fetch("version")) }
+        RegistryResponse.module_versions(response.body)
       end
 
       # Fetch the "source" for a module or provider. We use the API to fetch
@@ -351,11 +349,6 @@ module Dependabot
 
       sig { returns(T::Hash[String, String]) }
       attr_reader :tokens
-
-      sig { returns(T.class_of(Dependabot::Opentofu::Version)) }
-      def version_class
-        Version
-      end
 
       sig { params(hostname: String).returns(T::Hash[String, String]) }
       def headers_for(hostname)
