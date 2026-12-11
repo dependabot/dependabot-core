@@ -14,7 +14,6 @@ require "dependabot/utils"
 require "dependabot/source"
 require "dependabot/dependency"
 require "dependabot/credential"
-require "dependabot/clients/github_release"
 require "dependabot/git_metadata_fetcher"
 require "dependabot/git_commit_checker/source_details"
 require "dependabot/git_tag_details"
@@ -758,49 +757,12 @@ module Dependabot
       github_release_prerelease?(tag.name)
     end
 
+    # Uses the releases of the repo the tags come from (the dependency's own git
+    # source), shared with cooldown, rather than the registry's listing repo.
     sig { params(tag_name: String).returns(T::Boolean) }
     def github_release_prerelease?(tag_name)
-      return false unless listing_source_url
-
-      source = Source.from_url(listing_source_url)
-      return false unless source&.provider == "github"
-
-      release = github_releases.find { |r| r.tag_name == tag_name }
-      return false unless release
-
-      release.prerelease
-    rescue StandardError => e
-      Dependabot.logger.debug("Error checking GitHub release prerelease status: #{e.message}")
-      false
-    end
-
-    sig { returns(T::Array[Dependabot::Clients::GithubRelease]) }
-    def github_releases
-      @github_releases ||= T.let(
-        begin
-          return [] unless listing_source_url
-
-          source = Source.from_url(listing_source_url)
-          return [] unless source&.provider == "github"
-
-          client = Dependabot::Clients::GithubWithRetries.for_source(
-            source: T.must(source),
-            credentials: credentials
-          )
-          # The Octokit RBI types this as non-nil, but it can be nil at runtime
-          # (e.g. an empty/unexpected registry response), so guard against it.
-          releases = T.let(
-            client.releases(T.must(source).repo, per_page: 100),
-            T.nilable(T::Array[Sawyer::Resource])
-          )
-          (releases || []).filter_map do |release|
-            Dependabot::Clients::GithubRelease.from_resource(release)
-          end
-        rescue Octokit::Error
-          []
-        end,
-        T.nilable(T::Array[Dependabot::Clients::GithubRelease])
-      )
+      release = github_releases_lookup.find_by_tag(GitCommitChecker.normalize_tag_name(tag_name))
+      release&.prerelease == true
     end
 
     sig { params(tag: Dependabot::GitRef).returns(Gem::Version) }
