@@ -20,6 +20,8 @@ module Dependabot
       # - a valid purl for the parent dependency is preferable
       # - the package name is acceptable **unless the ecosystem allows multiple versions of a package to be used**
       const :dependencies, T::Array[String]
+      # Optional key-value metadata for the dependency (e.g. source_url)
+      const :metadata, T::Hash[String, String], default: {}
     end
 
     # A manifest group is a subset of a directory's dependency files that stands on its own as a valid
