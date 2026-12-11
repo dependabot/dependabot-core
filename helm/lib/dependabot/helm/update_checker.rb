@@ -30,19 +30,19 @@ module Dependabot
         const :stop_index_fallback, T::Boolean
       end
 
-      class OciTagSemver < T::Struct
-        const :major, Integer
-        const :minor, Integer
-        const :patch, Integer
+      class OciTagVersion < T::Struct
+        const :release_segments, T::Array[Integer]
         const :prerelease, T.nilable(T::Array[T.any(Integer, String)])
       end
 
       MAX_OCI_TAGS_TO_CHECK = 20
-      OCI_SEMVER_TAG = /
-        \A[vV]?
-        (?<major>\d+)\.(?<minor>\d+)(?:\.(?<patch>\d+))?
-        (?:-(?<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?
-        (?:\+[0-9A-Za-z.-]+)?
+      OCI_TAG_VERSION = /
+        \A
+        [A-Za-z._-]*[vV]?
+        (?<release>\d+(?:\.\d+)*)
+        (?:-?(?<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?
+        (?:\+[^+]+)?
+        \z
         \z
       /x
 
@@ -521,18 +521,16 @@ module Dependabot
 
       sig { params(left: String, right: String).returns(Integer) }
       def compare_oci_tag_versions(left, right)
-        left_semver = parse_oci_tag_semver(left)
-        right_semver = parse_oci_tag_semver(right)
-        return compare_oci_tag_semvers(left_semver, right_semver) if left_semver && right_semver
-
-        T.must(oci_tag_sort_version(left) <=> oci_tag_sort_version(right))
+        compare_oci_tag_versions_parsed(parse_oci_tag_version(left), parse_oci_tag_version(right))
       end
 
-      sig { params(left: OciTagSemver, right: OciTagSemver).returns(Integer) }
-      def compare_oci_tag_semvers(left, right)
-        return left.major <=> right.major unless left.major == right.major
-        return left.minor <=> right.minor unless left.minor == right.minor
-        return left.patch <=> right.patch unless left.patch == right.patch
+      sig { params(left: OciTagVersion, right: OciTagVersion).returns(Integer) }
+      def compare_oci_tag_versions_parsed(left, right)
+        [left.release_segments.length, right.release_segments.length].max.times do |index|
+          left_segment = left.release_segments[index] || 0
+          right_segment = right.release_segments[index] || 0
+          return left_segment <=> right_segment unless left_segment == right_segment
+        end
 
         compare_oci_prereleases(left.prerelease, right.prerelease)
       end
@@ -570,19 +568,41 @@ module Dependabot
         T.must(left <=> right)
       end
 
-      sig { params(tag: String).returns(T.nilable(OciTagSemver)) }
-      def parse_oci_tag_semver(tag)
-        match = tag.match(OCI_SEMVER_TAG)
-        return unless match
+      sig { params(tag: String).returns(OciTagVersion) }
+      def parse_oci_tag_version(tag)
+        match = tag.match(OCI_TAG_VERSION)
+        return parse_numeric_oci_tag(match) if match
 
+        parse_fallback_oci_tag(tag)
+      end
+
+      sig { params(match: MatchData).returns(OciTagVersion) }
+      def parse_numeric_oci_tag(match)
         prerelease = match[:prerelease]&.split(".")&.map do |identifier|
           identifier.match?(/\A\d+\z/) ? identifier.to_i : identifier
         end
-        OciTagSemver.new(
-          major: T.must(match[:major]).to_i,
-          minor: T.must(match[:minor]).to_i,
-          patch: (match[:patch] || "0").to_i,
+        OciTagVersion.new(
+          release_segments: T.must(match[:release]).split(".").map(&:to_i),
           prerelease: prerelease
+        )
+      end
+
+      sig { params(tag: String).returns(OciTagVersion) }
+      def parse_fallback_oci_tag(tag)
+        release_segments = T.let([], T::Array[Integer])
+        prerelease = T.let([], T::Array[T.any(Integer, String)])
+        in_prerelease = false
+        oci_tag_sort_version(tag).segments.each do |segment|
+          if !in_prerelease && segment.is_a?(Integer)
+            release_segments << segment
+          else
+            in_prerelease = true
+            prerelease << segment
+          end
+        end
+        OciTagVersion.new(
+          release_segments: release_segments,
+          prerelease: prerelease.empty? ? nil : prerelease
         )
       end
 

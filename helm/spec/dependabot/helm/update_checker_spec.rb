@@ -510,6 +510,24 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
+      context "when semantic and lenient tags are mixed" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta2\n1.9.0.0-beta3\nv1.9.0-beta10")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta2").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0.0-beta3").and_return(image_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "v1.9.0-beta10").and_return(chart_manifest)
+        end
+
+        it "uses a consistent ordering across tag formats" do
+          expect(latest_version.to_s).to eq("1.9.0-beta2")
+        end
+      end
+
       context "when ignored tags would otherwise fill the scan limit" do
         let(:ignored_versions) { [">= 2.0.0"] }
 
