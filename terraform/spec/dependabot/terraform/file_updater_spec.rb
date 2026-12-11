@@ -1281,6 +1281,106 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
         end
 
+        context "when the generated override path is a dangling symlink" do
+          let(:symlink_target) { "#{repo_contents_path}-dangling-target" }
+          let(:repo_contents_path) do
+            path = super()
+            File.symlink(symlink_target, File.join(path, "zz_dependabot_override.tf"))
+            system("git", "-C", path, "add", "zz_dependabot_override.tf")
+            system(
+              "git",
+              "-C",
+              path,
+              "-c",
+              "user.name=Dependabot",
+              "-c",
+              "user.email=dependabot@example.com",
+              "commit",
+              "--quiet",
+              "-m",
+              "Add dangling generated override symlink"
+            )
+            path
+          end
+
+          after { FileUtils.rm_f(symlink_target) }
+
+          it "does not write through the dangling symlink" do
+            original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
+            allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                 **kwargs|
+              if command.start_with?("terraform providers lock")
+                File.write(
+                  ".terraform.lock.hcl",
+                  original_lockfile.sub('version     = "3.37.0"', 'version     = "3.45.0"')
+                )
+                ""
+              else
+                original.call(command, **kwargs)
+              end
+            end
+
+            expect { updated_dependency_files }.not_to raise_error
+            expect(File.exist?(symlink_target)).to be(false)
+          end
+        end
+
+        context "when a root provider override exists on disk but was not fetched" do
+          let(:on_disk_override_contents) do
+            <<~HCL
+              terraform {
+                required_providers {
+                  random = {
+                    source = "hashicorp/random"
+                  }
+                }
+              }
+            HCL
+          end
+          let(:repo_contents_path) do
+            path = super()
+            File.write(File.join(path, "z_override.tf"), on_disk_override_contents)
+            system("git", "-C", path, "add", "z_override.tf")
+            system(
+              "git",
+              "-C",
+              path,
+              "-c",
+              "user.name=Dependabot",
+              "-c",
+              "user.email=dependabot@example.com",
+              "commit",
+              "--quiet",
+              "-m",
+              "Add excluded provider override"
+            )
+            path
+          end
+
+          it "skips pinning based on the working directory override" do
+            expect(files.map(&:name)).not_to include("z_override.tf")
+            override_contents_seen = []
+            original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
+            allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                 **kwargs|
+              if command.start_with?("terraform providers lock")
+                override_contents_seen << File.read("zz_dependabot_override.tf") if
+                  File.exist?("zz_dependabot_override.tf")
+                File.write(
+                  ".terraform.lock.hcl",
+                  original_lockfile.sub('version     = "3.37.0"', 'version     = "3.45.0"')
+                )
+                ""
+              else
+                original.call(command, **kwargs)
+              end
+            end
+
+            expect { updated_dependency_files }.not_to raise_error
+            expect(override_contents_seen).to be_empty
+          end
+        end
+
         it "runs the provider lock command once for a successful selected-version update" do
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
 

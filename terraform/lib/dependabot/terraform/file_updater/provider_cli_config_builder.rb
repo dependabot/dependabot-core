@@ -104,10 +104,12 @@ module Dependabot
           root_module_terraform_files.any? do |file|
             next false unless root_override_file?(file.name)
 
-            terraform_blocks(parse_hcl_file(file), file.path).any? do |terraform_block|
-              object_hash(terraform_block, "#{file.path} terraform").key?("required_providers")
-            end
-          end || root_module_json_override_files.any? { |file| json_override_declares_providers?(file) }
+            hcl_override_declares_providers?(file)
+          end ||
+            root_module_json_override_files.any? do |file|
+              json_override_declares_providers?(file.content)
+            end ||
+            disk_root_override_files.any? { |filename| disk_override_declares_providers?(filename) }
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -124,11 +126,41 @@ module Dependabot
           filename.match?(%r{(?:\A|/)(?:override|.+_override)\.tf\z})
         end
 
-        sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
-        def json_override_declares_providers?(file)
-          return true unless file.content
+        sig { returns(T::Array[String]) }
+        def disk_root_override_files
+          Dir.glob(["override.tf", "?*_override.tf", "override.tf.json", "?*_override.tf.json"])
+             .reject { |filename| generated_override_file?(filename) }
+        end
 
-          parsed = T.cast(JSON.parse(T.must(file.content)), Object)
+        sig { params(filename: String).returns(T::Boolean) }
+        def disk_override_declares_providers?(filename)
+          contents = File.read(filename)
+          if filename.end_with?(".json")
+            json_override_declares_providers?(contents)
+          else
+            file = Dependabot::DependencyFile.new(name: filename, content: contents)
+            hcl_override_declares_providers?(file)
+          end
+        rescue SystemCallError
+          true
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
+        def hcl_override_declares_providers?(file)
+          parsed = parse_hcl_file(file)
+          content = file.content
+          return true if content && !content.empty? && parsed == {}
+
+          terraform_blocks(parsed, file.path).any? do |terraform_block|
+            object_hash(terraform_block, "#{file.path} terraform").key?("required_providers")
+          end
+        end
+
+        sig { params(contents: T.nilable(String)).returns(T::Boolean) }
+        def json_override_declares_providers?(contents)
+          return true unless contents
+
+          parsed = T.cast(JSON.parse(contents), Object)
           return true unless parsed.is_a?(Hash)
 
           contains_required_providers?(T.cast(parsed.fetch("terraform", nil), Object))

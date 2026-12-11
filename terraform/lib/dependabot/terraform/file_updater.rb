@@ -557,7 +557,8 @@ module Dependabot
           terraform_env:
         )
           override_file = "zz_dependabot_override.tf"
-          if provider_configuration && lockfile_dependency_present && !File.exist?(override_file)
+          if provider_configuration && lockfile_dependency_present &&
+             !File.exist?(override_file) && !File.symlink?(override_file)
             File.write(".terraform.lock.hcl", lockfile_dependency_removed)
             local_name, root_constraints = provider_configuration
             root_constraint = root_constraints.join(", ")
