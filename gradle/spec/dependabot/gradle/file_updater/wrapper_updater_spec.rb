@@ -453,6 +453,52 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
       expect(target_file.content).to eq(updated_properties)
       expect(target_file.content_encoding).to eq(Dependabot::DependencyFile::ContentEncoding::UTF_8)
     end
+
+    it "preserves the executable mode when synthesizing a missing gradlew target" do
+      executable_alias = Dependabot::DependencyFile.new(
+        name: "gradlew",
+        content: "#!/bin/sh\n",
+        mode: Dependabot::DependencyFile::Mode::EXECUTABLE,
+        type: "symlink",
+        symlink_target: "scripts/gradlew"
+      )
+      properties_file = Dependabot::DependencyFile.new(
+        name: "gradle/wrapper/gradle-wrapper.properties",
+        content: original_properties,
+        directory: "/"
+      )
+      wrapper_dependency = Dependabot::Dependency.new(
+        name: "gradle-wrapper",
+        version: "9.0.0",
+        requirements: [{
+          file: properties_file.name,
+          requirement: "9.0.0",
+          groups: [],
+          source: {
+            type: "gradle-distribution",
+            url: "https://services.gradle.org/distributions/gradle-9.0.0-bin.zip",
+            property: "distributionUrl"
+          }
+        }],
+        package_manager: "gradle"
+      )
+      updater = described_class.new(
+        dependency_files: [properties_file, executable_alias],
+        dependency: wrapper_dependency
+      )
+
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, cwd:, **|
+        next "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
+
+        File.write(File.join(cwd, "gradle/wrapper/gradle-wrapper.properties"), updated_properties)
+        ""
+      end
+
+      target_file = updater.update_files(properties_file).find { |file| file.name == "scripts/gradlew" }
+
+      expect(target_file).not_to be_nil
+      expect(target_file.mode).to eq(Dependabot::DependencyFile::Mode::EXECUTABLE)
+    end
   end
 
   describe "#update_files version gating when gradlew is missing" do
