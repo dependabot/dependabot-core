@@ -83,10 +83,14 @@ module Dependabot
           end
           def update_files_content(temp_dir, local_files, updated_files)
             original_contents = original_target_contents(local_files, updated_files)
+            processed_targets = T.let({}, T::Hash[String, T::Boolean])
 
             local_files.each do |file|
               real_path = real_file_path(file)
-              update_target_file_content(temp_dir, file, real_path, updated_files)
+              unless processed_targets.key?(real_path)
+                update_target_file_content(temp_dir, file, real_path, updated_files)
+                processed_targets[real_path] = true
+              end
 
               next unless file.type == "symlink"
 
@@ -135,12 +139,22 @@ module Dependabot
             target_path = File.join(temp_dir, real_path)
             f_content = target_file.binary? ? File.binread(target_path) : File.read(target_path)
             original_content = target_file.binary? ? target_file.decoded_content : target_file.content
-            return if f_content == original_content
+            if f_content == original_content
+              files.delete_at(T.must(files.index(target_file))) unless target_file_fetched?(real_path)
+              return
+            end
 
             updated_target = target_file.dup
             updated_target.content = updated_target.binary? ? Base64.encode64(f_content) : f_content
-            updated_target.mode ||= target_file_mode(file, real_path) if file.type == "symlink"
+            updated_target.mode = target_file_mode(file, real_path) || updated_target.mode if file.type == "symlink"
             files[T.must(files.index(target_file))] = updated_target
+          end
+
+          sig { params(real_path: String).returns(T::Boolean) }
+          def target_file_fetched?(real_path)
+            @dependency_files.any? do |candidate|
+              candidate.type != "symlink" && real_file_path(candidate) == real_path
+            end
           end
 
           sig do
@@ -213,11 +227,9 @@ module Dependabot
               .returns(T.nilable(String))
           end
           def target_file_mode(file, real_path)
-            repository_mode = repository_target_file_mode(real_path)
-            return repository_mode unless repository_mode.nil?
-            return unless file.mode == Dependabot::DependencyFile::Mode::EXECUTABLE
+            return file.mode if file.mode == Dependabot::DependencyFile::Mode::EXECUTABLE
 
-            file.mode
+            repository_target_file_mode(real_path)
           end
 
           sig { params(real_path: String).returns(T.nilable(String)) }
