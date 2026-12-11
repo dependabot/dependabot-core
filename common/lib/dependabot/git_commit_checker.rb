@@ -656,22 +656,23 @@ module Dependabot
 
     sig { returns(T.nilable(String)) }
     def listing_source_url
-      @listing_source_url ||= T.let(
-        begin
-          # Remove the git source, so the metadata finder looks on the
-          # registry
-          candidate_dep = Dependency.new(
-            name: dependency.name,
-            version: dependency.version,
-            requirements: [],
-            package_manager: dependency.package_manager
-          )
+      # Use defined? rather than ||= so a nil result (package not on the
+      # registry) is cached too; this is called once per tag.
+      return @listing_source_url if defined?(@listing_source_url)
 
-          MetadataFinders
-            .for_package_manager(dependency.package_manager)
-            .new(dependency: candidate_dep, credentials: credentials)
-            .source_url
-        end,
+      # Remove the git source, so the metadata finder looks on the registry
+      candidate_dep = Dependency.new(
+        name: dependency.name,
+        version: dependency.version,
+        requirements: [],
+        package_manager: dependency.package_manager
+      )
+
+      @listing_source_url = T.let(
+        MetadataFinders
+          .for_package_manager(dependency.package_manager)
+          .new(dependency: candidate_dep, credentials: credentials)
+          .source_url,
         T.nilable(String)
       )
     end
