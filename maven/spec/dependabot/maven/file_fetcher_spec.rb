@@ -1003,6 +1003,21 @@ RSpec.describe Dependabot::Maven::FileFetcher do
         end
       end
 
+      context "when the referenced global settings path is a directory" do
+        before do
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "-Drevision=1.0.0\n--global-settings=settings-directory\n"
+          )
+          FileUtils.mkdir_p(File.join(repo_contents_path, "settings-directory"))
+        end
+
+        it "skips the directory without aborting the fetch" do
+          expect { fetched_files }.not_to raise_error
+          expect(fetched_files.map(&:name)).not_to include("settings-directory")
+        end
+      end
+
       context "when the Maven config file symlinks outside the repository" do
         it "does not fetch the symlink target" do
           outside_directory = Dir.mktmpdir("outside-maven-config")

@@ -155,6 +155,8 @@ module Dependabot
         repo_root = File.realpath(clone_repo_contents)
         repo_path = File.join(repo_root, repository_relative_path)
         real_path = File.realpath(repo_path)
+        return false unless File.file?(real_path)
+
         real_path == repo_root || real_path.start_with?("#{repo_root}#{File::SEPARATOR}")
       rescue Errno::ENOENT
         true
