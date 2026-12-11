@@ -915,6 +915,33 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
           end
         end
 
+        context "when a failed tag is followed by a chart in cooldown" do
+          let(:chart_manifest) do
+            {
+              config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+              annotations: { "org.opencontainers.image.created" => (Time.now.utc + 1).iso8601 }
+            }.to_json
+          end
+
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.8.4\n1.8.3")
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", "1.8.4")
+              .and_raise(
+                Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "fetch failed", error_context: {})
+              )
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", "1.8.3").and_return(chart_manifest)
+            stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml").to_return(status: 404)
+          end
+
+          it "returns no update after verifying the chart candidate is in cooldown" do
+            expect(latest_version).to be_nil
+          end
+        end
+
         context "when manifest fetches fail for a long tag list" do
           before do
             tags = (1..171).map { |number| "1.9.#{number}" }

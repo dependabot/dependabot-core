@@ -578,7 +578,7 @@ module Dependabot
           end
         end
 
-        raise manifest_fetch_error if manifest_fetch_error
+        raise manifest_fetch_error if manifest_fetch_error && chart_tags.empty?
 
         if chart_tags.empty?
           Dependabot.logger.debug("No Helm chart found among the #{MAX_OCI_TAGS_TO_CHECK} newest OCI tags")
