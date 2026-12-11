@@ -10,6 +10,7 @@ require "dependabot/dependency_group"
 require "dependabot/dependency"
 require "dependabot/notices"
 require "dependabot/update_checkers/base"
+require "dependabot/update_checkers"
 require "dependabot/experiments"
 require "dependabot/service"
 
@@ -41,7 +42,8 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       all_dependencies: all_dependencies,
       dependency_files: dependency_files,
       handled_dependencies: [],
-      notices: []
+      notices: [],
+      groups: []
     ).tap do |snapshot|
       allow(snapshot).to receive(:add_handled_dependencies)
     end
@@ -88,6 +90,8 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         Dependabot::Dependency,
         name: "dep1",
         version: "1.0.0",
+        previous_version: nil,
+        directory: nil,
         all_versions: ["1.0.0"],
         requirements: [],
         metadata: {}
@@ -96,6 +100,8 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         Dependabot::Dependency,
         name: "dep2",
         version: "2.0.0",
+        previous_version: nil,
+        directory: nil,
         all_versions: ["2.0.0"],
         requirements: [],
         metadata: {}
@@ -166,6 +172,151 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
   after do
     Dependabot::Experiments.reset!
+  end
+
+  describe "#update_checker_for" do
+    let(:group_dependencies) { dependencies }
+
+    before do
+      allow(job).to receive_messages(
+        package_manager: "pip",
+        credentials: [],
+        requirements_update_strategy: nil,
+        security_updates_only?: false,
+        cooldown: nil,
+        experiments: { existing_experiment: true }
+      )
+      allow(job).to receive(:ignore_conditions_for).with(dependencies.first).and_return([])
+      allow(job).to receive(:ignore_conditions_for).with(dependencies.last).and_return([">= 3"])
+      allow(Dependabot::UpdateCheckers).to receive(:for_package_manager).with("pip")
+                                                                        .and_return(Dependabot::UpdateCheckers::Base)
+    end
+
+    it "passes each grouped peer's ignore conditions without dropping experiments" do
+      result = test_instance.update_checker_for(dependencies.first, [], group, raise_on_ignored: false)
+
+      expect(result.options).to eq(
+        existing_experiment: true,
+        grouped_dependencies: dependencies,
+        grouped_dependency_directory: "/",
+        grouped_dependency_ignored_versions: { ["/", "dep1"] => [], ["/", "dep2"] => [">= 3"] },
+        grouped_dependency_security_advisories: {}
+      )
+    end
+
+    it "does not pass peers rejected by ordinary update policy to the resolver" do
+      allow(group).to receive_messages(patterns: nil, applies_to: nil, exclude_patterns: nil, update_types: nil)
+      allow(group).to receive(:contains?).and_return(true)
+      allow(job).to receive(:allowed_update?) { |peer, **| peer.name == "dep1" }
+
+      result = test_instance.update_checker_for(
+        dependencies.first,
+        [],
+        group,
+        raise_on_ignored: false,
+        current_dependencies: dependencies
+      )
+
+      expect(result.options[:grouped_dependencies]).to eq([dependencies.first])
+    end
+
+    it "does not pass peers claimed by a more-specific group to the resolver" do
+      specific_group = Dependabot::DependencyGroup.new(
+        name: "specific",
+        rules: { "patterns" => ["dep2"] }
+      )
+      allow(group).to receive_messages(
+        patterns: ["*"],
+        contains?: true,
+        exclude_patterns: nil,
+        update_types: nil,
+        applies_to: "version-updates",
+        dependencies: []
+      )
+      allow(specific_group).to receive(:contains?) { |peer| peer.name == "dep2" }
+      allow(dependency_snapshot).to receive(:groups).and_return([group, specific_group])
+      allow(job).to receive(:allowed_update?).and_return(true)
+
+      result = test_instance.update_checker_for(
+        dependencies.first,
+        [],
+        group,
+        raise_on_ignored: false,
+        current_dependencies: dependencies
+      )
+
+      expect(result.options[:grouped_dependencies]).to eq([dependencies.first])
+    end
+
+    it "keeps same-named peers' policies distinct and includes permitted security peers" do
+      allow(job).to receive_messages(
+        package_manager: "pip",
+        security_updates_only?: true,
+        dependencies: ["pydantic"]
+      )
+      name_normaliser = ->(name) { name.downcase.gsub(/[-_.]+/, "-") }
+      allow(Dependabot::Dependency).to receive(:name_normaliser_for_package_manager) do |package_manager|
+        name_normaliser if package_manager == "pip"
+      end
+      allow(job).to receive(:name_normaliser).and_return(name_normaliser)
+      lead = Dependabot::Dependency.new(
+        name: "pydantic",
+        version: "2.13.5",
+        requirements: [{ file: "constraints.txt", requirement: "==2.13.5", groups: [], source: nil }],
+        package_manager: "pip",
+        directory: "/one"
+      )
+      peer_one = Dependabot::Dependency.new(
+        name: "pydantic-core",
+        version: "2.46.5",
+        requirements: [{ file: "constraints.txt", requirement: "==2.46.5", groups: [], source: nil }],
+        package_manager: "pip",
+        directory: "/one"
+      )
+      peer_two = Dependabot::Dependency.new(
+        name: "pydantic_core",
+        version: "1.46.5",
+        requirements: [{ file: "constraints.txt", requirement: "==1.46.5", groups: [], source: nil }],
+        package_manager: "pip",
+        directory: "/two"
+      )
+      excluded_peer = Dependabot::Dependency.new(
+        name: "pydantic-blocked",
+        version: "1.0.0",
+        requirements: [{ file: "constraints.txt", requirement: "==1.0.0", groups: [], source: nil }],
+        package_manager: "pip",
+        directory: "/one"
+      )
+      security_group = Dependabot::DependencyGroup.new(
+        name: "pydantic",
+        rules: { "patterns" => ["pydantic*"], "exclude-patterns" => ["pydantic-blocked*"] },
+        applies_to: "security-updates"
+      )
+      security_group.dependencies << lead
+
+      allow(dependency_snapshot).to receive(:groups).and_return([security_group])
+      allow(job).to receive_messages(allowed_update?: true, matching_allow_rules: [:allowed])
+      allow(job).to receive(:ignore_conditions_for) do |peer|
+        peer.directory == "/one" ? [">= 3"] : ["< 2"]
+      end
+      result = test_instance.update_checker_for(
+        lead,
+        [],
+        security_group,
+        raise_on_ignored: false,
+        current_dependencies: [lead, peer_one, peer_two, excluded_peer]
+      )
+      options = result.options
+
+      expect(options[:grouped_dependencies]).to eq([lead, peer_one, peer_two])
+      expect(options[:grouped_dependency_ignored_versions]).to eq(
+        ["/one", "pydantic"] => [">= 3"],
+        ["/one", "pydantic-core"] => [">= 3"],
+        ["/two", "pydantic-core"] => ["< 2"]
+      )
+      expect(options[:grouped_dependency_security_advisories].keys)
+        .to contain_exactly(["/one", "pydantic"], ["/one", "pydantic-core"], ["/two", "pydantic-core"])
+    end
   end
 
   describe "#note_security_update_not_possible" do

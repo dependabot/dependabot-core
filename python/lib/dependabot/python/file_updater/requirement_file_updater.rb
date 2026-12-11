@@ -51,22 +51,17 @@ module Dependabot
 
         private
 
-        sig { returns(Dependabot::Dependency) }
-        def dependency
-          # For now, we'll only ever be updating a single dependency
-          T.must(dependencies.first)
-        end
-
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def fetch_updated_dependency_files
           updated_contents = T.let({}, T::Hash[String, String])
 
-          unique_requirement_changes.each do |pair|
-            new_req = pair[0]
-            old_req = pair[1]
-            filename = T.must(new_req.file)
-            content = updated_contents[filename] || T.must(T.must(get_original_file(filename)).content)
-            updated_contents[filename] = updated_requirement_or_setup_file_content(content, new_req, old_req)
+          dependencies.each do |dependency|
+            unique_requirement_changes(dependency).each do |new_req, old_req|
+              filename = T.must(new_req.file)
+              content = updated_contents[filename] || T.must(T.must(get_original_file(filename)).content)
+              updated_contents[filename] =
+                updated_requirement_or_setup_file_content(content, new_req, old_req, dependency)
+            end
           end
 
           updated_contents.filter_map do |filename, content|
@@ -81,12 +76,12 @@ module Dependabot
         # Deduplicates requirements that share the same file and requirement strings.
         # The replacer's regex matches all extras variants at once, so one call per
         # unique (file, old_requirement, new_requirement) is sufficient.
-        sig { returns(T::Array[RequirementChange]) }
-        def unique_requirement_changes
+        sig { params(dependency: Dependabot::Dependency).returns(T::Array[RequirementChange]) }
+        def unique_requirement_changes(dependency)
           previous_reqs = dependency.previous_requirements || []
 
           changes = dependency.requirements.each_with_index.filter_map do |new_req, index|
-            old_req = matching_previous_requirement(new_req, previous_reqs, index)
+            old_req = matching_previous_requirement(new_req, previous_reqs, index, dependency)
             next if new_req == old_req
 
             T.let([new_req, old_req], RequirementChange)
@@ -107,10 +102,11 @@ module Dependabot
           params(
             new_req: Dependabot::DependencyRequirement,
             previous_reqs: T::Array[Dependabot::DependencyRequirement],
-            index: Integer
+            index: Integer,
+            dependency: Dependabot::Dependency
           ).returns(T.nilable(Dependabot::DependencyRequirement))
         end
-        def matching_previous_requirement(new_req, previous_reqs, index)
+        def matching_previous_requirement(new_req, previous_reqs, index, dependency)
           positional = previous_reqs[index]
           if previous_reqs.length == dependency.requirements.length &&
              positional&.file == new_req.file && positional&.groups == new_req.groups
@@ -124,10 +120,11 @@ module Dependabot
           params(
             content: String,
             new_req: Dependabot::DependencyRequirement,
-            old_req: T.nilable(Dependabot::DependencyRequirement)
+            old_req: T.nilable(Dependabot::DependencyRequirement),
+            dependency: Dependabot::Dependency
           ).returns(String)
         end
-        def updated_requirement_or_setup_file_content(content, new_req, old_req)
+        def updated_requirement_or_setup_file_content(content, new_req, old_req, dependency)
           # A version specifier is optional in Python packaging (PEP 508, pip
           # requirements format, PEP 621 / [tool.uv.sources]). When the new
           # requirement carries none there is nothing to rewrite, so leave the

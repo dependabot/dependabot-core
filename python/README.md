@@ -2,6 +2,21 @@
 
 Python support for [`dependabot-core`][core-repo].
 
+### Coupled pins in constraints files
+
+Exact pins in a constraints file are checked for compatibility before updates are
+proposed. Packages that need to change together, such as `pydantic` and
+`pydantic-core`, must belong to the same configured Dependabot group. When an
+individual update conflicts with a peer pin, Dependabot attempts an atomic update
+of the coupled group members, respecting ignored versions, cooldowns and the
+group's update types. Incompatible individual updates remain blocked.
+
+Unavailable metadata for a constraints-only peer is logged and skipped so an
+unrelated registry failure does not block other updates, including security
+fixes. Exact pins declared in `pyproject.toml` retain their stricter metadata
+policy. Successful metadata responses and unsupported endpoints are cached
+across resolvers within the same credential scope; transient failures are not.
+
 ### Updating supported Python version
 
 We rely on `pyenv` to manage Python's versions.

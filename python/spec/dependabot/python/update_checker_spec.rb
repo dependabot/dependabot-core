@@ -7,7 +7,9 @@ require "spec_helper"
 require "dependabot/dependency_file"
 require "dependabot/dependency"
 require "dependabot/python/update_checker"
+require "dependabot/python/file_updater"
 require "dependabot/requirements_update_strategy"
+require_relative "update_checker/shared_examples_for_pip_pyproject_reads"
 require_common_spec "update_checkers/shared_examples_for_update_checkers"
 
 RSpec.describe Dependabot::Python::UpdateChecker do
@@ -86,6 +88,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
   end
 
   it_behaves_like "an update checker"
+  it_behaves_like "a pip checker updating coupled constraints", "pip"
 
   describe "#requirements_update_strategy" do
     subject(:strategy) { checker.requirements_update_strategy }
@@ -856,6 +859,9 @@ RSpec.describe Dependabot::Python::UpdateChecker do
         end
 
         before do
+          stub_request(:get, "https://pypi.org/pypi/urllib3/2.6.3/json/")
+            .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+
           stub_request(:get, "https://pypi.org/pypi/botocore/1.29.0/json/")
             .to_return(
               status: 200,

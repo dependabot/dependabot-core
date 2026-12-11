@@ -193,13 +193,66 @@ module Dependabot
 
       sig { override.returns(T::Boolean) }
       def latest_version_resolvable_with_full_unlock?
-        # Full unlock checks aren't implemented for Python (yet)
-        false
+        full_unlock_updates.any?
       end
 
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def updated_dependencies_after_full_unlock
-        raise NotImplementedError
+        full_unlock_updates
+      end
+
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      def full_unlock_updates
+        @full_unlock_updates ||= T.let(build_full_unlock_updates, T.nilable(T::Array[Dependabot::Dependency]))
+      end
+
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      def build_full_unlock_updates
+        group = dependency_group
+        return [] unless group && resolver_type == :requirements
+
+        versions = pip_version_resolver.resolvable_versions_with_full_unlock
+        return [] unless versions
+
+        updates = versions.filter_map { |name, version| full_unlock_update_for(name, version) }
+        updates.length == versions.length ? updates : []
+      end
+
+      sig do
+        params(name: String, version: Dependabot::Version)
+          .returns(T.nilable(Dependabot::Dependency))
+      end
+      def full_unlock_update_for(name, version)
+        original = full_unlock_original_dependency(name)
+        return unless original
+
+        requirements = RequirementsUpdater.new(
+          requirements: original.requirements,
+          latest_resolvable_version: version.to_s,
+          update_strategy: requirements_update_strategy,
+          has_lockfile: false
+        ).updated_requirements
+        return if requirements.any? { |req| req.requirement == :unfixable }
+
+        Dependency.new(
+          name: original.name,
+          version: version.to_s,
+          requirements: requirements,
+          previous_version: original.version,
+          previous_requirements: original.requirements,
+          package_manager: original.package_manager,
+          metadata: original.metadata,
+          subdependency_metadata: original.subdependency_metadata
+        )
+      end
+
+      sig { params(name: String).returns(T.nilable(Dependabot::Dependency)) }
+      def full_unlock_original_dependency(name)
+        return dependency if NameNormaliser.normalise(dependency.name) == name
+
+        full_unlock_group_dependencies.find do |dep|
+          NameNormaliser.normalise(dep.name) == name && dep.directory == dependency.directory
+        end
       end
 
       sig { returns(T.nilable(Gem::Version)) }
@@ -320,9 +373,31 @@ module Dependabot
             ignored_versions: ignored_versions,
             update_cooldown: @update_cooldown,
             raise_on_ignored: @raise_on_ignored,
-            security_advisories: security_advisories
+            security_advisories: security_advisories,
+            dependency_group: dependency_group,
+            grouped_dependency_ignored_versions: T.cast(
+              options.fetch(:grouped_dependency_ignored_versions, {}),
+              T::Hash[[String, String], T::Array[String]]
+            ),
+            grouped_dependency_security_advisories: T.cast(
+              options.fetch(:grouped_dependency_security_advisories, {}),
+              T::Hash[[String, String], T::Array[Dependabot::SecurityAdvisory]]
+            ),
+            grouped_dependency_directory: T.cast(
+              options.fetch(:grouped_dependency_directory, dependency.directory),
+              T.nilable(String)
+            ),
+            grouped_dependencies: full_unlock_group_dependencies
           ),
           T.nilable(PipVersionResolver)
+        )
+      end
+
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      def full_unlock_group_dependencies
+        T.cast(
+          options.fetch(:grouped_dependencies, dependency_group&.dependencies || [dependency]),
+          T::Array[Dependabot::Dependency]
         )
       end
 

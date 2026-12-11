@@ -72,6 +72,96 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     }]
   end
 
+  describe ".fetch_metadata" do
+    it "fast-fails optional requests to a host after a transport failure" do
+      error = Excon::Error::Timeout.new("unreachable")
+      expect(Excon).to receive(:get).once.and_raise(error)
+
+      expect do
+        described_class.fetch_metadata(
+          credentials: credentials,
+          url: "https://metadata.example/package-a/1.0/json/",
+          optional: true
+        )
+      end.to raise_error(Excon::Error::Timeout)
+
+      expect do
+        described_class.fetch_metadata(
+          credentials: credentials,
+          url: "https://metadata.example/package-b/1.0/json/",
+          optional: true
+        )
+      end.to raise_error(Excon::Error::Timeout)
+    end
+  end
+
+  describe "#resolvable_versions_with_full_unlock" do
+    let(:dependency_group) do
+      Dependabot::DependencyGroup.new(name: "python", rules: { "patterns" => ["*"] })
+    end
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "sdk",
+        version: "1.0.0",
+        requirements: [{ file: "constraints.txt", requirement: "==1.0.0", groups: [], source: nil }],
+        package_manager: "pip"
+      )
+    end
+    let(:peer) do
+      Dependabot::Dependency.new(
+        name: "core",
+        version: "1.0.0",
+        requirements: [{ file: "constraints.txt", requirement: "==1.0.0", groups: [], source: nil }],
+        package_manager: "pip"
+      )
+    end
+    let(:security_advisories) do
+      [
+        Dependabot::SecurityAdvisory.new(
+          dependency_name: "sdk",
+          package_manager: "pip",
+          vulnerable_versions: [Dependabot::Python::Requirement.new("< 2.0.0")]
+        )
+      ]
+    end
+    let(:resolver) do
+      described_class.new(
+        dependency: dependency,
+        dependency_files: dependency_files,
+        credentials: credentials,
+        ignored_versions: [],
+        security_advisories: security_advisories,
+        dependency_group: dependency_group,
+        grouped_dependencies: [dependency, peer]
+      )
+    end
+    let(:sdk_candidate) { Dependabot::Python::Version.new("2.0.0") }
+    let(:core_candidate) { Dependabot::Python::Version.new("1.5.0") }
+    let(:peer_resolver) do
+      described_class.new(
+        dependency: peer,
+        dependency_files: dependency_files,
+        credentials: credentials,
+        ignored_versions: [],
+        security_advisories: [],
+        dependency_group: dependency_group,
+        grouped_dependencies: [peer]
+      )
+    end
+
+    it "does not apply the lead dependency's advisories to its peer candidate" do
+      allow(resolver).to receive_messages(constraints_dependency?: true, full_unlock_candidate: sdk_candidate)
+      allow(resolver).to receive(:conflicting_group_pins).and_return([["core", "1.0.0"]], [])
+      allow(resolver).to receive(:resolver_for_group_peer).with(peer).and_return(peer_resolver)
+      allow(peer_resolver).to receive(:latest_group_candidate).and_return(core_candidate)
+
+      expect(resolver.resolvable_versions_with_full_unlock).to eq(
+        "sdk" => sdk_candidate,
+        "core" => core_candidate
+      )
+    end
+  end
+
   it_behaves_like "a pip resolver reading pyproject constraints"
 
   describe "#latest_resolvable_version" do
@@ -105,6 +195,214 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
             )
           end
         end
+      end
+    end
+  end
+
+  describe "with another exact pin in the same constraints file" do
+    subject(:latest_resolvable_version) { resolver.latest_resolvable_version }
+
+    let(:dependency_files) { [pyproject_file, constraints_file, python_version_file] }
+    let(:pyproject_file) do
+      Dependabot::DependencyFile.new(
+        name: "pyproject.toml",
+        content: "[project]\nname = \"example\"\nversion = \"0.1.0\"\ndependencies = [\"requests\"]\n"
+      )
+    end
+    let(:constraints_file) do
+      Dependabot::DependencyFile.new(
+        name: "constraints.txt",
+        content: constraints_content
+      )
+    end
+    let(:constraints_content) do
+      "requests==2.31.0 \\\n    --hash=sha256:abc\n    # via example\ndjango==1.2.4\n    # via requests\n"
+    end
+    let(:dependency_requirements) do
+      [{ file: "constraints.txt", requirement: "==1.2.4", groups: [], source: nil }]
+    end
+    let(:requires_dist) { ["django==1.2.4", "idna<4,>=2.5"] }
+
+    before do
+      registry_finder = instance_double(
+        Dependabot::Python::Package::PackageRegistryFinder,
+        registry_urls: ["https://pypi.org/simple/"]
+      )
+      allow(Dependabot::Python::Package::PackageRegistryFinder).to receive(:new).and_return(registry_finder)
+      stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
+        .to_return(status: 200, body: { info: { requires_dist: requires_dist } }.to_json)
+    end
+
+    it "does not propose a version the pinned package does not allow" do
+      expect(latest_resolvable_version).to be_nil
+    end
+
+    context "when the pinned package metadata uses parenthesized requirements" do
+      let(:requires_dist) { ["django (<2)"] }
+
+      it { is_expected.to be_nil }
+    end
+
+    context "when the pinned package allows the latest version" do
+      let(:requires_dist) { ["django>=1.2"] }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 200, body: { info: { requires_dist: ["requests<3"] } }.to_json)
+      end
+
+      it { is_expected.to eq(Gem::Version.new("3.2.4")) }
+    end
+
+    context "when the candidate requires a version that conflicts with a peer pin" do
+      let(:requires_dist) { [] }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 200, body: { info: { requires_dist: ["requests<2"] } }.to_json)
+      end
+
+      it "does not allow a grouped candidate that conflicts with the pinned peer" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "when candidate metadata lookup fails" do
+      let(:requires_dist) { [] }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 503, body: "")
+      end
+
+      it "does not allow an unchecked candidate" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "when fetching candidate metadata" do
+      let(:requires_dist) { ["django>=1.2"] }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      end
+
+      it "does not use RegistryClient's host-wide failure cache" do
+        allow(Dependabot::RegistryClient).to receive(:get).and_call_original
+        allow(Excon).to receive(:get).and_call_original
+
+        expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+        expect(Excon).to have_received(:get).with(
+          "https://pypi.org/pypi/django/3.2.4/json/",
+          hash_including(idempotent: true, retry_interval: 5)
+        )
+        expect(Dependabot::RegistryClient).not_to have_received(:get)
+          .with(url: "https://pypi.org/pypi/django/3.2.4/json/")
+      end
+    end
+
+    context "when candidate metadata is unsupported" do
+      let(:requires_dist) { [] }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 404, body: "")
+      end
+
+      it "allows the candidate when the metadata endpoint is not available" do
+        expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+      end
+    end
+
+    context "with a parenthesized peer pin" do
+      let(:constraints_content) { "requests (==2.31.0)\ndjango==1.2.4\n" }
+
+      it "checks the pinned version" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with an arbitrary-equality peer pin" do
+      let(:constraints_content) { "requests===2.31.0\ndjango==1.2.4\n" }
+
+      it "checks the pinned version" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with a peer pin combined with a range" do
+      let(:constraints_content) { "requests==2.31.0,<3\ndjango==1.2.4\n" }
+
+      it "checks the concrete equality version" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with compound equality peer pins" do
+      let(:constraints_content) { "requests==2.31,===2.31.0\ndjango==1.2.4\n" }
+
+      it "checks the equality version satisfying both specifiers" do
+        expect(latest_resolvable_version).to be_nil
+        expect(a_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")).to have_been_made
+      end
+    end
+
+    context "with a wildcard peer constraint" do
+      let(:constraints_content) { "requests==2.31.*\ndjango==1.2.4\n" }
+
+      it "does not request metadata for the non-concrete version" do
+        expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+        expect(a_request(:get, %r{https://pypi.org/pypi/requests/})).not_to have_been_made
+      end
+    end
+
+    context "with a version split across lines" do
+      let(:constraints_content) do
+        <<~'TXT'
+          django==1.2.4 \
+              # via example \
+          requests==\
+          2.31.0
+        TXT
+      end
+
+      it "checks the complete pin even when a comment terminates the continuation" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with an inapplicable marker on a continued line" do
+      let(:constraints_content) do
+        <<~'TXT'
+          requests==2.31.0 \
+              ; python_version < "3.11"
+          django==1.2.4
+        TXT
+      end
+
+      it "allows the update because the pin does not apply" do
+        expect(latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+      end
+    end
+
+    context "with a quoted comment marker value" do
+      let(:constraints_content) do
+        "requests==2.31.0; os_name == \"ignored # value\" or python_version >= \"3.11\"\ndjango==1.2.4\n"
+      end
+
+      it "keeps the applicable peer pin" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "with a quoted option marker value" do
+      let(:constraints_content) do
+        "requests==2.31.0; os_name == \"ignored --hash=value\" or python_version >= \"3.11\"\ndjango==1.2.4\n"
+      end
+
+      it "keeps the applicable peer pin" do
+        expect(latest_resolvable_version).to be_nil
       end
     end
   end
