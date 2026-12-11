@@ -381,6 +381,18 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
       end
 
+      context "when the highest tag is a manifest list" do
+        let(:image_manifest) { { schemaVersion: 2, manifests: [] }.to_json }
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
+      end
+
+      context "when the highest tag is an artifact manifest" do
+        let(:image_manifest) { { mediaType: "application/vnd.oci.artifact.manifest.v1+json", blobs: [] }.to_json }
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
+      end
+
       context "when the date-style tag is a chart" do
         let(:image_manifest) { chart_manifest }
 

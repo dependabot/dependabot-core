@@ -431,7 +431,10 @@ module Dependabot
 
         highest_tag = valid_tags.sort_by { |tag| version_class.new(tag) }.reverse.find do |tag|
           manifest = Helpers.fetch_tags_with_release_date_using_oci(oci_repo, tag.tr("+", "_"))
-          JSON.parse(manifest).fetch("config").fetch("mediaType") == "application/vnd.cncf.helm.config.v1+json"
+          parsed = JSON.parse(manifest)
+          next false if parsed["manifests"].is_a?(Array) || parsed["blobs"].is_a?(Array)
+
+          parsed.fetch("config").fetch("mediaType") == "application/vnd.cncf.helm.config.v1+json"
         end
         return nil unless highest_tag
 
