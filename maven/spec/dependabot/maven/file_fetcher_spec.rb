@@ -4,6 +4,8 @@
 
 require "spec_helper"
 require "dependabot/maven/file_fetcher"
+require "dependabot/maven/file_parser/wrapper_mojo"
+require "dependabot/maven/file_updater/wrapper_updater"
 require_common_spec "file_fetchers/shared_examples_for_file_fetchers"
 
 RSpec.describe Dependabot::Maven::FileFetcher do
@@ -805,6 +807,35 @@ RSpec.describe Dependabot::Maven::FileFetcher do
           expect(files.find { |file| file.name == ".mvn/wrapper/maven-wrapper.jar" }&.content_encoding)
             .to eq(Dependabot::DependencyFile::ContentEncoding::BASE64)
         end
+
+        context "when Maven configuration is present" do
+          before do
+            config_response = JSON.parse(fixture("github", "maven-wrapper.properties.json"))
+            config_response["name"] = "maven.config"
+            config_response["path"] = ".mvn/maven.config"
+            config_response["content"] = Base64.encode64("-Drevision=1.0.0\n")
+            stub_request(:get, File.join(url, ".mvn?ref=sha"))
+              .with(headers: { "Authorization" => "token token" })
+              .to_return(
+                status: 200,
+                body: [config_response].to_json,
+                headers: { "content-type" => "application/json" }
+              )
+            stub_request(:get, File.join(url, ".mvn/maven.config?ref=sha"))
+              .with(headers: { "Authorization" => "token token" })
+              .to_return(
+                status: 200,
+                body: config_response.to_json,
+                headers: { "content-type" => "application/json" }
+              )
+          end
+
+          it "fetches it as a support file" do
+            config = file_fetcher_instance.files.find { |file| file.name == ".mvn/maven.config" }
+            expect(config.content).to eq("-Drevision=1.0.0\n")
+            expect(config).to be_support_file
+          end
+        end
       end
     end
   end
@@ -818,6 +849,48 @@ RSpec.describe Dependabot::Maven::FileFetcher do
     let(:repo_contents_path) { build_tmp_repo("xml_directory_module") }
 
     before { allow(file_fetcher_instance).to receive(:commit).and_return("sha") }
+
+    context "with a wrapper and a revision in Maven configuration" do
+      let(:repo_contents_path) { build_tmp_repo("wrapper_revision") }
+
+      before do
+        allow(Dependabot::Experiments).to receive(:enabled?).and_call_original
+        allow(Dependabot::Experiments).to receive(:enabled?).with(:maven_wrapper_updater).and_return(true)
+      end
+
+      it "includes the configuration needed to build the temporary wrapper project" do
+        files = fetched_files
+        config = files.find { |file| file.name == ".mvn/maven.config" }
+        expect(config).to be_support_file
+        properties = files.find { |file| file.name == ".mvn/wrapper/maven-wrapper.properties" }
+        dependencies = Dependabot::Maven::FileParser::WrapperMojo.resolve_dependencies(properties)
+        dependency = dependencies.find { |dep| dep.name == "org.apache.maven:apache-maven" }
+        updater = Dependabot::Maven::FileUpdater::WrapperUpdater.new(
+          dependency_files: files, dependency: dependency, credentials: []
+        )
+        allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do |**|
+          Dependabot::SharedHelpers.run_shell_command(["mvn", "-o", "validate"])
+        end
+
+        expect(updater.update_files(files.find { |file| file.name == "pom.xml" })).not_to be_empty
+      end
+
+      context "when a child module has its own wrapper" do
+        before do
+          File.write(
+            File.join(repo_contents_path, "pom.xml"),
+            "<project><modules><module>child</module></modules></project>"
+          )
+          FileUtils.mkdir_p(File.join(repo_contents_path, "child"))
+          FileUtils.cp_r(File.join(repo_contents_path, ".mvn"), File.join(repo_contents_path, "child"))
+          File.write(File.join(repo_contents_path, "child/pom.xml"), "<project></project>")
+        end
+
+        it "fetches the configuration for each wrapper" do
+          expect(fetched_files.map(&:name)).to include(".mvn/maven.config", "child/.mvn/maven.config")
+        end
+      end
+    end
 
     context "with a module that is a directory whose name ends in .xml" do
       # Reading the directory would raise Errno::EISDIR if it were mistaken for

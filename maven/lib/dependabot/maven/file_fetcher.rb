@@ -23,6 +23,7 @@ module Dependabot
       WRAPPER_PROPERTIES_RELATIVE = ".mvn/wrapper/maven-wrapper.properties"
       WRAPPER_JAR_RELATIVE        = ".mvn/wrapper/maven-wrapper.jar"
       WRAPPER_DOWNLOADER_RELATIVE = ".mvn/wrapper/MavenWrapperDownloader.java"
+      MAVEN_CONFIG_RELATIVE       = ".mvn/maven.config"
 
       WRAPPER_UNIX_SCRIPTS    = %w(mvnw mvnwDebug).freeze
       WRAPPER_WINDOWS_SCRIPTS = %w(mvnw.cmd mvnwDebug.cmd).freeze
@@ -70,6 +71,9 @@ module Dependabot
         return [] unless properties
 
         files = T.let([properties], T::Array[DependencyFile])
+        config_path = File.join(dir, MAVEN_CONFIG_RELATIVE).delete_prefix("./")
+        config = fetch_support_file(config_path)
+        files << config if config
         WRAPPER_ALL_SCRIPTS.each do |script|
           script_path = dir == "." ? script : File.join(dir, script)
           f = fetch_file_if_present(script_path)
