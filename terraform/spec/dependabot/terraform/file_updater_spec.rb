@@ -993,6 +993,255 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           DEP
         )
       end
+
+      context "when the selected provider requirement is unchanged" do
+        let(:base_versions_tf) do
+          project_dependency_files(project_name).find do |file|
+            file.name == "versions.tf"
+          end.content
+        end
+        let(:versions_tf_override) { base_versions_tf }
+        let(:files) do
+          super().map do |file|
+            if file.name == ".terraform.lock.hcl"
+              file.dup.tap do |copy|
+                copy.content = copy.content.sub(
+                  %r{(provider "registry\.terraform\.io/hashicorp/aws" \{.*?hashes = \[\n)\s*"h1:[^"]+",\n}m,
+                  '\1'
+                )
+              end
+            elsif file.name == "versions.tf"
+              file.dup.tap { |copy| copy.content = versions_tf_override }
+            else
+              file
+            end
+          end
+        end
+        let(:repo_contents_path) do
+          path = build_tmp_repo(project_name)
+          File.write(File.join(path, "versions.tf"), versions_tf_override)
+          system("git", "-C", path, "add", "versions.tf")
+          system(
+            "git",
+            "-C",
+            path,
+            "-c",
+            "user.name=Dependabot",
+            "-c",
+            "user.email=dependabot@example.com",
+            "commit",
+            "--quiet",
+            "-m",
+            "Update provider fixture"
+          )
+          path
+        end
+        let(:provider_dependency_name) { "hashicorp/aws" }
+        let(:dependencies) do
+          [
+            Dependabot::Dependency.new(
+              name: provider_dependency_name,
+              version: "3.42.0",
+              previous_version: "3.37.0",
+              requirements: [{
+                requirement: "*",
+                groups: [],
+                file: "versions.tf",
+                source: {
+                  type: "provider",
+                  registry_hostname: "registry.terraform.io",
+                  module_identifier: "hashicorp/aws"
+                }
+              }],
+              previous_requirements: [{
+                requirement: "*",
+                groups: [],
+                file: "versions.tf",
+                source: {
+                  type: "provider",
+                  registry_hostname: "registry.terraform.io",
+                  module_identifier: "hashicorp/aws"
+                }
+              }],
+              package_manager: "terraform"
+            )
+          ]
+        end
+
+        context "when the target has no version constraint" do
+          let(:provider_dependency_name) { "aws" }
+          let(:versions_tf_override) do
+            <<~HCL
+              terraform {
+                required_providers {
+                  aws = {}
+                  random = {
+                    source  = "hashicorp/random"
+                    version = "3.0.0"
+                  }
+                }
+              }
+            HCL
+          end
+
+          it "does not pin a following provider" do
+            actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+            aggregate_failures do
+              expect(actual_lockfile.content).to include(
+                %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.42.0")
+              )
+              expect(actual_lockfile.content).to include(
+                %(provider "registry.terraform.io/hashicorp/random" {\n  version     = "3.0.0")
+              )
+              expect(File.read(File.join(repo_contents_path, "versions.tf"))).to include('version = "3.0.0"')
+              expect(File.exist?(File.join(repo_contents_path, "zz_dependabot_override.tf"))).to be(false)
+
+              aws_lock_entry = actual_lockfile.content.match(
+                %r{provider "registry\.terraform\.io/hashicorp/aws" \{.*?^\}}m
+              ).to_s
+              expect(aws_lock_entry).not_to include("constraints")
+            end
+          end
+        end
+
+        context "with an implicit provider source" do
+          let(:versions_tf_override) do
+            base_versions_tf.sub('source  = "hashicorp/aws"' + "\n", "")
+          end
+
+          it "uses the selected version without raising" do
+            actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+            expect(actual_lockfile.content).to include(
+              %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.42.0")
+            )
+          end
+        end
+
+        context "with an inline provider declaration" do
+          let(:versions_tf_override) do
+            base_versions_tf.sub(
+              '    aws = {\n      source  = "hashicorp/aws"\n      version = ">= 3.37.0, < 3.46.0"\n    }',
+              '    aws = { source = "hashicorp/aws", version = ">= 3.37.0, < 3.46.0" }'
+            )
+          end
+
+          it "uses the selected version without raising" do
+            actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+            expect(actual_lockfile.content).to include(
+              %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.42.0")
+            )
+          end
+        end
+
+        context "with ambiguous local provider names" do
+          let(:versions_tf_override) do
+            <<~HCL
+              terraform {
+                required_providers {
+                  aws = {
+                    source  = "hashicorp/aws"
+                    version = ">= 3.37.0, < 3.46.0"
+                  }
+                  aws-alt = {
+                    source  = "hashicorp/aws"
+                    version = ">= 3.37.0, < 3.46.0"
+                  }
+                }
+              }
+            HCL
+          end
+
+          it "falls back to the normal lockfile resolution without raising" do
+            actual_lockfile = nil
+            expect do
+              actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+            end.not_to raise_error
+
+            expect(actual_lockfile.content).to include(
+              %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.45.0")
+            )
+            expect(File.exist?(File.join(repo_contents_path, "zz_dependabot_override.tf"))).to be(false)
+          end
+        end
+
+        context "when the target provider is only declared in a nested module" do
+          let(:versions_tf_override) do
+            <<~HCL
+              terraform {
+                required_providers {
+                  aws = {
+                    source  = "hashicorp/random"
+                    version = "3.0.0"
+                  }
+                }
+              }
+            HCL
+          end
+          let(:nested_provider_file) do
+            Dependabot::DependencyFile.new(
+              name: "modules/child/versions.tf",
+              content: <<~HCL
+                terraform {
+                  required_providers {
+                    aws = {
+                      source  = "hashicorp/aws"
+                      version = ">= 3.37.0, < 3.46.0"
+                    }
+                  }
+                }
+              HCL
+            )
+          end
+          let(:files) do
+            super().map do |file|
+              if file.name == "main.tf"
+                file.dup.tap { |copy| copy.content = %(module "child" { source = "./modules/child" }) }
+              else
+                file
+              end
+            end + [nested_provider_file]
+          end
+          let(:repo_contents_path) do
+            path = super()
+            File.write(File.join(path, "main.tf"), %(module "child" { source = "./modules/child" }))
+            child_path = File.join(path, "modules/child")
+            FileUtils.mkdir_p(child_path)
+            File.write(File.join(child_path, "versions.tf"), nested_provider_file.content)
+            system("git", "-C", path, "add", "main.tf", "modules/child/versions.tf")
+            system(
+              "git",
+              "-C",
+              path,
+              "-c",
+              "user.name=Dependabot",
+              "-c",
+              "user.email=dependabot@example.com",
+              "commit",
+              "--quiet",
+              "-m",
+              "Add local child module fixture"
+            )
+            path
+          end
+
+          it "does not use the nested provider name to override the root provider" do
+            actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+            aggregate_failures do
+              expect(actual_lockfile.content).to include(
+                %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.45.0")
+              )
+              expect(File.read(File.join(repo_contents_path, "versions.tf"))).to include(
+                'source  = "hashicorp/random"'
+              )
+              expect(File.exist?(File.join(repo_contents_path, "zz_dependabot_override.tf"))).to be(false)
+            end
+          end
+        end
+      end
     end
 
     context "when the lockfile has no entry for the provider (for example it was generated by OpenTofu)" do

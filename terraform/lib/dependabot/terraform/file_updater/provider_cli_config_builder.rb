@@ -43,6 +43,18 @@ module Dependabot
           { "TF_CLI_CONFIG_FILE" => config_path }
         end
 
+        sig { returns(T.nilable(String)) }
+        def target_provider_local_name
+          target = target_provider_source
+          return unless target
+
+          local_names = root_module_terraform_files.flat_map do |file|
+            provider_local_names(parse_hcl_file(file), file.path, target)
+          end.uniq
+
+          local_names.one? ? local_names.first : nil
+        end
+
         sig { void }
         def cleanup
           if @terraform_cli_config_path
@@ -65,6 +77,11 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :terraform_files
+
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        def root_module_terraform_files
+          terraform_files.select { |file| File.dirname(file.path) == file.directory }
+        end
 
         sig { returns(T::Array[String]) }
         def non_target_provider_sources
@@ -123,6 +140,27 @@ module Dependabot
           address = source.nil? ? nil : string_value(source, "#{context}.source")
           name = string_value(T.cast(value[0], Object), "#{context}.name")
           normalize_provider_source(address, name)
+        end
+
+        sig { params(value: Object, context: String, target: String).returns(T::Array[String]) }
+        def provider_local_names(value, context, target)
+          fields = object_hash(value, context)
+          blocks = collection_entries(fields.fetch("terraform", []), "#{context} terraform")
+          blocks.each_with_index.flat_map do |entry, block_index|
+            location = "#{context} terraform[#{block_index}]"
+            terraform_block = object_hash(entry, location)
+            provider_groups = terraform_block.fetch("required_providers", {})
+            groups = collection_entries(provider_groups, "#{location}.required_providers")
+            groups.each_with_index.flat_map do |providers, group_index|
+              group = "#{location}.required_providers[#{group_index}]"
+              collection_entries(providers, group).filter_map do |pair|
+                next unless pair.is_a?(Array)
+                next unless provider_source(pair, group) == target
+
+                string_value(T.cast(pair[0], Object), "#{group}.name")
+              end
+            end
+          end
         end
 
         sig { params(value: Object, context: String).returns(T::Array[Object]) }
