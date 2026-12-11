@@ -41,6 +41,21 @@ RSpec.describe Dependabot::Bundler::UpdateChecker::FilePreparer do
   describe "#prepared_dependency_files" do
     subject(:prepared_dependency_files) { preparer.prepared_dependency_files }
 
+    context "with a YAML support file" do
+      let(:dependency_files) do
+        super() + [Dependabot::DependencyFile.new(
+          name: ".standard.yml",
+          content: "ruby_version: 2.6\n",
+          support_file: true
+        )]
+      end
+
+      it "preserves the file for gemspec evaluation" do
+        expect(prepared_dependency_files.find { |file| file.name == ".standard.yml" }&.content)
+          .to eq("ruby_version: 2.6\n")
+      end
+    end
+
     describe "the updated Gemfile" do
       subject { prepared_dependency_files.find { |f| f.name == "Gemfile" } }
 

@@ -904,6 +904,35 @@ RSpec.describe Dependabot::Bundler::FileFetcher do
         .to include("business.gemspec")
     end
 
+    context "when the gemspec loads Ruby version configuration from YAML" do
+      before do
+        gemspec = <<~RUBY
+          require "yaml"
+          ruby_version = YAML.load_file(".standard.yml")["ruby_version"]
+          Gem::Specification.new do |spec|
+            spec.required_ruby_version = ">= \#{ruby_version}.0"
+          end
+        RUBY
+        stub_request(:get, url + "business.gemspec?ref=sha")
+          .to_return(
+            status: 200,
+            body: { name: "business.gemspec", content: Base64.strict_encode64(gemspec), encoding: "base64" }.to_json,
+            headers: { "content-type" => "application/json" }
+          )
+        stub_request(:get, url + ".standard.yml?ref=sha")
+          .to_return(
+            status: 200,
+            body: { name: ".standard.yml", content: Base64.strict_encode64("ruby_version: 2.6\n"),
+                    encoding: "base64" }.to_json,
+            headers: { "content-type" => "application/json" }
+          )
+      end
+
+      it "fetches the YAML file needed to evaluate the gemspec" do
+        expect(file_fetcher_instance.files.map(&:name)).to include(".standard.yml")
+      end
+    end
+
     context "when that has a path specified" do
       before do
         stub_request(:get, url + "Gemfile?ref=sha")

@@ -10,8 +10,7 @@ require "sorbet-runtime"
 module Dependabot
   module Bundler
     class FileFetcher
-      # Finds the paths of any files included using `require_relative` and `eval` in the
-      # passed file.
+      # Finds files included by Ruby dependency files.
       class IncludedPathFinder
         extend T::Sig
 
@@ -25,13 +24,44 @@ module Dependabot
           result = Prism.parse(file.content)
           raise Dependabot::DependencyFileNotParseable, file.path if result.failure?
 
-          find_require_relative_paths(result.value) + find_eval_paths(result.value)
+          find_require_relative_paths(result.value) + find_eval_paths(result.value) + find_yaml_paths(result.value)
         end
 
         private
 
         sig { returns(Dependabot::DependencyFile) }
         attr_reader :file
+
+        sig { params(node: T.nilable(Prism::Node)).returns(T::Array[String]) }
+        def find_yaml_paths(node)
+          return [] unless node
+
+          path = yaml_load_path(node)
+          return [path] if path
+
+          node.child_nodes.flat_map { |child| find_yaml_paths(child) }
+        end
+
+        sig { params(node: Prism::Node).returns(T.nilable(String)) }
+        def yaml_load_path(node)
+          return unless node.is_a?(Prism::CallNode) && yaml_load?(node)
+
+          argument = node.arguments&.arguments&.first
+          return unless argument.is_a?(Prism::StringNode)
+
+          path = Pathname.new(argument.unescaped).cleanpath
+          return unless path.to_s.end_with?(".yml", ".yaml")
+          return if path.absolute? || path.each_filename.first == ".."
+
+          path.to_path
+        end
+
+        sig { params(node: Prism::CallNode).returns(T::Boolean) }
+        def yaml_load?(node)
+          receiver = node.receiver
+          file.name.end_with?(".gemspec") && node.name == :load_file &&
+            receiver.is_a?(Prism::ConstantReadNode) && receiver.name == :YAML
+        end
 
         sig { params(node: T.nilable(Prism::Node)).returns(T::Array[String]) }
         def find_require_relative_paths(node)
