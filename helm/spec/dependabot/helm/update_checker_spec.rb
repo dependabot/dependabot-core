@@ -381,6 +381,17 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
       end
 
+      context "when a candidate manifest is malformed" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "20221219").and_return("not json")
+        end
+
+        it "continues scanning for a valid chart manifest" do
+          expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
+        end
+      end
+
       context "when the newer prerelease tag is a chart and the stable tag is an image" do
         let(:chart_manifest) do
           { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json

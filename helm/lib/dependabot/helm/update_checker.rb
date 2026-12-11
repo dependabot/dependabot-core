@@ -440,7 +440,11 @@ module Dependabot
         chart_tags = []
         candidate_tags.each do |tag|
           manifest = fetch_oci_manifest(oci_repo, tag)
-          parsed_manifest = JSON.parse(manifest)
+          parsed_manifest = begin
+            JSON.parse(manifest)
+          rescue JSON::ParserError
+            next
+          end
           next unless parsed_manifest.is_a?(Hash)
 
           parsed = parsed_manifest
