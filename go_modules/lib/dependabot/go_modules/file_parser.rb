@@ -53,14 +53,17 @@ module Dependabot
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def parse
         dependency_set = Dependabot::FileParsers::Base::DependencySet.new
+        manifests = parsed_manifests
+        owners = tool_owners(manifests.values)
+        overrides = owners.empty? ? [] : workspace_tool_overrides(manifests.values)
 
-        if workspace?
-          parse_workspace_dependencies(dependency_set)
-        else
-          required_packages.each do |hsh|
-            next if skip_dependency?(hsh)
+        manifests.each do |file, parsed|
+          tool_modules = parsed.tool_paths.filter_map { |path| owners[path] }.to_set
+          parsed.requirements.each do |entry|
+            next if skip_dependency_in_manifest?(entry, parsed)
 
-            dependency_set << dependency_from_details(hsh)
+            tool = tool_modules.include?(entry.path) && !dependency_is_replaced_in?(entry, overrides)
+            dependency_set << dependency_from_details(entry, file.name, tool)
           end
         end
 
@@ -274,52 +277,103 @@ module Dependabot
         )
       end
 
-      sig { params(dependency_set: Dependabot::FileParsers::Base::DependencySet).void }
-      def parse_workspace_dependencies(dependency_set)
-        all_go_mods.each do |mod_file|
-          parse_single_module(mod_file).each do |dep|
-            dependency_set << dep
-          end
+      sig { returns(T::Hash[Dependabot::DependencyFile, GoModManifest]) }
+      def parsed_manifests
+        return { T.must(go_mod) => manifest } unless workspace?
+
+        all_go_mods.to_h { |file| [file, read_manifest(file)] }
+      end
+
+      sig { params(file: Dependabot::DependencyFile).returns(GoModManifest) }
+      def read_manifest(file)
+        SharedHelpers.in_a_temporary_directory do |path|
+          File.write(File.basename(file.name), file.content)
+
+          command = file.name == "go.work" ? "go work edit -json" : "go mod edit -json"
+          stdout, stderr, status = Open3.capture3(command)
+          handle_parser_error(path, stderr, file_path: file.path) unless status.success?
+
+          GoModManifest.from_json(stdout, file_path: file.path, command: command)
         end
       end
 
-      sig { params(mod_file: Dependabot::DependencyFile).returns(T::Array[Dependabot::Dependency]) }
-      def parse_single_module(mod_file)
-        SharedHelpers.in_a_temporary_directory do |path|
-          File.write("go.mod", mod_file.content)
+      sig { params(manifests: T::Array[GoModManifest]).returns(T::Array[GoModManifest::Replacement]) }
+      def workspace_tool_overrides(manifests)
+        work_file = go_work
+        return [] unless work_file
 
-          command = "go mod edit -json"
-          stdout, stderr, status = Open3.capture3(command)
-          handle_parser_error(path, stderr, file_path: mod_file.path) unless status.success?
+        read_manifest(work_file).replacements + manifests.flat_map(&:replacements)
+      end
 
-          parsed = GoModManifest.from_json(stdout, file_path: mod_file.path)
+      sig { params(manifests: T::Array[GoModManifest]).returns(T::Hash[String, String]) }
+      def tool_owners(manifests)
+        tools = manifests.flat_map(&:tool_paths).uniq
+        return {} if tools.empty?
 
-          parsed.requirements.filter_map do |entry|
-            next if skip_dependency_in_manifest?(entry, parsed)
+        main_modules = manifests.filter_map(&:module_path)
+        roots = main_modules | manifests.flat_map { |parsed| parsed.requirements.map(&:path) }
+        resolve_tool_modules(tools, roots).reject { |_, owner| main_modules.include?(owner) }
+      end
 
-            source = { type: "default", source: entry.path }
-            version = entry.version&.sub(/^v?/, "")
+      sig { params(tools: T::Array[String], roots: T::Array[String]).returns(T::Hash[String, String]) }
+      def resolve_tool_modules(tools, roots)
+        owners = T.let({}, T::Hash[String, String])
+        ambiguous = T.let([], T::Array[String])
+        tools.each do |tool|
+          candidates = roots.select { |root| tool == root || tool.start_with?("#{root}/") }
+          if candidates.one?
+            owners[tool] = candidates.fetch(0)
+          elsif candidates.size > 1
+            ambiguous << tool
+          end
+        end
+        owners.merge!(lookup_tool_owners(ambiguous)) unless ambiguous.empty?
+        owners
+      end
 
-            reqs = [{
-              requirement: entry.version,
-              file: mod_file.name,
-              source: source,
-              groups: []
-            }]
-
-            Dependency.new(
-              name: entry.path,
-              version: version,
-              requirements: entry.indirect ? [] : reqs,
-              package_manager: "go_modules"
+      # Overlapping module paths do not tell us which module actually contains the package.
+      # -find inspects package locations without loading imports or running the tool.
+      sig { params(tools: T::Array[String]).returns(T::Hash[String, String]) }
+      def lookup_tool_owners(tools)
+        file = T.must(go_work || go_mod)
+        output = SharedHelpers.in_a_temporary_repo_directory(file.directory, repo_contents_path) do
+          SharedHelpers.with_git_configured(credentials: credentials) do
+            mode = File.file?("vendor/modules.txt") ? "vendor" : "readonly"
+            format = "{{if and (not .Error) .Module}}{{.ImportPath}}" \
+                     "{{if not (or .Module.Main .Module.Replace)}} {{.Module.Path}}{{end}}{{end}}"
+            SharedHelpers.run_shell_command(
+              ["go", "list", "-e", "-find", "-mod=#{mode}", "-f", format, "--", *tools],
+              env: { "GOWORK" => workspace? ? File.expand_path("go.work") : "off" },
+              stderr_to_stdout: false,
+              timeout: CommandHelpers::TIMEOUTS::NETWORK,
+              fingerprint: "go list -find <tool_packages>"
             )
           end
         end
+        parse_tool_owners(tools, output)
+      rescue SharedHelpers::HelperSubprocessFailed
+        Dependabot.logger.warn("Could not resolve Go tool providers in #{file&.path}; leaving requirements unchanged")
+        {}
+      end
+
+      sig { params(tools: T::Array[String], output: String).returns(T::Hash[String, String]) }
+      def parse_tool_owners(tools, output)
+        owners = output.each_line.filter_map do |line|
+          tool, owner = line.split
+          [tool, owner] if tool
+        end.to_h
+        tools.filter_map do |tool|
+          owner = owners.fetch(tool) do
+            Dependabot.logger.warn("Could not resolve Go tool provider for #{tool}")
+            nil
+          end
+          [tool, owner] if owner
+        end.to_h
       end
 
       sig { params(dep: GoModManifest::RequirementEntry, mod_manifest: GoModManifest).returns(T::Boolean) }
       def skip_dependency_in_manifest?(dep, mod_manifest)
-        return true if dependency_is_replaced_in?(dep, mod_manifest)
+        return true if dependency_is_replaced_in?(dep, mod_manifest.replacements)
 
         path_uri = URI.parse("https://#{dep.path}")
         !path_uri.host&.include?(".")
@@ -327,9 +381,12 @@ module Dependabot
         false
       end
 
-      sig { params(details: GoModManifest::RequirementEntry, mod_manifest: GoModManifest).returns(T::Boolean) }
-      def dependency_is_replaced_in?(details, mod_manifest)
-        mod_manifest.replacements.any? do |replacement|
+      sig do
+        params(details: GoModManifest::RequirementEntry, replacements: T::Array[GoModManifest::Replacement])
+          .returns(T::Boolean)
+      end
+      def dependency_is_replaced_in?(details, replacements)
+        replacements.any? do |replacement|
           replacement.old.path == details.path &&
             (replacement.old.version.nil? || replacement.old.version == details.version)
         end
@@ -340,14 +397,14 @@ module Dependabot
         raise "No go.mod or go.work!" unless go_mod || go_work
       end
 
-      sig { params(details: GoModManifest::RequirementEntry).returns(Dependabot::Dependency) }
-      def dependency_from_details(details)
+      sig { params(details: GoModManifest::RequirementEntry, file: String, tool: T::Boolean).returns(Dependabot::Dependency) }
+      def dependency_from_details(details, file, tool)
         source = { type: "default", source: details.path }
         version = details.version&.sub(/^v?/, "")
 
         reqs = [{
           requirement: details.version,
-          file: go_mod&.name,
+          file: file,
           source: source,
           groups: []
         }]
@@ -355,21 +412,9 @@ module Dependabot
         Dependency.new(
           name: details.path,
           version: version,
-          requirements: details.indirect ? [] : reqs,
+          requirements: details.indirect && !tool ? [] : reqs,
           package_manager: "go_modules"
         )
-      end
-
-      sig { returns(T::Array[GoModManifest::RequirementEntry]) }
-      def required_packages
-        @required_packages ||=
-          T.let(
-            GoModManifest.from_json(
-              run_in_parsed_context("go mod edit -json"),
-              file_path: T.must(go_mod).path
-            ).requirements,
-            T.nilable(T::Array[GoModManifest::RequirementEntry])
-          )
       end
 
       sig { returns(T::Hash[String, String]) }
@@ -387,22 +432,7 @@ module Dependabot
 
       sig { returns(GoModManifest) }
       def manifest
-        @manifest ||=
-          T.let(
-            SharedHelpers.in_a_temporary_directory do |path|
-              File.write("go.mod", go_mod&.content)
-
-              # Parse the go.mod to get a JSON representation of the replace
-              # directives
-              command = "go mod edit -json"
-
-              stdout, stderr, status = Open3.capture3(command)
-              handle_parser_error(path, stderr) unless status.success?
-
-              GoModManifest.from_json(stdout, file_path: T.must(go_mod).path)
-            end,
-            T.nilable(GoModManifest)
-          )
+        @manifest ||= T.let(read_manifest(T.must(go_mod)), T.nilable(GoModManifest))
       end
 
       sig { returns(T.nilable(String)) }
@@ -417,28 +447,6 @@ module Dependabot
         msg = stderr.gsub(path.to_s, "").strip
         resolved_path = file_path || go_mod&.path || go_work&.path || "go.mod"
         raise Dependabot::DependencyFileNotParseable.new(resolved_path, msg)
-      end
-
-      sig { params(dep: GoModManifest::RequirementEntry).returns(T::Boolean) }
-      def skip_dependency?(dep)
-        # Updating replaced dependencies is not supported
-        return true if dependency_is_replaced(dep)
-
-        path_uri = URI.parse("https://#{dep.path}")
-        !path_uri.host&.include?(".")
-      rescue URI::InvalidURIError
-        false
-      end
-
-      sig { params(details: GoModManifest::RequirementEntry).returns(T::Boolean) }
-      def dependency_is_replaced(details)
-        # Mark dependency as replaced if the requested dependency has a
-        # "replace" directive and that either has the same version, or no
-        # version mentioned. This mimics the behaviour of go get -u, and
-        # prevents that we change dependency versions without any impact since
-        # the actual version that is being imported is defined by the replace
-        # directive.
-        dependency_is_replaced_in?(details, manifest)
       end
     end
   end
