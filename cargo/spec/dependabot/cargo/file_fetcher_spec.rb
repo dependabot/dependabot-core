@@ -827,6 +827,48 @@ RSpec.describe Dependabot::Cargo::FileFetcher do
       end
     end
 
+    context "when package.workspace points to a parent of the source directory" do
+      let(:source) do
+        Dependabot::Source.new(
+          provider: "github",
+          repo: "gocardless/bump",
+          directory: "/workspace/project"
+        )
+      end
+
+      before do
+        stub_request(:get, url + "workspace/project?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(status: 200, body: "[]", headers: json_header)
+        stub_request(:get, url + "workspace/project/Cargo.toml?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: fixture("github", "contents_cargo_manifest_parent_workspace_member.json"),
+            headers: json_header
+          )
+        stub_request(:get, url + "workspace/Cargo.toml?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: fixture("github", "contents_cargo_manifest_parent_workspace_root.json"),
+            headers: json_header
+          )
+        stub_request(:get, %r{#{Regexp.escape(url)}workspace(?:/project)?/\.cargo(?:/config(?:\.toml)?)?\?ref=sha})
+          .to_return(status: 404, headers: json_header)
+      end
+
+      it "includes the declared root with metadata inherited by the member" do
+        files = file_fetcher_instance.files
+        workspace_root = files.find { |file| file.path == "/workspace/Cargo.toml" }
+
+        expect(workspace_root).not_to be_nil
+        expect(workspace_root.name).to eq("../Cargo.toml")
+        expect(TomlRB.parse(workspace_root.content).dig("workspace", "package"))
+          .to include("version" => "7.8.9", "edition" => "2021", "license" => "MIT")
+      end
+    end
+
     context "when the workspace is not fetchable" do
       before do
         stub_request(:get, url + "lib/sub_crate/Cargo.toml?ref=sha")

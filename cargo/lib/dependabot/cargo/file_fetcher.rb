@@ -299,7 +299,7 @@ module Dependabot
         params(workspace_member: Dependabot::DependencyFile).returns(T.nilable(Dependabot::DependencyFile))
       end
       def find_workspace_root(workspace_member)
-        current_dir = workspace_member.name.rpartition("/").first
+        current_dir = Pathname.new(workspace_member.name).dirname.to_path
 
         package = toml_table_or_empty(parsed_file(workspace_member)["package"])
         workspace_root_dir = T.cast(package["workspace"], T.nilable(String))
