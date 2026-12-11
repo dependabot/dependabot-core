@@ -2229,6 +2229,22 @@ RSpec.describe Dependabot::GitCommitChecker do
 
       it { is_expected.to be(false) }
     end
+
+    context "when the tag has a tags/ prefix and its release is marked as prerelease on GitHub" do
+      let(:tag) { Dependabot::GitRef.new(name: "tags/v1.2.3", commit_sha: "abc123") }
+
+      before do
+        stub_request(:get, "https://api.github.com/repos/gocardless/business/releases?per_page=100")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: [{ tag_name: "v1.2.3", prerelease: true, draft: false }].to_json,
+            headers: { "Content-Type" => "application/json" }
+          )
+      end
+
+      it { is_expected.to be(true) }
+    end
   end
 
   describe "#github_release_prerelease?" do
@@ -2406,111 +2422,96 @@ RSpec.describe Dependabot::GitCommitChecker do
 
       it { is_expected.to be(false) }
     end
+
+    context "when the package isn't on the registry" do
+      before do
+        allow_any_instance_of(DummyPackageManager::MetadataFinder)
+          .to receive(:source_url).and_return(nil)
+
+        stub_request(:get, "https://api.github.com/repos/gocardless/business/releases?per_page=100")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: [{ tag_name: "v1.2.3", prerelease: true, draft: false }].to_json,
+            headers: { "Content-Type" => "application/json" }
+          )
+      end
+
+      it "uses the releases of the dependency's own repo" do
+        expect(checker.send(:github_release_prerelease?, tag_name)).to be(true)
+      end
+    end
+
+    context "when the dependency is a fork of the registry's source repo" do
+      let(:source) do
+        {
+          type: "git",
+          url: "https://github.com/fork-owner/business",
+          branch: "master",
+          ref: "master"
+        }
+      end
+
+      before do
+        stub_request(:get, "https://api.github.com/repos/fork-owner/business/releases?per_page=100")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: [{ tag_name: "v1.2.3", prerelease: true, draft: false }].to_json,
+            headers: { "Content-Type" => "application/json" }
+          )
+      end
+
+      it "uses the fork's releases rather than upstream's" do
+        expect(checker.send(:github_release_prerelease?, tag_name)).to be(true)
+        expect(WebMock).not_to have_requested(:get, %r{api\.github\.com/repos/gocardless/business/releases})
+      end
+    end
   end
 
-  describe "#github_releases" do
-    subject { checker.send(:github_releases) }
+  describe "#local_tag_for_latest_version with GitHub prerelease releases" do
+    let(:repo_url) { "https://github.com/gocardless/business.git" }
+    let(:service_pack_url) { repo_url + "/info/refs?service=git-upload-pack" }
+    let(:releases_url) { "https://api.github.com/repos/gocardless/business/releases?per_page=100" }
 
-    context "when dependency is from GitHub" do
-      let(:source) do
-        {
-          type: "git",
-          url: "https://github.com/gocardless/business",
-          branch: "master",
-          ref: "master"
-        }
-      end
+    before do
+      stub_request(:get, service_pack_url)
+        .to_return(
+          status: 200,
+          body: fixture("git", "upload_packs", "business"),
+          headers: { "content-type" => "application/x-git-upload-pack-advertisement" }
+        )
 
-      context "when API call succeeds" do
-        before do
-          stub_request(:get, "https://api.github.com/repos/gocardless/business/releases?per_page=100")
-            .with(headers: { "Authorization" => "token token" })
-            .to_return(
-              status: 200,
-              body: [
-                { tag_name: "v1.0.0", prerelease: false, draft: false },
-                { tag_name: "v2.0.0-beta", prerelease: true, draft: false }
-              ].to_json,
-              headers: { "Content-Type" => "application/json" }
-            )
-        end
-
-        it "returns the releases" do
-          releases = checker.send(:github_releases)
-          expect(releases.length).to eq(2)
-          expect(releases.first).to have_attributes(tag_name: "v1.0.0", prerelease: false)
-          expect(releases.last).to have_attributes(tag_name: "v2.0.0-beta", prerelease: true)
-        end
-
-        it "caches the result" do
-          # First call
-          checker.send(:github_releases)
-          # Second call should not trigger another API request
-          checker.send(:github_releases)
-
-          expect(WebMock).to have_requested(:get, "https://api.github.com/repos/gocardless/business/releases?per_page=100")
-            .with(headers: { "Authorization" => "token token" })
-            .once
-        end
-      end
-
-      context "when API call fails" do
-        before do
-          stub_request(:get, "https://api.github.com/repos/gocardless/business/releases?per_page=100")
-            .with(headers: { "Authorization" => "token token" })
-            .to_return(status: 404, body: { message: "Not Found" }.to_json)
-        end
-
-        it "returns an empty array" do
-          expect(checker.send(:github_releases)).to eq([])
-        end
-      end
-
-      context "when Octokit raises an error" do
-        before do
-          mock_client = double("GithubWithRetries")
-          allow(Dependabot::Clients::GithubWithRetries)
-            .to receive(:for_source)
-            .and_return(mock_client)
-          allow(mock_client)
-            .to receive(:releases)
-            .and_raise(Octokit::Forbidden.new)
-        end
-
-        it "returns an empty array" do
-          expect(checker.send(:github_releases)).to eq([])
-        end
-      end
+      stub_request(:get, releases_url)
+        .with(headers: { "Authorization" => "token token" })
+        .to_return(
+          status: 200,
+          body: [
+            { tag_name: "v1.13.0", prerelease: true, draft: false, published_at: "2018-03-04T00:00:00Z" },
+            { tag_name: "v1.11.1", prerelease: false, draft: false, published_at: Time.now.utc.iso8601 }
+          ].to_json,
+          headers: { "Content-Type" => "application/json" }
+        )
     end
 
-    context "when dependency is not from GitHub" do
-      let(:source) do
-        {
-          type: "git",
-          url: "https://gitlab.com/some/repo",
-          branch: "master",
-          ref: "master"
-        }
-      end
+    it "skips tags marked as prerelease without looking the package up on the registry" do
+      expect(Dependabot::MetadataFinders).not_to receive(:for_package_manager)
 
-      before do
-        allow(checker).to receive(:listing_source_url).and_return("https://gitlab.com/some/repo")
-      end
-
-      it "returns an empty array" do
-        expect(checker.send(:github_releases)).to eq([])
-      end
+      expect(checker.local_tag_for_latest_version.tag).to eq("v1.11.1")
+      expect(WebMock).to have_requested(:get, releases_url).once
     end
 
-    context "when dependency has no source" do
-      let(:source) { nil }
+    context "when cooldown options are configured" do
+      let(:cooldown_options) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 90) }
 
       before do
-        allow(checker).to receive(:listing_source_url).and_return(nil)
+        allow(checker).to receive(:refs_for_tag_with_detail).and_return([])
       end
 
-      it "returns an empty array" do
-        expect(checker.send(:github_releases)).to eq([])
+      it "fetches releases once and uses them for both prerelease and cooldown checks" do
+        # v1.13.0 is a GitHub prerelease and v1.11.1 was published within the cooldown window
+        expect(checker.local_tag_for_latest_version(cooldown_options).tag).to eq("v1.11.0")
+        expect(WebMock).to have_requested(:get, releases_url).once
       end
     end
   end
