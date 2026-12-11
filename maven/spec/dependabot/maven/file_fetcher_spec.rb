@@ -1054,6 +1054,37 @@ RSpec.describe Dependabot::Maven::FileFetcher do
           )
         end
 
+        context "when Maven config has file options with comments and attached values" do
+          before do
+            File.write(
+              File.join(repo_contents_path, ".mvn/maven.config"),
+              [
+                "-Drevision=1.0.0", "--global-settings", "# comment", "",
+                ".mvn/global-settings.xml", "--settings=.mvn/settings.xml",
+                "-s", "# comment", ".mvn/user-settings.xml",
+                "--settings", ".mvn/settings2.xml", "-s.mvn/settings3.xml",
+                "-f.mvn/pom.xml", "-t.mvn/toolchains.xml",
+                "-gt.mvn/global-toolchains.xml", "-f", "# comment", ".mvn/other.xml",
+                "--global-settings", "-Dnext=value", "-fae", "-ff", "-fn", ""
+              ].join("\n")
+            )
+          end
+
+          it "retains valid settings and unrelated flags while removing unavailable file inputs" do
+            files = fetched_files
+            config = files.find { |file| file.name == ".mvn/maven.config" }.content
+
+            expect(files.map(&:name)).to include(".mvn/global-settings.xml")
+            expect(config.lines.map(&:strip)).to include(
+              "--global-settings", ".mvn/global-settings.xml", "-Dnext=value", "-fae", "-ff", "-fn"
+            )
+            expect(config).not_to include(
+              "--settings", "-s\n", "-s.mvn", "user-settings.xml", "-f.mvn", "-t.mvn", "-gt.mvn", ".mvn/other.xml"
+            )
+            expect(config.scan("--global-settings").length).to eq(1)
+          end
+        end
+
         it "removes options whose referenced inputs cannot be materialized" do
           config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
 

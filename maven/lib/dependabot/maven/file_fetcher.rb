@@ -13,6 +13,7 @@ require "dependabot/maven/file_parser/wrapper_mojo"
 
 module Dependabot
   module Maven
+    # Config sanitization shares the fetcher's repository-boundary checks and support-file fetching.
     # rubocop:disable-next Metrics/ClassLength
     class FileFetcher < Dependabot::FileFetchers::Base
       extend T::Sig
@@ -33,7 +34,10 @@ module Dependabot
         -gt
         --file
         -f
+        --settings
+        -s
       ).freeze
+      MAVEN_FAILURE_OPTIONS = %w(-fae -ff -fn).freeze
 
       WRAPPER_UNIX_SCRIPTS    = %w(mvnw mvnwDebug).freeze
       WRAPPER_WINDOWS_SCRIPTS = %w(mvnw.cmd mvnwDebug.cmd).freeze
@@ -117,25 +121,19 @@ module Dependabot
         ).returns(String)
       end
       def sanitized_maven_config(dir, content, settings_files)
-        arguments = content.lines.map(&:strip)
+        arguments = content.lines.map(&:strip).reject { |arg| arg.empty? || arg.start_with?("#") }
         result = T.let([], T::Array[String])
 
         index = 0
         while index < arguments.length
-          argument = arguments[index]
-
-          if argument.empty? || argument.start_with?("#")
-            result << argument
-            index += 1
-            next
-          end
+          argument = arguments.fetch(index)
 
           if UNMATERIALIZED_CONFIG_OPTIONS.include?(argument)
-            index += 2
+            index = next_config_argument_index(arguments, index)
             next
           end
 
-          if unmaterialized_config_equals_option?(argument)
+          if unmaterialized_config_option?(argument)
             index += 1
             next
           end
@@ -172,12 +170,18 @@ module Dependabot
       def append_separate_global_settings(dir, arguments, index, result, settings_files)
         path = arguments[index + 1]
         settings_file = fetch_relative_support_file(dir, path) if path
-        return index + (path ? 2 : 1) unless settings_file
+        return next_config_argument_index(arguments, index) unless settings_file
 
-        result << arguments[index]
+        result << arguments.fetch(index)
         result << path
         settings_files << settings_file
         index + 2
+      end
+
+      sig { params(arguments: T::Array[String], index: Integer).returns(Integer) }
+      def next_config_argument_index(arguments, index)
+        path = arguments[index + 1]
+        index + (path && !path.start_with?("-") ? 2 : 1)
       end
 
       sig do
@@ -196,10 +200,11 @@ module Dependabot
       end
 
       sig { params(argument: String).returns(T::Boolean) }
-      def unmaterialized_config_equals_option?(argument)
-        UNMATERIALIZED_CONFIG_OPTIONS.any? do |option|
-          argument == "#{option}=" || argument.start_with?("#{option}=")
-        end
+      def unmaterialized_config_option?(argument)
+        return false if MAVEN_FAILURE_OPTIONS.include?(argument)
+
+        UNMATERIALIZED_CONFIG_OPTIONS.any? { |option| argument.start_with?("#{option}=") } ||
+          %w(-f -t -gt -s).any? { |option| argument.start_with?(option) && argument != option }
       end
 
       sig { params(argument: String).returns(T.nilable(String)) }
