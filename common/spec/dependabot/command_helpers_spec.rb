@@ -134,6 +134,36 @@ RSpec.describe Dependabot::CommandHelpers do
       end
     end
 
+    context "when the command is silent for a while" do
+      let(:quiet_cmd) { ["bash", "-c", "sleep 0.5; echo done"] }
+      let(:select_timeouts) { [] }
+
+      before do
+        allow(IO).to receive(:select).and_wrap_original do |original, *args|
+          select_timeouts << args[3]
+          original.call(*args)
+        end
+      end
+
+      it "waits for output instead of polling when an inactivity timeout is set" do
+        stdout, _, status, = described_class.capture3_with_timeout(quiet_cmd, timeout: 10)
+
+        expect(stdout).to eq("done\n")
+        expect(status).to be_success
+        expect(select_timeouts).not_to include(0)
+        expect(select_timeouts.size).to be < 10
+      end
+
+      it "waits for output instead of polling when there is no timeout" do
+        stdout, _, status, = described_class.capture3_with_timeout(quiet_cmd, timeout: -1)
+
+        expect(stdout).to eq("done\n")
+        expect(status).to be_success
+        expect(select_timeouts).to all(be_nil)
+        expect(select_timeouts.size).to be < 10
+      end
+    end
+
     context "when output_observer requests graceful stop" do
       before do
         stub_const("Dependabot::CommandHelpers::TIMEOUTS::GRACEFULLY_STOP", 1)

@@ -139,6 +139,9 @@ module Dependabot
           last_output_time = Time.now # Track the last time output was received
 
           until ios.empty?
+            # nil makes IO.select wait for output with no deadline
+            remaining_timeout = T.let(nil, T.nilable(Float))
+
             if timeout.positive?
               # Calculate remaining timeout dynamically
               remaining_timeout = timeout - (Time.now - last_output_time)
@@ -152,8 +155,8 @@ module Dependabot
               end
             end
 
-            # Use IO.select with a dynamically calculated short timeout
-            ready_ios = IO.select(ios, nil, nil, 0)
+            # Block until a stream is readable or the inactivity deadline passes
+            ready_ios = IO.select(ios, nil, nil, remaining_timeout)
 
             # Process ready IO streams
             ready_ios&.first&.each do |io|
