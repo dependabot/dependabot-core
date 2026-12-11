@@ -977,6 +977,32 @@ RSpec.describe Dependabot::Maven::FileFetcher do
         end
       end
 
+      context "when the referenced global settings file has a symlink loop" do
+        it "skips the invalid settings path" do
+          settings_path = File.join(repo_contents_path, ".mvn/global-settings.xml")
+          FileUtils.rm_f(settings_path)
+          FileUtils.symlink("global-settings.xml", settings_path)
+
+          expect { fetched_files }.not_to raise_error
+          expect(fetched_files.map(&:name)).not_to include(".mvn/global-settings.xml")
+        end
+      end
+
+      context "when the referenced global settings path traverses a file" do
+        before do
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "-Drevision=1.0.0\n--global-settings=file/settings.xml\n"
+          )
+          File.write(File.join(repo_contents_path, "file"), "not a directory")
+        end
+
+        it "skips the invalid settings path" do
+          expect { fetched_files }.not_to raise_error
+          expect(fetched_files.map(&:name)).not_to include("file/settings.xml")
+        end
+      end
+
       context "when the Maven config file symlinks outside the repository" do
         it "does not fetch the symlink target" do
           outside_directory = Dir.mktmpdir("outside-maven-config")

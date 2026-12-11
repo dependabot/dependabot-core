@@ -158,6 +158,8 @@ module Dependabot
         real_path == repo_root || real_path.start_with?("#{repo_root}#{File::SEPARATOR}")
       rescue Errno::ENOENT
         true
+      rescue Errno::ELOOP, Errno::ENOTDIR
+        false
       end
 
       sig { params(dir: String, dist_type: String).returns(T::Array[DependencyFile]) }
