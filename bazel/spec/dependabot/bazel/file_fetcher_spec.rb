@@ -708,6 +708,44 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
       end
     end
 
+    context "without a checkout and with module extension file references" do
+      let(:module_content) { 'crate.from_cargo(manifests = ["//rust:Cargo.toml"])' }
+
+      before do
+        files = {
+          "MODULE.bazel" => module_content,
+          "rust/Cargo.toml" => "[package]\nname = \"example\"\n",
+          "rust/BUILD.bazel" => 'exports_files(["Cargo.toml"])'
+        }
+
+        ["", "rust"].each do |dir|
+          entries = files.keys.select { |path| File.dirname(path) == (dir.empty? ? "." : dir) }
+          contents = entries.map { |path| { name: File.basename(path), path: path, type: "file" } }
+          stub_request(:get, url + "#{dir}?ref=sha")
+            .to_return(status: 200, body: contents.to_json, headers: { "content-type" => "application/json" })
+        end
+
+        files.each do |path, content|
+          body = { name: File.basename(path), path: path, type: "file",
+                   content: Base64.strict_encode64(content), encoding: "base64" }
+          stub_request(:get, url + "#{path}?ref=sha")
+            .to_return(status: 200, body: body.to_json, headers: { "content-type" => "application/json" })
+        end
+      end
+
+      it "fetches the referenced file and its package BUILD file" do
+        expect(fetched_files.map(&:name)).to include("rust/Cargo.toml", "rust/BUILD.bazel")
+      end
+
+      context "with a triple-quoted file label" do
+        let(:module_content) { 'crate.from_cargo(manifests = ["""//rust:Cargo.toml"""])' }
+
+        it "still resolves file labels that are not safe for dependency rewriting" do
+          expect(fetched_files.map(&:name)).to include("rust/Cargo.toml", "rust/BUILD.bazel")
+        end
+      end
+    end
+
     context "when MODULE.bazel has no file references" do
       before do
         stub_request(:get, url + "?ref=sha")
@@ -1408,7 +1446,7 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
     end
   end
 
-  describe "bzl file fetching (cloned repo)" do
+  describe "module references (cloned repo)" do
     subject(:fetched_files) { file_fetcher_instance.fetch_files }
 
     let(:file_fetcher_instance) do
@@ -1446,6 +1484,67 @@ RSpec.describe Dependabot::Bazel::FileFetcher do
         names = fetched_files.map(&:name)
         expect(names).to include("a/first.bzl")
         expect(names).to include("b/second.bzl")
+      end
+    end
+
+    context "with non-file extension attributes and a directory file label" do
+      let(:project_name) { "module_with_non_file_extension_attributes" }
+
+      it "ignores unrelated string attributes and directories while fetching supported file references" do
+        expect(fetched_files.map(&:name)).to contain_exactly("MODULE.bazel", "Cargo.lock")
+      end
+    end
+
+    context "with file references in module extension tags" do
+      let(:project_name) { "module_with_extension_tag_file_refs" }
+
+      it "fetches the referenced files and BUILD files for their directories" do
+        names = fetched_files.map(&:name)
+        expect(names).to include(
+          "pkg/Package.resolved",
+          "pkg/Package.swift",
+          "Cargo.lock",
+          "Cargo.toml",
+          "config/cargo.toml",
+          "config/concatenated.toml",
+          "config/registries.json",
+          "config/rust.lock",
+          "deps/extensions.MODULE.bazel",
+          "Package.resolved",
+          "locks/locks",
+          "locks/BUILD.bazel",
+          "root_alias/Cargo.toml",
+          "root_alias/BUILD.bazel",
+          "third_party/rust/Cargo.toml",
+          "pkg/BUILD.bazel",
+          "config/BUILD.bazel",
+          "deps/BUILD.bazel",
+          "third_party/BUILD.bazel"
+        )
+      end
+
+      it "does not fetch files from external repositories as local files" do
+        expect(fetched_files.map(&:name)).not_to include("config/external.toml")
+      end
+
+      it "resolves included-module labels from the module root, not the included file's directory" do
+        expect(fetched_files.map(&:name)).to include("Package.resolved", "Cargo.lock")
+        expect(fetched_files.map(&:name)).not_to include("deps/Package.resolved")
+      end
+
+      it "follows local BUILD loads and their package BUILD files without repeating files" do
+        names = fetched_files.map(&:name)
+        expect(names).to include(
+          "tools/sub/defs.bzl",
+          "tools/helpers.bzl",
+          "tools/BUILD.bazel",
+          "build_support/rules.bzl",
+          "build_support/BUILD.bazel",
+          "root_tools/defs.bzl",
+          "root_tools/BUILD.bazel"
+        )
+        expect(names).not_to include("config/BUILD")
+        expect(names).to eq(names.uniq)
       end
     end
   end
