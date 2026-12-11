@@ -12,6 +12,157 @@ require "dependabot/terraform/file_updater"
 module Dependabot
   module Terraform
     class FileUpdater < Dependabot::FileUpdaters::Base
+      class LocalModuleGraphInspector
+        extend T::Sig
+
+        sig { params(constraint: String, selected_version: String).returns(T::Boolean) }
+        def self.exact_selected_version_constraint?(constraint, selected_version)
+          exact_version = Terraform::Version.new(selected_version)
+          constraint.split(",").any? do |part|
+            Terraform::Requirement.parse(part.strip) == ["=", exact_version]
+          end
+        end
+
+        sig { params(contents: T.nilable(String)).returns(T::Boolean) }
+        def self.json_override_declares_providers?(contents)
+          return true unless contents
+
+          parsed = T.cast(JSON.parse(contents), Object)
+          return true unless parsed.is_a?(Hash)
+
+          contains_required_providers?(T.cast(parsed.fetch("terraform", nil), Object))
+        rescue JSON::ParserError
+          true
+        end
+
+        sig { params(value: T.nilable(Object)).returns(T::Boolean) }
+        def self.contains_required_providers?(value)
+          case value
+          when Hash
+            value.key?("required_providers") ||
+              value.values.any? { |entry| contains_required_providers?(T.cast(entry, T.nilable(Object))) }
+          when Array
+            value.any? { |entry| contains_required_providers?(T.cast(entry, T.nilable(Object))) }
+          else
+            false
+          end
+        end
+
+        sig do
+          params(
+            root: String,
+            parser: T.proc.params(filename: String, root: String).returns(T.nilable(Object))
+          ).void
+        end
+        def initialize(root:, parser:)
+          @root = root
+          @parser = parser
+          @visited = T.let([], T::Array[String])
+          @files = T.let([], T::Array[String])
+        end
+
+        sig { returns(T.nilable(T::Array[String])) }
+        def config_files
+          @root = File.realpath(@root)
+          return unless inspect_directory(@root)
+
+          @files
+        rescue SystemCallError
+          nil
+        end
+
+        private
+
+        sig { returns(String) }
+        attr_reader :root
+
+        sig do
+          returns(
+            T.proc.params(filename: String, root: String).returns(T.nilable(Object))
+          )
+        end
+        attr_reader :parser
+
+        sig { returns(T::Array[String]) }
+        attr_reader :visited
+
+        sig { returns(T::Array[String]) }
+        attr_reader :files
+
+        sig { params(directory: String).returns(T::Boolean) }
+        def inspect_directory(directory)
+          real_directory = File.realpath(directory)
+          return false unless path_within?(real_directory, root)
+          return true if visited.include?(real_directory)
+
+          visited << real_directory
+          files_in_directory(real_directory).all? { |filename| inspect_file(filename, real_directory) }
+        rescue SystemCallError
+          false
+        end
+
+        sig { params(filename: String, directory: String).returns(T::Boolean) }
+        def inspect_file(filename, directory)
+          return false unless path_within?(File.realpath(filename), root)
+
+          parsed = parser.call(filename, root)
+          return false unless parsed
+
+          sources = module_sources(parsed)
+          return false unless sources
+
+          sources.all? { |source| inspect_module_source(source, directory) }
+        end
+
+        sig { params(source: String, directory: String).returns(T::Boolean) }
+        def inspect_module_source(source, directory)
+          return false unless source.start_with?("./", "../")
+
+          child_directory = File.realpath(File.expand_path(source, directory))
+          path_within?(child_directory, root) && inspect_directory(child_directory)
+        rescue SystemCallError
+          false
+        end
+
+        sig { params(directory: String).returns(T::Array[String]) }
+        def files_in_directory(directory)
+          config_files = Dir.glob(
+            [File.join(directory, "*.tf"), File.join(directory, "*.tf.json")]
+          )
+          if directory == root
+            config_files.reject! { |filename| File.basename(filename) == "zz_dependabot_override.tf" }
+          end
+          files.concat(config_files)
+          config_files
+        end
+
+        sig { params(value: Object).returns(T.nilable(T::Array[String])) }
+        def module_sources(value)
+          return unless value.is_a?(Hash)
+
+          modules = T.cast(value.fetch("module", {}), Object)
+          return [] if modules.nil? || modules == {}
+          return unless modules.is_a?(Hash)
+
+          raw_sources = modules.flat_map do |_name, raw_value|
+            raw_blocks = T.cast(raw_value, Object)
+            blocks = raw_blocks.is_a?(Array) ? raw_blocks : [raw_blocks]
+            blocks.map do |entry|
+              raw_block = T.cast(entry, Object)
+              raw_block.is_a?(Hash) ? T.cast(raw_block["source"], T.nilable(Object)) : nil
+            end
+          end
+          return unless raw_sources.all?(String)
+
+          T.cast(raw_sources, T::Array[String])
+        end
+
+        sig { params(path: String, root: String).returns(T::Boolean) }
+        def path_within?(path, root)
+          path == root || path.start_with?("#{root}#{File::SEPARATOR}")
+        end
+      end
+
       # Builds a Terraform CLI config that uses dev_overrides for non-target
       # providers, preventing Terraform from resolving private/custom providers
       # during lockfile updates.
@@ -48,6 +199,7 @@ module Dependabot
           target = target_provider_source
           return unless target
           return if root_module_provider_override?
+          return if module_graph_requires_normal_resolution?(target, T.must(dependency.version))
 
           declarations = root_module_terraform_files.flat_map do |file|
             provider_declarations(parse_hcl_file(file), file.path, target)
@@ -159,26 +311,84 @@ module Dependabot
 
         sig { params(contents: T.nilable(String)).returns(T::Boolean) }
         def json_override_declares_providers?(contents)
-          return true unless contents
+          LocalModuleGraphInspector.json_override_declares_providers?(contents)
+        end
 
-          parsed = T.cast(JSON.parse(contents), Object)
-          return true unless parsed.is_a?(Hash)
+        sig { params(target: String, selected_version: String).returns(T::Boolean) }
+        def module_graph_requires_normal_resolution?(target, selected_version)
+          inspector = FileUpdater::LocalModuleGraphInspector.new(
+            root: Dir.pwd,
+            parser: ->(filename, root) { parse_module_config(T.cast(filename, String), T.cast(root, String)) }
+          )
+          config_files = inspector.config_files
+          return true unless config_files
 
-          contains_required_providers?(T.cast(parsed.fetch("terraform", nil), Object))
-        rescue JSON::ParserError
+          config_files.any? do |filename|
+            parsed = parse_module_config(filename, File.realpath(Dir.pwd))
+            !parsed || module_config_has_exact_constraint?(parsed, filename, target, selected_version)
+          end
+        end
+
+        sig { params(filename: String, checkout_root: String).returns(T.nilable(Object)) }
+        def parse_module_config(filename, checkout_root)
+          contents = File.read(filename)
+          return T.cast(JSON.parse(contents), Object) if filename.end_with?(".json")
+          return {} if contents.strip.empty?
+
+          relative_path = Pathname.new(filename).relative_path_from(Pathname.new(checkout_root)).to_path
+          parsed = parse_hcl_file(Dependabot::DependencyFile.new(name: relative_path, content: contents))
+          parsed unless parsed == {}
+        rescue SystemCallError, JSON::ParserError
+          nil
+        end
+
+        sig do
+          params(value: Object, context: String, target: String, selected_version: String).returns(T::Boolean)
+        end
+        def module_config_has_exact_constraint?(value, context, target, selected_version)
+          if context.end_with?(".json")
+            json_provider_constraints(value, context, target).any? do |constraint|
+              LocalModuleGraphInspector.exact_selected_version_constraint?(constraint, selected_version)
+            end
+          else
+            provider_declarations(value, context, target).any? do |_name, constraint|
+              constraint && LocalModuleGraphInspector.exact_selected_version_constraint?(constraint, selected_version)
+            end
+          end
+        rescue ArgumentError, TypeError
           true
         end
 
-        sig { params(value: T.nilable(Object)).returns(T::Boolean) }
-        def contains_required_providers?(value)
-          case value
-          when Hash
-            value.key?("required_providers") ||
-              value.values.any? { |entry| contains_required_providers?(T.cast(entry, T.nilable(Object))) }
-          when Array
-            value.any? { |entry| contains_required_providers?(T.cast(entry, T.nilable(Object))) }
-          else
-            false
+        sig { params(value: Object, context: String, target: String).returns(T::Array[String]) }
+        def json_provider_constraints(value, context, target)
+          fields = object_hash(value, context)
+          terraform = fields.fetch("terraform", {})
+          blocks = case terraform
+                   when Hash then [terraform]
+                   when Array then terraform.map { |entry| T.cast(entry, Object) }
+                   else raise TypeError, "#{context} terraform must be an object or array"
+                   end
+
+          blocks.flat_map do |raw_block|
+            block = object_hash(raw_block, "#{context} terraform")
+            providers = block.fetch("required_providers", {})
+            raise TypeError, "#{context} required_providers must be an object" unless providers.is_a?(Hash)
+
+            object_hash(providers, "#{context} required_providers").filter_map do |name, raw_details|
+              details = object_hash(raw_details, "#{context} provider.#{name}")
+              source = details["source"]
+              normalized_source = normalize_provider_source(
+                source.nil? ? nil : string_value(source, "#{context} provider.#{name}.source"),
+                name
+              )
+              next unless normalized_source == target
+
+              constraint = details["version"]
+              next if constraint.nil?
+              raise TypeError, "#{context} provider.#{name}.version must be a string" unless constraint.is_a?(String)
+
+              constraint
+            end
           end
         end
 

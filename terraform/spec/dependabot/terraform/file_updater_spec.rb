@@ -1592,6 +1592,124 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               expect(actual_lockfile.content).to include("!= 3.42.0")
             end
           end
+
+          context "when a child requires the selected version exactly" do
+            let(:versions_tf_override) do
+              base_versions_tf.sub(">= 3.37.0, < 3.46.0", "~> 3.0")
+            end
+            let(:nested_provider_file) do
+              super().tap do |file|
+                file.content = file.content.sub("aws = {", "cloud = {")
+                file.content = file.content.sub(">= 3.37.0, < 3.46.0", "= 3.42.0")
+              end
+            end
+
+            it "retains the child module's exact constraint in the lockfile" do
+              actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+              expect(actual_lockfile.content).to include(<<~LOCK)
+                provider "registry.terraform.io/hashicorp/aws" {
+                  version     = "3.42.0"
+                  constraints = "~> 3.0, 3.42.0"
+              LOCK
+            end
+          end
+
+          context "when a child override file requires the selected version exactly" do
+            let(:versions_tf_override) do
+              base_versions_tf.sub(">= 3.37.0, < 3.46.0", "~> 3.0")
+            end
+            let(:repo_contents_path) do
+              path = super()
+              child_path = File.join(path, "modules/child")
+              File.write(
+                File.join(child_path, "zz_dependabot_override.tf"),
+                <<~HCL
+                  terraform {
+                    required_providers {
+                      cloud = {
+                        source  = "hashicorp/aws"
+                        version = "= 3.42.0"
+                      }
+                    }
+                  }
+                HCL
+              )
+              system("git", "-C", path, "add", "modules/child/zz_dependabot_override.tf")
+              system(
+                "git",
+                "-C",
+                path,
+                "-c",
+                "user.name=Dependabot",
+                "-c",
+                "user.email=dependabot@example.com",
+                "commit",
+                "--quiet",
+                "-m",
+                "Add child provider override fixture"
+              )
+              path
+            end
+
+            it "retains the child override's exact constraint in the lockfile" do
+              actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+              expect(actual_lockfile.content).to include(<<~LOCK)
+                provider "registry.terraform.io/hashicorp/aws" {
+                  version     = "3.42.0"
+                  constraints = "~> 3.0, >= 3.37.0, 3.42.0, < 3.46.0"
+              LOCK
+            end
+          end
+
+          context "when a module call uses a non-local source" do
+            let(:versions_tf_override) { base_versions_tf }
+            let(:repo_contents_path) do
+              path = super()
+              File.write(File.join(path, "main.tf"), %(module "external" { source = "hashicorp/consul/aws" }))
+              system("git", "-C", path, "add", "main.tf")
+              system(
+                "git",
+                "-C",
+                path,
+                "-c",
+                "user.name=Dependabot",
+                "-c",
+                "user.email=dependabot@example.com",
+                "commit",
+                "--quiet",
+                "-m",
+                "Add registry module call"
+              )
+              path
+            end
+
+            it "uses normal lock resolution without generating a pin override" do
+              original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
+              override_seen = []
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                   **kwargs|
+                if command.start_with?("terraform providers lock")
+                  override_seen << File.exist?("zz_dependabot_override.tf")
+                  File.write(
+                    ".terraform.lock.hcl",
+                    original_lockfile.sub('version     = "3.37.0"', 'version     = "3.45.0"')
+                  )
+                  ""
+                else
+                  original.call(command, **kwargs)
+                end
+              end
+
+              actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+              expect(actual_lockfile.content).to include(
+                %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.45.0")
+              )
+              expect(override_seen).to eq([false])
+            end
+          end
         end
       end
     end
