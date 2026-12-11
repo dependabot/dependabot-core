@@ -149,7 +149,7 @@ module Dependabot
       def chart_prerelease_anchor
         anchor_segments = T.must(current_version).segments
         prerelease_versions = chart_constraints.flat_map do |constraint|
-          constraint.scan(OCI_PRERELEASE_VERSION)
+          constraint.gsub(/\+[^,\s|]+/, "").scan(OCI_PRERELEASE_VERSION)
         end
 
         prerelease_versions
@@ -160,9 +160,8 @@ module Dependabot
       sig { params(version: String).returns(T::Boolean) }
       def chart_version_is_newer?(version)
         prerelease_anchor = chart_prerelease_anchor
-        return compare_oci_tag_versions(version, prerelease_anchor).positive? if prerelease_anchor
-
-        version_class.new(version) > T.must(current_version)
+        comparison_anchor = prerelease_anchor || T.must(current_version).to_s
+        compare_oci_tag_versions(version, comparison_anchor).positive?
       end
 
       # Anchors a single constraint on a concrete version. Single/lenient forms
