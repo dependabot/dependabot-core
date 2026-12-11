@@ -177,6 +177,38 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
     end
   end
 
+  describe "wrapper file modes" do
+    it "does not backfill mode for an unchanged ordinary wrapper file" do
+      properties_file = Dependabot::DependencyFile.new(
+        name: "gradle/wrapper/gradle-wrapper.properties",
+        content: "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.2-bin.zip\n"
+      )
+      Dir.mktmpdir("dependabot-gradle-repo") do |repo_dir|
+        repository_properties = File.join(repo_dir, properties_file.name)
+        FileUtils.mkdir_p(File.dirname(repository_properties))
+        File.write(repository_properties, properties_file.content)
+        File.chmod(0o755, repository_properties)
+
+        Dir.mktmpdir("dependabot-gradle-temp") do |temp_dir|
+          wrapper_path = File.join(temp_dir, properties_file.name)
+          FileUtils.mkdir_p(File.dirname(wrapper_path))
+          File.write(wrapper_path, properties_file.content)
+
+          updater = described_class.new(
+            dependency_files: [properties_file],
+            dependency: dependency,
+            repo_contents_path: repo_dir
+          )
+          updated_files = [properties_file]
+
+          updater.send(:update_files_content, temp_dir, [properties_file], updated_files)
+
+          expect(updated_files.first.mode).to be_nil
+        end
+      end
+    end
+  end
+
   describe "#update_files reconciliation" do
     subject(:updated_properties) do
       updater.update_files(properties_file)
@@ -541,6 +573,7 @@ RSpec.describe Dependabot::Gradle::FileUpdater::WrapperUpdater do
         next "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
 
         File.write(File.join(cwd, "gradle/wrapper/gradle-wrapper.properties"), updated_properties)
+        File.write(File.join(cwd, "scripts/gradlew"), "#!/bin/sh\necho updated\n")
         ""
       end
 

@@ -134,6 +134,9 @@ module Dependabot
 
             target_path = File.join(temp_dir, real_path)
             f_content = target_file.binary? ? File.binread(target_path) : File.read(target_path)
+            original_content = target_file.binary? ? target_file.decoded_content : target_file.content
+            return if f_content == original_content
+
             updated_target = target_file.dup
             updated_target.content = updated_target.binary? ? Base64.encode64(f_content) : f_content
             updated_target.mode ||= target_file_mode(file, real_path)
