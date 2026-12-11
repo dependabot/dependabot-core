@@ -524,6 +524,29 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
     it "ignores the generated override when resolving root provider names and constraints" do
       expect(builder.target_provider_configuration).to eq(["aws", [">= 3.0"]])
     end
+
+    context "with a JSON override declaring required providers" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:terraform_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "versions.tf",
+            content: providers_json(
+              "aws" => { "source" => "hashicorp/aws", "version" => ">= 3.0" }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "z_override.tf.json",
+            content: '{"terraform":{"required_providers":{"aws":{"source":"hashicorp/random"},' \
+                     '"aws-alt":{"source":"hashicorp/aws"}}}}'
+          )
+        ]
+      end
+
+      it "does not resolve a pin through the overridden provider names" do
+        expect(builder.target_provider_configuration).to be_nil
+      end
+    end
   end
 
   describe "#cleanup" do

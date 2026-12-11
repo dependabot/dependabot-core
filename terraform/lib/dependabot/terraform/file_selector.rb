@@ -30,7 +30,7 @@ module Dependabot
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def override_terraform_files
-        dependency_files.select { |f| f.name.end_with?(OVERRIDE_TF_EXTENSION) }
+        dependency_files.select { |file| file.name.end_with?(OVERRIDE_TF_EXTENSION) }
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }

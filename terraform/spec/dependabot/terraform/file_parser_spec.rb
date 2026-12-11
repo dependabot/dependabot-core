@@ -924,6 +924,21 @@ RSpec.describe Dependabot::Terraform::FileParser do
         expect(dependency.version).to eq("3.37.0")
       end
 
+      context "when a JSON override file is present" do
+        let(:files) do
+          super() + [
+            Dependabot::DependencyFile.new(
+              name: "z_override.tf.json",
+              content: '{"terraform":{"required_providers":{"aws":{"source":"hashicorp/random"}}}}'
+            )
+          ]
+        end
+
+        it "does not parse the JSON override as HCL" do
+          expect { dependencies }.not_to raise_error
+        end
+      end
+
       it "handles version ranges correctly" do
         dependency = dependencies.find { |d| d.name == "hashicorp/http" }
 

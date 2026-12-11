@@ -88,7 +88,9 @@ module Dependabot
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def root_module_terraform_files
           terraform_files.select do |file|
-            File.dirname(file.path) == file.directory && !generated_override_file?(file.name)
+            File.dirname(file.path) == file.directory &&
+              file.name.end_with?(".tf") &&
+              !generated_override_file?(file.name)
           end
         end
 
@@ -100,12 +102,37 @@ module Dependabot
         sig { returns(T::Boolean) }
         def root_module_provider_override?
           root_module_terraform_files.any? do |file|
-            next false unless file.name.match?(%r{(?:\A|/)(?:override|.+_override)\.tf(?:\.json)?\z})
+            next false unless root_override_file?(file.name)
 
             terraform_blocks(parse_hcl_file(file), file.path).any? do |terraform_block|
               object_hash(terraform_block, "#{file.path} terraform").key?("required_providers")
             end
+          end || root_module_json_override_files.any? { |file| json_override_declares_providers?(file) }
+        end
+
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        def root_module_json_override_files
+          terraform_files.select do |file|
+            File.dirname(file.path) == file.directory &&
+              file.name.match?(%r{(?:\A|/)(?:override|.+_override)\.tf\.json\z}) &&
+              !generated_override_file?(file.name)
           end
+        end
+
+        sig { params(filename: String).returns(T::Boolean) }
+        def root_override_file?(filename)
+          filename.match?(%r{(?:\A|/)(?:override|.+_override)\.tf\z})
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
+        def json_override_declares_providers?(file)
+          parsed = T.cast(JSON.parse(T.must(file.content)), Object)
+          return false unless parsed.is_a?(Hash)
+
+          terraform = T.cast(parsed.fetch("terraform", nil), Object)
+          terraform.is_a?(Hash) && terraform.key?("required_providers")
+        rescue JSON::ParserError
+          false
         end
 
         sig { returns(T::Array[String]) }

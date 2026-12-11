@@ -45,6 +45,36 @@ RSpec.describe Dependabot::Terraform::FileFetcher do
     end
   end
 
+  context "with a root Terraform JSON override file" do
+    sig { returns(String) }
+    let(:project_name) { "versions_file" }
+
+    before do
+      File.write(
+        File.join(repo_contents_path, "z_override.tf.json"),
+        '{"terraform":{"required_providers":{"aws":{"source":"hashicorp/random"}}}}'
+      )
+      system("git", "-C", repo_contents_path, "add", "z_override.tf.json")
+      system(
+        "git",
+        "-C",
+        repo_contents_path,
+        "-c",
+        "user.name=Dependabot",
+        "-c",
+        "user.email=dependabot@example.com",
+        "commit",
+        "--quiet",
+        "-m",
+        "Add Terraform JSON override"
+      )
+    end
+
+    it "fetches the override so the updater can detect its provider declarations" do
+      expect(file_fetcher_instance.files.map(&:name)).to include("z_override.tf.json")
+    end
+  end
+
   context "with a HCL based terragrunt file" do
     sig { returns(String) }
     let(:project_name) { "terragrunt_hcl" }

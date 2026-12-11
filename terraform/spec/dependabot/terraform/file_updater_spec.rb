@@ -1224,6 +1224,36 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
         end
 
+        context "when a root JSON override declares required providers" do
+          let(:files) do
+            super() + [
+              Dependabot::DependencyFile.new(
+                name: "z_override.tf.json",
+                content: '{"terraform":{"required_providers":{"aws":{"source":"hashicorp/random"}}}}'
+              )
+            ]
+          end
+
+          it "uses normal lock resolution without generating a pin override" do
+            override_contents_seen = []
+            allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                 **kwargs|
+              if command.start_with?("terraform providers lock") &&
+                 File.exist?("zz_dependabot_override.tf")
+                override_contents_seen << File.read("zz_dependabot_override.tf")
+              end
+              original.call(command, **kwargs)
+            end
+
+            actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+            expect(actual_lockfile.content).to include(
+              %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.45.0")
+            )
+            expect(override_contents_seen).to be_empty
+          end
+        end
+
         it "runs the provider lock command once for a successful selected-version update" do
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
 
@@ -1234,6 +1264,52 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             fingerprint: "terraform providers lock <platforms> <provider_source>",
             env: anything
           ).once
+        end
+
+        it "does not retry the normal lock after a non-constraint pin failure" do
+          lock_commands = 0
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                               **kwargs|
+            if command.start_with?("terraform providers lock")
+              lock_commands += 1
+              if File.exist?("zz_dependabot_override.tf")
+                raise Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+                  message: "provider download failed",
+                  error_context: {}
+                )
+              end
+            end
+            original.call(command, **kwargs)
+          end
+
+          expect { updated_dependency_files }
+            .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /provider download failed/)
+          expect(lock_commands).to eq(1)
+          expect(File.exist?(File.join(repo_contents_path, "zz_dependabot_override.tf"))).to be(false)
+        end
+
+        it "retries the normal lock when the constraint error wraps across lines" do
+          lock_commands = 0
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                               **kwargs|
+            if command.start_with?("terraform providers lock")
+              lock_commands += 1
+              if File.exist?("zz_dependabot_override.tf")
+                raise Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+                  message: "no available releases\n match the given constraints",
+                  error_context: {}
+                )
+              end
+            end
+            original.call(command, **kwargs)
+          end
+
+          actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+          expect(actual_lockfile.content).to include(
+            %(provider "registry.terraform.io/hashicorp/aws" {\n  version     = "3.45.0")
+          )
+          expect(lock_commands).to eq(2)
         end
 
         context "with ambiguous local provider names" do

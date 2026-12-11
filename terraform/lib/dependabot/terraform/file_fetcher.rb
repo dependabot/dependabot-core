@@ -53,10 +53,20 @@ module Dependabot
       def terraform_files
         @terraform_files ||= T.let(
           repo_contents(raise_errors: false)
-          .select { |f| f.type == "file" && f.name.end_with?(".tf") }
-          .map { |f| fetch_file_from_host(f.name) },
+          .select { |file| terraform_file?(file) }
+          .map { |file| fetch_file_from_host(file.name) },
           T.nilable(T::Array[Dependabot::DependencyFile])
         )
+      end
+
+      sig { params(file: Dependabot::FileFetchers::RepositoryContent).returns(T::Boolean) }
+      def terraform_file?(file)
+        file.type == "file" && (file.name.end_with?(".tf") || root_json_override_file?(file.name))
+      end
+
+      sig { params(filename: String).returns(T::Boolean) }
+      def root_json_override_file?(filename)
+        filename.match?(/\A(?:override|.+_override)\.tf\.json\z/)
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }

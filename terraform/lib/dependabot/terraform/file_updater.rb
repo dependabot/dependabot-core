@@ -295,7 +295,7 @@ module Dependabot
           platforms = architecture_type.map { |arch| "-platform=#{arch}" }.join(" ")
           updated_dependency = LockfileVersionUpdater.update_for_selected_version(
             dependency: dependency,
-            terraform_files: [*terraform_files, *override_terraform_files],
+            terraform_files: [*terraform_files, *override_terraform_files, *json_override_terraform_files],
             updated_manifest_files: updated_manifest_files,
             selected_version: T.must(dependency.version),
             lockfile_dependency_removed: lockfile_dependency_removed,
@@ -330,6 +330,13 @@ module Dependabot
         end
 
         content
+      end
+
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      def json_override_terraform_files
+        dependency_files.select do |file|
+          file.name.match?(/\A(?:override|.+_override)\.tf\.json\z/)
+        end
       end
 
       sig { void }
@@ -601,8 +608,11 @@ module Dependabot
         )
           File.write(override_file, contents)
           lock(lockfile_dependency_removed, platforms, provider_source, declaration_regex, terraform_env)
-        rescue SharedHelpers::HelperSubprocessFailed
+        rescue SharedHelpers::HelperSubprocessFailed => e
           # The selected version can conflict with constraints in a child module.
+          sanitized_message = FileUpdaterErrorHandler.new.sanitize_message(e.message)
+          raise unless sanitized_message.match?(FileUpdaterErrorHandler::CONSTRAINTS_ERROR)
+
           nil
         ensure
           FileUtils.rm_f(override_file)
