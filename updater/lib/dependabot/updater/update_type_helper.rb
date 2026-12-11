@@ -78,12 +78,31 @@ module Dependabot
         return SEMVER_PATCH if curr_parts.major == prev_parts.major &&
                                curr_parts.minor == prev_parts.minor &&
                                curr_parts.patch > prev_parts.patch
+        return SEMVER_PATCH if curr_parts.major == prev_parts.major &&
+                               curr_parts.minor == prev_parts.minor &&
+                               curr_parts.patch == prev_parts.patch &&
+                               extra_segment_update?(prev, curr)
 
         Dependabot.logger.info(
           "Could not classify semver update: #{prev_parts.major}.#{prev_parts.minor}.#{prev_parts.patch} -> " \
           "#{curr_parts.major}.#{curr_parts.minor}.#{curr_parts.patch}"
         )
         nil
+      end
+
+      sig { params(prev: Dependabot::Version, curr: Dependabot::Version).returns(T::Boolean) }
+      def extra_segment_update?(prev, curr)
+        prev_extra = prev.segments[3..] || []
+        curr_extra = curr.segments[3..] || []
+        return false if prev_extra.empty? && curr_extra.empty?
+        return false unless (prev_extra + curr_extra).all?(Integer)
+
+        prev_numbers = T.cast(prev_extra, T::Array[Integer])
+        curr_numbers = T.cast(curr_extra, T::Array[Integer])
+        length = [prev_numbers.length, curr_numbers.length].max
+        padded_prev = prev_numbers + Array.new(length - prev_numbers.length, 0)
+        padded_curr = curr_numbers + Array.new(length - curr_numbers.length, 0)
+        (padded_curr <=> padded_prev) == 1
       end
 
       sig { params(version: Gem::Version).returns(T.nilable(SemverParts)) }
