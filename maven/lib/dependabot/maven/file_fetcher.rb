@@ -235,7 +235,7 @@ module Dependabot
         return next_config_argument_index(arguments, index) unless settings_file
 
         result << arguments.fetch(index)
-        result << Pathname.new(settings_file.name).relative_path_from(Pathname.new(dir)).to_path
+        result << normalized_settings_path(dir, settings_file)
         settings_files << settings_file
         index + 2
       end
@@ -259,9 +259,15 @@ module Dependabot
         settings_file = fetch_relative_support_file(dir, settings_path)
         return unless settings_file
 
-        normalized_path = Pathname.new(settings_file.name).relative_path_from(Pathname.new(dir)).to_path
+        normalized_path = normalized_settings_path(dir, settings_file)
         result << "#{argument.delete_suffix(settings_path)}#{normalized_path}"
         settings_files << settings_file
+      end
+
+      sig { params(dir: String, settings_file: DependencyFile).returns(String) }
+      def normalized_settings_path(dir, settings_file)
+        path = Pathname.new(settings_file.name).relative_path_from(Pathname.new(dir)).to_path
+        path.start_with?("#", "-") ? "./#{path}" : path
       end
 
       sig { params(argument: String).returns(T::Boolean) }

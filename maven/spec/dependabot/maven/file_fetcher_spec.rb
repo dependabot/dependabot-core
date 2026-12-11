@@ -1020,6 +1020,76 @@ RSpec.describe Dependabot::Maven::FileFetcher do
         end
       end
 
+      context "when a Maven 3.8 settings line includes another argument" do
+        before do
+          File.write(
+            File.join(repo_contents_path, ".mvn/wrapper/maven-wrapper.properties"),
+            "distributionUrl=https://example.com/apache-maven-3.8.8-bin.zip\n"
+          )
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "--global-settings .mvn/global-settings.xml -Drevision=1.0.0\n"
+          )
+          File.write(File.join(repo_contents_path, ".mvn/global-settings.xml"), "<settings/>")
+        end
+
+        it "keeps the settings reference and unrelated property" do
+          files = fetched_files
+          config = files.find { |file| file.name == ".mvn/maven.config" }
+
+          expect(files.map(&:name)).to include(".mvn/global-settings.xml")
+          expect(config.content.lines.map(&:strip)).to eq(
+            ["--global-settings", ".mvn/global-settings.xml", "-Drevision=1.0.0"]
+          )
+        end
+      end
+
+      context "when a normalized settings path starts with a special character" do
+        it "keeps a ./ prefix before a comment-like file name" do
+          File.write(File.join(repo_contents_path, "#settings.xml"), "<settings/>")
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "--global-settings\n./#settings.xml\n"
+          )
+
+          config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+          expect(config.content).to eq("--global-settings\n./#settings.xml\n")
+        end
+
+        it "keeps a ./ prefix for an inline comment-like file name" do
+          File.write(File.join(repo_contents_path, "#settings.xml"), "<settings/>")
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "--global-settings=./#settings.xml\n"
+          )
+
+          config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+          expect(config.content).to eq("--global-settings=./#settings.xml\n")
+        end
+
+        it "keeps a ./ prefix before an option-like file name" do
+          File.write(File.join(repo_contents_path, "-settings.xml"), "<settings/>")
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "--global-settings\n./-settings.xml\n"
+          )
+
+          config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+          expect(config.content).to eq("--global-settings\n./-settings.xml\n")
+        end
+
+        it "keeps a ./ prefix for an inline option-like file name" do
+          File.write(File.join(repo_contents_path, "-settings.xml"), "<settings/>")
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "--global-settings=./-settings.xml\n"
+          )
+
+          config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+          expect(config.content).to eq("--global-settings=./-settings.xml\n")
+        end
+      end
+
       context "when a child module has its own wrapper" do
         before do
           File.write(
