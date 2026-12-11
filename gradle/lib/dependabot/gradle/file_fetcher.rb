@@ -66,7 +66,7 @@ module Dependabot
 
       sig { override.returns(T::Array[DependencyFile]) }
       def fetch_files
-        fetched_files = all_buildfiles_in_build(".")
+        fetched_files = all_buildfiles_in_build(".").uniq
 
         # Filter excluded files from final collection
         filtered_files = fetched_files.reject do |file|
@@ -80,6 +80,7 @@ module Dependabot
 
       # Builds can include themselves or each other (e.g. `includeBuild(".")` or a child build
       # that includes its parent with `includeBuild("..")`), so each build is only visited once.
+      # The returned array may have duplicates.
       sig { params(root_dir: String, visited: T::Set[String]).returns(T::Array[DependencyFile]) }
       def all_buildfiles_in_build(root_dir, visited = Set.new)
         return [] unless visited.add?(root_dir)
