@@ -566,32 +566,19 @@ module Dependabot
       sig { params(oci_repo: String, candidate_tags: T::Array[String]).returns(OciTagScanResult) }
       def resolve_latest_oci_chart_tag(oci_repo, candidate_tags)
         chart_tags = []
+        manifest_fetch_error = T.let(nil, T.nilable(StandardError))
         candidate_tags.each do |tag|
-          manifest = begin
-            fetch_oci_manifest(oci_repo, tag)
-          rescue StandardError => e
-            Dependabot.logger.error("Error fetching OCI manifest for tag #{tag}: #{e.message}")
-            next
+          chart_tag = verified_oci_chart_tag(oci_repo, tag, chart_tags)
+          if chart_tag.is_a?(StandardError)
+            Dependabot.logger.error("Error fetching OCI manifest for tag #{tag}: #{chart_tag.message}")
+            manifest_fetch_error ||= chart_tag
+          elsif chart_tag
+            Dependabot.logger.info("Highest valid OCI tag for #{oci_repo} is #{chart_tag}")
+            return OciTagScanResult.new(version: ImageTag.new(chart_tag))
           end
-          parsed_manifest = begin
-            JSON.parse(manifest)
-          rescue JSON::ParserError
-            next
-          end
-          next unless parsed_manifest.is_a?(Hash)
-
-          parsed = parsed_manifest
-          next unless helm_chart_manifest?(parsed)
-
-          chart_tags << tag
-          valid_chart_tags = filter_valid_oci_chart_versions(chart_tags)
-          next unless valid_chart_tags.include?(tag)
-
-          next if chart_in_cooldown?(parsed)
-
-          Dependabot.logger.info("Highest valid OCI tag for #{oci_repo} is #{tag}")
-          return OciTagScanResult.new(version: ImageTag.new(tag))
         end
+
+        raise manifest_fetch_error if manifest_fetch_error
 
         if chart_tags.empty?
           Dependabot.logger.debug("No Helm chart found among the #{MAX_OCI_TAGS_TO_CHECK} newest OCI tags")
@@ -602,6 +589,34 @@ module Dependabot
         return OciTagScanResult.new(version: nil) if valid_chart_tags.empty?
 
         OciTagScanResult.new(version: nil)
+      end
+
+      sig do
+        params(oci_repo: String, tag: String, chart_tags: T::Array[String])
+          .returns(T.nilable(T.any(String, StandardError)))
+      end
+      def verified_oci_chart_tag(oci_repo, tag, chart_tags)
+        manifest = fetch_oci_manifest_or_error(oci_repo, tag)
+        return manifest if manifest.is_a?(StandardError)
+
+        parsed_manifest = JSON.parse(manifest)
+        return nil unless parsed_manifest.is_a?(Hash) && helm_chart_manifest?(parsed_manifest)
+
+        chart_tags << tag
+        valid_chart_tags = filter_valid_oci_chart_versions(chart_tags)
+        return nil unless valid_chart_tags.include?(tag)
+        return nil if chart_in_cooldown?(parsed_manifest)
+
+        tag
+      rescue JSON::ParserError
+        nil
+      end
+
+      sig { params(oci_repo: String, tag: String).returns(T.any(String, StandardError)) }
+      def fetch_oci_manifest_or_error(oci_repo, tag)
+        fetch_oci_manifest(oci_repo, tag)
+      rescue StandardError => e
+        e
       end
 
       sig { params(parsed: T::Hash[String, Object]).returns(T::Boolean) }

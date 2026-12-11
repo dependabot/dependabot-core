@@ -928,8 +928,8 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
               )
           end
 
-          it "continues after failed manifest requests within the probe limit" do
-            expect(latest_version).to be_nil
+          it "surfaces the fetch error after the probe limit" do
+            expect { latest_version }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
             expect(Dependabot::Helm::Helpers)
               .to have_received(:fetch_tags_with_release_date_using_oci).exactly(20).times
           end
