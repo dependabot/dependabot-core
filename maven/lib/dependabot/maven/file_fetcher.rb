@@ -3,6 +3,7 @@
 
 require "base64"
 require "nokogiri"
+require "shellwords"
 require "sorbet-runtime"
 
 require "dependabot/file_fetchers"
@@ -24,6 +25,7 @@ module Dependabot
       WRAPPER_JAR_RELATIVE        = ".mvn/wrapper/maven-wrapper.jar"
       WRAPPER_DOWNLOADER_RELATIVE = ".mvn/wrapper/MavenWrapperDownloader.java"
       MAVEN_CONFIG_RELATIVE       = ".mvn/maven.config"
+      GLOBAL_SETTINGS_OPTIONS = %w(--global-settings -gs).freeze
 
       WRAPPER_UNIX_SCRIPTS    = %w(mvnw mvnwDebug).freeze
       WRAPPER_WINDOWS_SCRIPTS = %w(mvnw.cmd mvnwDebug.cmd).freeze
@@ -71,9 +73,7 @@ module Dependabot
         return [] unless properties
 
         files = T.let([properties], T::Array[DependencyFile])
-        config_path = File.join(dir, MAVEN_CONFIG_RELATIVE).delete_prefix("./")
-        config = fetch_support_file(config_path)
-        files << config if config
+        files.concat(maven_config_files_for_dir(dir))
         WRAPPER_ALL_SCRIPTS.each do |script|
           script_path = dir == "." ? script : File.join(dir, script)
           f = fetch_file_if_present(script_path)
@@ -87,6 +87,58 @@ module Dependabot
         files + fetch_wrapper_artifact_files(dir, dist_type)
       rescue Dependabot::DependencyFileNotFound
         []
+      end
+
+      sig { params(dir: String).returns(T::Array[DependencyFile]) }
+      def maven_config_files_for_dir(dir)
+        config_path = File.join(dir, MAVEN_CONFIG_RELATIVE).delete_prefix("./")
+        config = fetch_support_file(config_path)
+        return [] unless config
+
+        [config] + global_settings_files_for_dir(dir, config)
+      end
+
+      sig { params(dir: String, config: DependencyFile).returns(T::Array[DependencyFile]) }
+      def global_settings_files_for_dir(dir, config)
+        content = config.content
+        return [] unless content
+
+        global_settings_paths(content).filter_map do |path|
+          fetch_relative_support_file(dir, path)
+        end
+      end
+
+      sig { params(content: String).returns(T::Array[String]) }
+      def global_settings_paths(content)
+        args = Shellwords.shellsplit(content)
+        args.each_with_index.filter_map do |arg, index|
+          global_settings_path(arg, args[index + 1])
+        end
+      rescue ArgumentError
+        []
+      end
+
+      sig { params(arg: String, next_arg: T.nilable(String)).returns(T.nilable(String)) }
+      def global_settings_path(arg, next_arg)
+        if GLOBAL_SETTINGS_OPTIONS.include?(arg)
+          next_arg
+        elsif arg.start_with?("--global-settings=")
+          arg.delete_prefix("--global-settings=")
+        elsif arg.start_with?("-gs=")
+          arg.delete_prefix("-gs=")
+        elsif arg.start_with?("-gs")
+          arg.delete_prefix("-gs")
+        end
+      end
+
+      sig { params(dir: String, path: String).returns(T.nilable(DependencyFile)) }
+      def fetch_relative_support_file(dir, path)
+        return if path.start_with?("-") || Pathname.new(path).absolute?
+
+        support_path = Pathname.new(File.join(dir, path)).cleanpath.to_path
+        return if support_path == ".." || support_path.start_with?("../")
+
+        fetch_support_file(support_path)
       end
 
       sig { params(dir: String, dist_type: String).returns(T::Array[DependencyFile]) }

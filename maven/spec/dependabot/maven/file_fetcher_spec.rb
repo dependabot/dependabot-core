@@ -813,12 +813,19 @@ RSpec.describe Dependabot::Maven::FileFetcher do
             config_response = JSON.parse(fixture("github", "maven-wrapper.properties.json"))
             config_response["name"] = "maven.config"
             config_response["path"] = ".mvn/maven.config"
-            config_response["content"] = Base64.encode64("-Drevision=1.0.0\n")
+            config_response["content"] = Base64.encode64(
+              "-Drevision=1.0.0 --global-settings=.mvn/global-settings.xml\n"
+            )
+            settings_response = config_response.merge(
+              "name" => "global-settings.xml",
+              "path" => ".mvn/global-settings.xml",
+              "content" => Base64.encode64("<settings/>")
+            )
             stub_request(:get, File.join(url, ".mvn?ref=sha"))
               .with(headers: { "Authorization" => "token token" })
               .to_return(
                 status: 200,
-                body: [config_response].to_json,
+                body: [config_response, settings_response].to_json,
                 headers: { "content-type" => "application/json" }
               )
             stub_request(:get, File.join(url, ".mvn/maven.config?ref=sha"))
@@ -828,12 +835,22 @@ RSpec.describe Dependabot::Maven::FileFetcher do
                 body: config_response.to_json,
                 headers: { "content-type" => "application/json" }
               )
+            stub_request(:get, File.join(url, ".mvn/global-settings.xml?ref=sha"))
+              .with(headers: { "Authorization" => "token token" })
+              .to_return(
+                status: 200,
+                body: settings_response.to_json,
+                headers: { "content-type" => "application/json" }
+              )
           end
 
           it "fetches it as a support file" do
             config = file_fetcher_instance.files.find { |file| file.name == ".mvn/maven.config" }
-            expect(config.content).to eq("-Drevision=1.0.0\n")
+            expect(config.content).to eq("-Drevision=1.0.0 --global-settings=.mvn/global-settings.xml\n")
             expect(config).to be_support_file
+            settings = file_fetcher_instance.files.find { |file| file.name == ".mvn/global-settings.xml" }
+            expect(settings.content).to eq("<settings/>")
+            expect(settings).to be_support_file
           end
         end
       end
@@ -862,6 +879,8 @@ RSpec.describe Dependabot::Maven::FileFetcher do
         files = fetched_files
         config = files.find { |file| file.name == ".mvn/maven.config" }
         expect(config).to be_support_file
+        settings = files.find { |file| file.name == ".mvn/global-settings.xml" }
+        expect(settings).to be_support_file
         properties = files.find { |file| file.name == ".mvn/wrapper/maven-wrapper.properties" }
         dependencies = Dependabot::Maven::FileParser::WrapperMojo.resolve_dependencies(properties)
         dependency = dependencies.find { |dep| dep.name == "org.apache.maven:apache-maven" }
