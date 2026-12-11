@@ -930,6 +930,7 @@ RSpec.describe Dependabot::Maven::FileFetcher do
           settings = fetched_files.find { |file| file.name == "../build/settings.xml" }
 
           expect(settings).to be_support_file
+          expect(settings.content).to eq("<settings/>")
         end
 
         context "when the settings path escapes the repository root" do
