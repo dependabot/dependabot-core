@@ -32,8 +32,8 @@ module Dependabot
         SEPARATOR = /(?<=[a-zA-Z0-9*])[\s|]++(?![\s|-])/
         # The version attached to an upper comparator (`<`/`<=`) or a hyphen
         # endpoint — the bound that widening moves.
-        UPPER_COMPARATOR_REGEX = /<=?\s*(#{VERSION_REGEX})/
-        HYPHEN_UPPER_REGEX = /\s-\s+(#{VERSION_REGEX})/
+        UPPER_COMPARATOR_REGEX = /<=?\s*(v?#{VERSION_REGEX})/
+        HYPHEN_UPPER_REGEX = /\s-\s+(v?#{VERSION_REGEX})/
         ALLOWED_UPDATE_STRATEGIES = T.let(
           [
             RequirementsUpdateStrategy::LockfileOnly,
@@ -60,7 +60,7 @@ module Dependabot
           return unless latest_resolvable_version
 
           @latest_resolvable_version = T.let(
-            version_class.new(latest_resolvable_version),
+            ImageTag.new(latest_resolvable_version),
             Dependabot::Version
           )
         end
@@ -200,10 +200,11 @@ module Dependabot
                 T.must(versions.max_by { |v| version_class.new(v.to_s) }),
               String
             )
-            new_upper_bound = update_greatest_version(
+            upper_bound_prefix = original_upper.start_with?("v") ? "v" : ""
+            new_upper_bound = "#{upper_bound_prefix}#{update_greatest_version(
               version_class.new(original_upper).to_s,
               T.must(latest_resolvable_version)
-            )
+            )}"
 
             # Anchor the substitution to the upper-bound operator (`<`/`<=`) or
             # hyphen so it can't replace an earlier lower-bound operand that
@@ -218,7 +219,7 @@ module Dependabot
 
         sig { params(req_string: String).returns(String) }
         def update_version_string(req_string)
-          latest = T.must(latest_resolvable_version).to_s
+          latest = T.must(latest_resolvable_version).to_s.delete_prefix("v")
           req_string
             .sub(VERSION_REGEX) do |old_version|
               if old_version.match?(/\d-/) || latest.match?(/\d-/)

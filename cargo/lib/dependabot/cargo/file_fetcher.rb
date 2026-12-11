@@ -124,7 +124,7 @@ module Dependabot
           [fetched_file, *grandchild_requirement_files, workspace_root]
         end.compact
 
-        files.each { |f| f.support_file = file != cargo_toml }
+        files.each { |f| f.support_file = file != cargo_toml && f.path != cargo_toml.path }
         files
       end
 
@@ -299,7 +299,7 @@ module Dependabot
         params(workspace_member: Dependabot::DependencyFile).returns(T.nilable(Dependabot::DependencyFile))
       end
       def find_workspace_root(workspace_member)
-        current_dir = workspace_member.name.rpartition("/").first
+        current_dir = Pathname.new(workspace_member.name).dirname.to_path
 
         package = toml_table_or_empty(parsed_file(workspace_member)["package"])
         workspace_root_dir = T.cast(package["workspace"], T.nilable(String))
@@ -308,10 +308,14 @@ module Dependabot
             File.join(current_dir, workspace_root_dir, "Cargo.toml"),
             fetch_submodules: true
           )
-          return workspace_root if parsed_file(workspace_root)["workspace"]
+          unless parsed_file(workspace_root)["workspace"]
+            # To avoid accidentally breaking backward compatibility, we don't throw errors
+            return nil
+          end
 
-          # To avoid accidentally breaking backward compatibility, we don't throw errors
-          return nil
+          return cargo_toml if workspace_root.path == cargo_toml.path
+
+          return workspace_root
         end
 
         parent_dirs = current_dir.scan("/").length

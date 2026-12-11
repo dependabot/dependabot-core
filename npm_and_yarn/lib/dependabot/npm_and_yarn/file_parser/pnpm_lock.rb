@@ -123,6 +123,22 @@ module Dependabot
           dependency_set
         end
 
+        sig { returns(T::Hash[String, String]) }
+        def source_urls
+          urls = T.let({}, T::Hash[String, String])
+
+          parsed.each do |record|
+            next if record.aliased && !dealias_packages?
+
+            resolved = record.resolved
+            next unless resolved && !resolved.empty?
+
+            urls["#{record.name}@#{record.version}"] ||= resolved
+          end
+
+          urls
+        end
+
         sig do
           params(
             dependency_name: String,
