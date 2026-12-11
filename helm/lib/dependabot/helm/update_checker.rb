@@ -25,6 +25,8 @@ module Dependabot
     class UpdateChecker < Dependabot::UpdateCheckers::Base # rubocop:disable Metrics/ClassLength
       extend T::Sig
 
+      MAX_OCI_TAGS_TO_CHECK = 20
+
       require_relative "update_checker/latest_version_resolver"
       require_relative "update_checker/requirements_updater"
 
@@ -419,6 +421,7 @@ module Dependabot
 
         oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
         valid_tags = filter_valid_versions(tags)
+        valid_tags = valid_tags.sort_by { |tag| version_class.new(tag) }.reverse.take(MAX_OCI_TAGS_TO_CHECK)
         if cooldown_enabled?
           # Filter out versions that are in cooldown period
           tags_with_release_date = fetch_tags_with_release_date_using_oci(valid_tags, oci_repo)
@@ -429,14 +432,17 @@ module Dependabot
         end
         return nil if valid_tags.empty?
 
-        highest_tag = valid_tags.sort_by { |tag| version_class.new(tag) }.reverse.find do |tag|
-          manifest = Helpers.fetch_tags_with_release_date_using_oci(oci_repo, tag.tr("+", "_"))
+        highest_tag = valid_tags.find do |tag|
+          manifest = fetch_oci_manifest(oci_repo, tag)
           parsed = JSON.parse(manifest)
           next false if parsed["manifests"].is_a?(Array) || parsed["blobs"].is_a?(Array)
 
-          parsed.fetch("config").fetch("mediaType") == "application/vnd.cncf.helm.config.v1+json"
+          parsed.dig("config", "mediaType") == "application/vnd.cncf.helm.config.v1+json"
         end
-        return nil unless highest_tag
+        unless highest_tag
+          Dependabot.logger.debug("No Helm chart found among the #{MAX_OCI_TAGS_TO_CHECK} newest OCI tags")
+          return nil
+        end
 
         Dependabot.logger.info("Highest valid OCI tag for #{chart_name} is #{highest_tag}")
         version_class.new(highest_tag)
@@ -457,6 +463,14 @@ module Dependabot
           version_class.correct?(tag)
         end
         release_tags.map { |tag| tag.tr("_", "+") }
+      end
+
+      sig { params(repo_url: String, tag: String).returns(String) }
+      def fetch_oci_manifest(repo_url, tag)
+        @oci_manifest_responses ||= T.let({}, T.nilable(T::Hash[String, String]))
+        cache = @oci_manifest_responses
+        oci_tag = tag.tr("+", "_")
+        cache["#{repo_url}:#{oci_tag}"] ||= Helpers.fetch_tags_with_release_date_using_oci(repo_url, oci_tag)
       end
 
       sig { params(repo_url: T.nilable(String)).returns(T.nilable(String)) }
@@ -558,7 +572,7 @@ module Dependabot
           # This is necessary because some tags may contain "+" which is not valid in OCI tags.
 
           temp_tag = tag.tr("+", "_")
-          response = Helpers.fetch_tags_with_release_date_using_oci(repo_url, temp_tag)
+          response = fetch_oci_manifest(repo_url, temp_tag)
 
           begin
             parsed_response = JSON.parse(response)

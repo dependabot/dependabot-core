@@ -411,6 +411,8 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
 
         it "checks the chart manifests at the same repository path" do
           expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_tags_with_release_date_using_oci).exactly(2).times
         end
       end
 
@@ -447,6 +449,38 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
 
         it { is_expected.to be_nil }
+      end
+
+      context "when the OCI repository has more than 20 candidate tags" do
+        let(:image_manifest) { { config: { mediaType: "application/vnd.docker.container.image.v1+json" } }.to_json }
+        let(:checker) do
+          described_class.new(
+            dependency: dependency,
+            dependency_files: [],
+            credentials: credentials,
+            update_cooldown: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 5)
+          )
+        end
+
+        before do
+          tags = (1..171).map { |number| "1.9.#{number}" }
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return(tags.join("\n"))
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything)
+            .and_return(image_manifest)
+          allow(Dependabot.logger).to receive(:debug)
+          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml").to_return(status: 404)
+        end
+
+        it "limits manifest checks to 20 tags" do
+          expect(latest_version).to be_nil
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_tags_with_release_date_using_oci).exactly(20).times
+          expect(Dependabot.logger).to have_received(:debug)
+            .with("No Helm chart found among the 20 newest OCI tags")
+        end
       end
     end
   end
