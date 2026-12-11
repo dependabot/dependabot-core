@@ -909,6 +909,34 @@ RSpec.describe Dependabot::Maven::FileFetcher do
           expect(fetched_files.map(&:name)).to include(".mvn/maven.config", "child/.mvn/maven.config")
         end
       end
+
+      context "when a referenced global settings file symlinks outside the repository" do
+        it "does not fetch the symlink target" do
+          outside_directory = Dir.mktmpdir("outside-maven-settings")
+          settings_path = File.join(repo_contents_path, ".mvn/global-settings.xml")
+          File.write(File.join(outside_directory, "global-settings.xml"), "<settings/>")
+          FileUtils.rm_f(settings_path)
+          FileUtils.symlink(File.join(outside_directory, "global-settings.xml"), settings_path)
+
+          expect(fetched_files.map(&:name)).not_to include(".mvn/global-settings.xml")
+        ensure
+          FileUtils.remove_entry(outside_directory) if outside_directory && File.directory?(outside_directory)
+        end
+      end
+
+      context "when the Maven config file symlinks outside the repository" do
+        it "does not fetch the symlink target" do
+          outside_directory = Dir.mktmpdir("outside-maven-config")
+          config_path = File.join(repo_contents_path, ".mvn/maven.config")
+          File.write(File.join(outside_directory, "maven.config"), "-Drevision=1.0.0\n")
+          FileUtils.rm_f(config_path)
+          FileUtils.symlink(File.join(outside_directory, "maven.config"), config_path)
+
+          expect(fetched_files.map(&:name)).not_to include(".mvn/maven.config")
+        ensure
+          FileUtils.remove_entry(outside_directory) if outside_directory && File.directory?(outside_directory)
+        end
+      end
     end
 
     context "with a module that is a directory whose name ends in .xml" do

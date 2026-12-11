@@ -92,7 +92,7 @@ module Dependabot
       sig { params(dir: String).returns(T::Array[DependencyFile]) }
       def maven_config_files_for_dir(dir)
         config_path = File.join(dir, MAVEN_CONFIG_RELATIVE).delete_prefix("./")
-        config = fetch_support_file(config_path)
+        config = fetch_maven_support_file(config_path)
         return [] unless config
 
         [config] + global_settings_files_for_dir(dir, config)
@@ -138,7 +138,26 @@ module Dependabot
         support_path = Pathname.new(File.join(dir, path)).cleanpath.to_path
         return if support_path == ".." || support_path.start_with?("../")
 
-        fetch_support_file(support_path)
+        fetch_maven_support_file(support_path)
+      end
+
+      sig { params(path: String).returns(T.nilable(DependencyFile)) }
+      def fetch_maven_support_file(path)
+        return unless maven_support_file_within_repo?(path)
+
+        fetch_support_file(path)
+      end
+
+      sig { params(path: String).returns(T::Boolean) }
+      def maven_support_file_within_repo?(path)
+        return true unless repo_contents_path
+
+        repo_root = File.realpath(clone_repo_contents)
+        repo_path = File.join(repo_root, Pathname.new(File.join(directory, path)).cleanpath.to_path)
+        real_path = File.realpath(repo_path)
+        real_path == repo_root || real_path.start_with?("#{repo_root}#{File::SEPARATOR}")
+      rescue Errno::ENOENT
+        true
       end
 
       sig { params(dir: String, dist_type: String).returns(T::Array[DependencyFile]) }
