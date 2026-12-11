@@ -218,7 +218,7 @@ module Dependabot
 
         sig { params(req_string: String).returns(String) }
         def update_version_string(req_string)
-          latest = T.must(latest_resolvable_version).to_s
+          latest = T.must(latest_resolvable_version).to_s.delete_prefix("v")
           req_string
             .sub(VERSION_REGEX) do |old_version|
               if old_version.match?(/\d-/) || latest.match?(/\d-/)

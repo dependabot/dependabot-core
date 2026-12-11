@@ -742,6 +742,24 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
 
     before { allow(checker).to receive(:latest_version).and_return(latest) }
 
+    context "when the latest OCI tag has a v prefix" do
+      let(:version) { "v1.8.1" }
+      let(:latest) { Dependabot::Helm::ImageTag.new("v1.9.0") }
+
+      it "does not duplicate the prefix" do
+        expect(checker.updated_requirements.first[:requirement]).to eq("v1.9.0")
+      end
+
+      context "with a caret prerelease requirement" do
+        let(:version) { "^v1.9.0-beta.1" }
+        let(:latest) { Dependabot::Helm::ImageTag.new("v1.9.0-beta.2") }
+
+        it "preserves the operator and a single v prefix" do
+          expect(checker.updated_requirements.first[:requirement]).to eq("^v1.9.0-beta.2")
+        end
+      end
+    end
+
     context "with increase-if-necessary" do
       let(:requirements_update_strategy) do
         Dependabot::RequirementsUpdateStrategy::BumpVersionsIfNecessary
