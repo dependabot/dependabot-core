@@ -146,10 +146,14 @@ module Dependabot
 
       sig { params(path: String).returns(T::Boolean) }
       def maven_support_file_within_repo?(path)
+        repository_relative_path = Pathname.new(
+          File.join(directory.delete_prefix("/"), path)
+        ).cleanpath.to_path
+        return false if repository_relative_path == ".." || repository_relative_path.start_with?("../")
         return true unless repo_contents_path
 
         repo_root = File.realpath(clone_repo_contents)
-        repo_path = File.join(repo_root, Pathname.new(File.join(directory, path)).cleanpath.to_path)
+        repo_path = File.join(repo_root, repository_relative_path)
         real_path = File.realpath(repo_path)
         real_path == repo_root || real_path.start_with?("#{repo_root}#{File::SEPARATOR}")
       rescue Errno::ENOENT

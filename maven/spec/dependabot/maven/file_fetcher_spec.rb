@@ -931,6 +931,20 @@ RSpec.describe Dependabot::Maven::FileFetcher do
 
           expect(settings).to be_support_file
         end
+
+        context "when the settings path escapes the repository root" do
+          before do
+            File.write(
+              File.join(repo_contents_path, "service/.mvn/maven.config"),
+              "-Drevision=1.0.0\n--global-settings=../../settings.xml\n"
+            )
+            File.write(File.join(repo_contents_path, "settings.xml"), "<settings/>")
+          end
+
+          it "does not fetch the escaped path" do
+            expect(fetched_files.map(&:name)).not_to include("../../settings.xml")
+          end
+        end
       end
 
       context "when a child module has its own wrapper" do
