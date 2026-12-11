@@ -814,7 +814,7 @@ RSpec.describe Dependabot::Maven::FileFetcher do
             config_response["name"] = "maven.config"
             config_response["path"] = ".mvn/maven.config"
             config_response["content"] = Base64.encode64(
-              "-Drevision=1.0.0 --global-settings=.mvn/global-settings.xml\n"
+              "-Drevision=1.0.0\n--global-settings=.mvn/global-settings.xml\n"
             )
             settings_response = config_response.merge(
               "name" => "global-settings.xml",
@@ -846,7 +846,7 @@ RSpec.describe Dependabot::Maven::FileFetcher do
 
           it "fetches it as a support file" do
             config = file_fetcher_instance.files.find { |file| file.name == ".mvn/maven.config" }
-            expect(config.content).to eq("-Drevision=1.0.0 --global-settings=.mvn/global-settings.xml\n")
+            expect(config.content).to eq("-Drevision=1.0.0\n--global-settings=.mvn/global-settings.xml\n")
             expect(config).to be_support_file
             settings = file_fetcher_instance.files.find { |file| file.name == ".mvn/global-settings.xml" }
             expect(settings.content).to eq("<settings/>")
