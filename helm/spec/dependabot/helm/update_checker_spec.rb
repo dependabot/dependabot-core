@@ -399,6 +399,40 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
+      context "when merged chart requirements include a multi-component wildcard" do
+        let(:dependency) do
+          requirements = ["1.0.0", ">=2.0.0 >=3.x.x"].map do |requirement|
+            {
+              requirement: nil,
+              groups: [],
+              file: file_name,
+              source: { tag: requirement, registry: repo_url },
+              metadata: dependency_type
+            }
+          end
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "1.0.0",
+            requirements: requirements,
+            package_manager: "helm"
+          )
+        end
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter").and_return("2.5.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "2.5.0").and_return(chart_manifest)
+        end
+
+        it "preserves the stronger wildcard-derived floor" do
+          expect(checker.updated_requirements.last.requirement).to eq(">=2.0.0 >=3.x.x")
+        end
+      end
+
       context "when a prerelease identifier contains x" do
         let(:version) { "1.9.0-exp.1" }
         let(:chart_manifest) do
