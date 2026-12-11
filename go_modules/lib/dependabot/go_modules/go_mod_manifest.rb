@@ -12,6 +12,9 @@ module Dependabot
 
       class InvalidOutput < SharedHelpers::HelperSubprocessFailed; end
 
+      class InvalidField < StandardError; end
+      private_constant :InvalidField
+
       class RequirementEntry < T::ImmutableStruct
         const :path, String
         const :version, T.nilable(String)
@@ -38,18 +41,24 @@ module Dependabot
       const :requirements, T::Array[RequirementEntry]
       const :replacements, T::Array[Replacement]
       const :exclusions, T::Array[Exclusion]
+      const :tool_paths, T::Array[String]
+      const :module_path, T.nilable(String)
 
-      sig { params(content: String, file_path: String).returns(GoModManifest) }
-      def self.from_json(content, file_path:)
-        context = "go mod edit -json for #{file_path}"
+      sig { params(content: String, file_path: String, command: String).returns(GoModManifest) }
+      def self.from_json(content, file_path:, command: "go mod edit -json")
+        context = "#{command} for #{file_path}"
         fields = object(T.cast(JSON.parse(content), Object), "#{context}: result")
         new(
           requirements: parse_requirements(fields["Require"], "#{context}: Require"),
           replacements: parse_replacements(fields["Replace"], "#{context}: Replace"),
-          exclusions: parse_exclusions(fields["Exclude"], "#{context}: Exclude")
+          exclusions: parse_exclusions(fields["Exclude"], "#{context}: Exclude"),
+          tool_paths: parse_tool_paths(fields["Tool"], "#{context}: Tool"),
+          module_path: parse_module_path(fields["Module"], "#{context}: Module")
         )
-      rescue JSON::ParserError
-        invalid_output("#{context}: result must be valid JSON")
+      rescue JSON::ParserError, InvalidField => e
+        message = e.is_a?(InvalidField) ? e.message : "#{context}: result must be valid JSON"
+        raise InvalidOutput.new(message: message, error_class: "TypeError", error_context: { command: command }),
+              cause: nil
       end
 
       sig { params(value: Object, context: String).returns(T::Array[RequirementEntry]) }
@@ -91,6 +100,23 @@ module Dependabot
         end
       end
       private_class_method :parse_exclusions
+
+      sig { params(value: Object, context: String).returns(T::Array[String]) }
+      def self.parse_tool_paths(value, context)
+        array(value, context).each_with_index.map do |entry, index|
+          location = "#{context}[#{index}]"
+          string(object(entry, location)["Path"], "#{location}.Path")
+        end
+      end
+      private_class_method :parse_tool_paths
+
+      sig { params(value: Object, context: String).returns(T.nilable(String)) }
+      def self.parse_module_path(value, context)
+        return if value.nil?
+
+        string(object(value, context)["Path"], "#{context}.Path")
+      end
+      private_class_method :parse_module_path
 
       sig { params(value: Object, context: String).returns(ModuleReference) }
       def self.module_reference(value, context)
@@ -152,12 +178,7 @@ module Dependabot
 
       sig { params(message: String).returns(T.noreturn) }
       def self.invalid_output(message)
-        raise InvalidOutput.new(
-          message: message,
-          error_class: "TypeError",
-          error_context: { command: "go mod edit -json" }
-        ),
-              cause: nil
+        raise InvalidField, message
       end
       private_class_method :invalid_output
     end

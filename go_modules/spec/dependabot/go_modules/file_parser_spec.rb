@@ -277,6 +277,64 @@ RSpec.describe Dependabot::GoModules::FileParser do
 
     its(:length) { is_expected.to eq(4) }
 
+    context "with tool directives" do
+      let(:project_name) { "tool_directives" }
+      let(:go_mod_content) do
+        fixture("projects", project_name, "go.mod") + <<~MOD
+          require example.com/tool v1.0.0 // indirect
+          require example.com/imported v1.2.0
+          tool example.com/imported/cmd/format
+        MOD
+      end
+
+      it "exposes the owning module once, using its pinned requirement rather than either package path" do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+        expect(dependencies.select(&:top_level?).map(&:name)).to contain_exactly(
+          "example.com/tools", "example.com/imported"
+        )
+        tools = dependencies.find { |dep| dep.name == "example.com/tools" }
+        expect(tools.version).to eq("1.0.0")
+        expect(tools.requirements).to contain_exactly(
+          { file: "go.mod", requirement: "v1.0.0", groups: [],
+            source: { type: "default", source: "example.com/tools" } }
+        )
+        expect(dependencies.find { |dep| dep.name == "example.com/tool" }).not_to be_top_level
+        expect(Dependabot::SharedHelpers).not_to have_received(:run_shell_command)
+          .with(start_with("go", "list"), any_args)
+      end
+
+      context "when the tool's module is replaced" do
+        let(:go_mod_content) { super() + "replace example.com/tools => ./local\n" }
+
+        it "does not emit the replaced tool module" do
+          expect(dependencies.map(&:name)).not_to include("example.com/tools")
+        end
+      end
+    end
+
+    context "when multiple required modules match tool package paths" do
+      let(:project_name) { "ambiguous_tool" }
+      let(:go_mod_content) { fixture("projects", project_name, "go.mod") }
+
+      it "uses the actual provider, even if it is the shorter path, and leaves unresolved tools alone" do
+        allow(Dependabot.logger).to receive(:warn)
+        expect(dependencies.select(&:top_level?).map(&:name)).to contain_exactly("example.com/tools")
+        expect(Dependabot.logger).to have_received(:warn).with(%r{example\.com/tools/cmd/missing})
+      end
+
+      it "does not guess or abort parsing when the ownership command fails" do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+          .with(start_with("go", "list"), any_args)
+          .and_raise(Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "lookup failed", error_context: {}))
+        allow(Dependabot.logger).to receive(:warn)
+        expect(dependencies.reject(&:top_level?).map(&:name)).to contain_exactly(
+          "example.com/tools", "example.com/tools/cmd"
+        )
+        expect(Dependabot.logger).to have_received(:warn).with(%r{/go\.mod})
+      end
+    end
+
     describe "top level dependencies" do
       subject(:dependencies) do
         parser.parse.select(&:top_level?)
@@ -570,14 +628,10 @@ RSpec.describe Dependabot::GoModules::FileParser do
         end
       end
 
-      context "when the prepared manifest contains malformed JSON" do
-        before do
-          allow(Open3).to receive(:capture3)
-            .with("go mod edit -json")
-            .and_return([manifest_json, "", command_status], ['{"do-not-echo-this":', "", command_status])
-        end
+      context "when go mod edit returns malformed JSON" do
+        let(:manifest_json) { '{"do-not-echo-this":' }
 
-        it "reports the original path for the prepared command result" do
+        it "reports the original manifest path" do
           expect { dependencies }.to raise_error(
             Dependabot::GoModules::GoModManifest::InvalidOutput,
             "go mod edit -json for /go.mod: result must be valid JSON"
@@ -780,6 +834,42 @@ RSpec.describe Dependabot::GoModules::FileParser do
 
       it "does not require a root go.mod" do
         expect { parser.parse }.not_to raise_error
+      end
+
+      context "when only one member declares tools" do
+        let(:api_go_mod) do
+          content = fixture("projects", "tool_directives", "go.mod") + <<~MOD
+            require example.com/worker v1.0.0 // indirect
+            tool example.com/worker/cmd/check
+          MOD
+          Dependabot::DependencyFile.new(name: "api/go.mod", content: content)
+        end
+        let(:worker_go_mod) do
+          Dependabot::DependencyFile.new(name: "worker/go.mod", content: <<~MOD)
+            module example.com/worker
+            go 1.24
+            require example.com/tools v1.0.0 // indirect
+          MOD
+        end
+
+        it "promotes the external owner only in the declaring member, never a workspace-local tool" do
+          expect(dependencies.select(&:top_level?).map(&:name)).to contain_exactly("example.com/tools")
+          tools = dependencies.find { |dep| dep.name == "example.com/tools" }
+          expect(tools.requirements.map(&:file)).to contain_exactly("api/go.mod")
+        end
+
+        context "when the workspace overrides the tool provider" do
+          let(:go_work) do
+            Dependabot::DependencyFile.new(
+              name: "go.work",
+              content: "#{super().content}\nreplace example.com/tools v1.0.0 => ./fork\n"
+            )
+          end
+
+          it "leaves the overridden requirement indirect" do
+            expect(dependencies.find { |dep| dep.name == "example.com/tools" }).not_to be_top_level
+          end
+        end
       end
     end
   end
