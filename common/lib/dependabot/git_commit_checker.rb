@@ -14,7 +14,6 @@ require "dependabot/utils"
 require "dependabot/source"
 require "dependabot/dependency"
 require "dependabot/credential"
-require "dependabot/clients/github_release"
 require "dependabot/git_metadata_fetcher"
 require "dependabot/git_commit_checker/source_details"
 require "dependabot/git_tag_details"
@@ -41,14 +40,6 @@ module Dependabot
 
     # String pattern for matching version tags with optional prefixes (e.g., "v1.2.3" matches "1.2.3")
     VERSION_TAG_MATCH_PATTERN = "(?:[^0-9\\.]|\\A)%s\\z"
-
-    # Strips the `tags/` prefix that may be present when the pinned ref starts
-    # with `tags/`, preventing construction of invalid refs like
-    # `refs/tags/tags/v1.0.0`.
-    sig { params(tag_name: String).returns(String) }
-    def self.normalize_tag_name(tag_name)
-      tag_name.delete_prefix("tags/")
-    end
 
     sig do
       params(
@@ -306,6 +297,17 @@ module Dependabot
       end
     end
 
+    # Tag names from this checker carry a synthetic `tags/` prefix when the
+    # source ref starts with `tags/` (see #handle_tag_prefix). This returns the
+    # name the tag has in the repo and on GitHub Releases. Tags literally named
+    # `tags/...` are left alone otherwise.
+    sig { params(tag_name: String).returns(String) }
+    def release_tag_name(tag_name)
+      return tag_name unless tag_prefix_added?
+
+      tag_name.delete_prefix("tags/")
+    end
+
     sig { returns(T::Array[Dependabot::GitTagWithDetail]) }
     def refs_for_tag_with_detail
       local_repo_git_metadata_fetcher.refs_for_tag_with_detail
@@ -497,7 +499,7 @@ module Dependabot
 
     sig { params(tags: T::Array[Dependabot::GitRef]).returns(T::Array[Dependabot::GitRef]) }
     def handle_tag_prefix(tags)
-      if dependency_source_details&.ref&.start_with?("tags/")
+      if tag_prefix_added?
         tags = tags.map do |tag|
           duplicated_tag = tag.dup
           duplicated_tag.name = "tags/#{tag.name}"
@@ -506,6 +508,11 @@ module Dependabot
       end
 
       tags
+    end
+
+    sig { returns(T::Boolean) }
+    def tag_prefix_added?
+      dependency_source_details&.ref&.start_with?("tags/") || false
     end
 
     sig do
@@ -708,7 +715,7 @@ module Dependabot
         begin
           tags = listing_repo_git_metadata_fetcher.tags
 
-          if dependency_source_details&.ref&.start_with?("tags/")
+          if tag_prefix_added?
             tags = tags.map do |tag|
               duplicated_tag = tag.dup
               duplicated_tag.name = "tags/#{tag.name}"
@@ -759,49 +766,12 @@ module Dependabot
       github_release_prerelease?(tag.name)
     end
 
+    # Uses the releases of the repo the tags come from (the dependency's own git
+    # source), shared with cooldown, rather than the registry's listing repo.
     sig { params(tag_name: String).returns(T::Boolean) }
     def github_release_prerelease?(tag_name)
-      return false unless listing_source_url
-
-      source = Source.from_url(listing_source_url)
-      return false unless source&.provider == "github"
-
-      release = github_releases.find { |r| r.tag_name == tag_name }
-      return false unless release
-
-      release.prerelease
-    rescue StandardError => e
-      Dependabot.logger.debug("Error checking GitHub release prerelease status: #{e.message}")
-      false
-    end
-
-    sig { returns(T::Array[Dependabot::Clients::GithubRelease]) }
-    def github_releases
-      @github_releases ||= T.let(
-        begin
-          return [] unless listing_source_url
-
-          source = Source.from_url(listing_source_url)
-          return [] unless source&.provider == "github"
-
-          client = Dependabot::Clients::GithubWithRetries.for_source(
-            source: T.must(source),
-            credentials: credentials
-          )
-          # The Octokit RBI types this as non-nil, but it can be nil at runtime
-          # (e.g. an empty/unexpected registry response), so guard against it.
-          releases = T.let(
-            client.releases(T.must(source).repo, per_page: 100),
-            T.nilable(T::Array[Sawyer::Resource])
-          )
-          (releases || []).filter_map do |release|
-            Dependabot::Clients::GithubRelease.from_resource(release)
-          end
-        rescue Octokit::Error
-          []
-        end,
-        T.nilable(T::Array[Dependabot::Clients::GithubRelease])
-      )
+      release = github_releases_lookup.find_by_tag(release_tag_name(tag_name))
+      release&.prerelease == true
     end
 
     sig { params(tag: Dependabot::GitRef).returns(Gem::Version) }
@@ -876,20 +846,15 @@ module Dependabot
       in_cooldown
     end
 
-    # The allowed version tags may carry a "tags/" prefix (when the dependency
-    # is pinned via "tags/<ref>"), whereas refs_for_tag_with_detail returns the
-    # raw tag names, so we try both forms to line dates up regardless of prefix.
-    #
     # A GitHub Release's published_at is preferred when available, falling back
     # to the tag creation date from refs_for_tag_with_detail. This mirrors the
-    # priority used by Dependabot::GitCooldownDateResolver.
+    # priority used by Dependabot::GitCooldownDateResolver. Both are keyed by the
+    # tag's real name, without any synthetic "tags/" prefix.
     sig { params(tag_name: String).returns(T.nilable(Time)) }
     def release_date_for_tag_name(tag_name)
-      normalized = GitCommitChecker.normalize_tag_name(tag_name)
+      name = release_tag_name(tag_name)
 
-      github_release_published_at(normalized) ||
-        release_dates_by_tag_name[tag_name] ||
-        release_dates_by_tag_name[normalized]
+      github_release_published_at(name) || release_dates_by_tag_name[name]
     end
 
     sig { returns(T::Hash[String, Time]) }
