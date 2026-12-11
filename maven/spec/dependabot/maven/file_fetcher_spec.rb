@@ -894,6 +894,45 @@ RSpec.describe Dependabot::Maven::FileFetcher do
         expect(updater.update_files(files.find { |file| file.name == "pom.xml" })).not_to be_empty
       end
 
+      context "when config lines contain comments and a settings path with spaces" do
+        before do
+          File.write(
+            File.join(repo_contents_path, ".mvn/maven.config"),
+            "# Maven settings\n-Drevision=1.0.0\n--global-settings\n.mvn/global settings.xml\n"
+          )
+          File.write(File.join(repo_contents_path, ".mvn/global settings.xml"), "<settings/>")
+        end
+
+        it "fetches the settings path as a single line-based argument" do
+          settings = fetched_files.find { |file| file.name == ".mvn/global settings.xml" }
+
+          expect(settings).to be_support_file
+        end
+      end
+
+      context "when settings are relative to a configured subdirectory" do
+        let(:directory) { "/service" }
+
+        before do
+          service_dir = File.join(repo_contents_path, "service")
+          FileUtils.mkdir_p(service_dir)
+          FileUtils.cp_r(File.join(repo_contents_path, ".mvn"), service_dir)
+          FileUtils.cp(File.join(repo_contents_path, "pom.xml"), service_dir)
+          File.write(
+            File.join(service_dir, ".mvn/maven.config"),
+            "-Drevision=1.0.0\n--global-settings=../build/settings.xml\n"
+          )
+          FileUtils.mkdir_p(File.join(repo_contents_path, "build"))
+          File.write(File.join(repo_contents_path, "build/settings.xml"), "<settings/>")
+        end
+
+        it "fetches settings paths that resolve inside the repository" do
+          settings = fetched_files.find { |file| file.name == "../build/settings.xml" }
+
+          expect(settings).to be_support_file
+        end
+      end
+
       context "when a child module has its own wrapper" do
         before do
           File.write(

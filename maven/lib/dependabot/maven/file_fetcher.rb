@@ -3,7 +3,6 @@
 
 require "base64"
 require "nokogiri"
-require "shellwords"
 require "sorbet-runtime"
 
 require "dependabot/file_fetchers"
@@ -110,12 +109,10 @@ module Dependabot
 
       sig { params(content: String).returns(T::Array[String]) }
       def global_settings_paths(content)
-        args = Shellwords.shellsplit(content)
+        args = content.lines.map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
         args.each_with_index.filter_map do |arg, index|
           global_settings_path(arg, args[index + 1])
         end
-      rescue ArgumentError
-        []
       end
 
       sig { params(arg: String, next_arg: T.nilable(String)).returns(T.nilable(String)) }
@@ -136,7 +133,6 @@ module Dependabot
         return if path.start_with?("-") || Pathname.new(path).absolute?
 
         support_path = Pathname.new(File.join(dir, path)).cleanpath.to_path
-        return if support_path == ".." || support_path.start_with?("../")
 
         fetch_maven_support_file(support_path)
       end
