@@ -137,13 +137,21 @@ module Dependabot
       def look_up_source
         return find_source_from_registry if new_source.nil?
 
-        source_type = new_source&.[](:type) || new_source&.fetch("type")
-
-        case source_type
+        case new_source_type
         when "git" then find_source_from_git_url
         when "registry" then find_source_from_registry
-        else raise "Unexpected source type: #{source_type}"
+        else raise "Unexpected source type: #{new_source_type}"
         end
+      end
+
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        new_source.nil? || new_source_type == "registry"
+      end
+
+      sig { returns(T.nilable(Object)) }
+      def new_source_type
+        new_source&.[](:type) || new_source&.fetch("type")
       end
 
       sig { returns(T.nilable(String)) }
