@@ -15,6 +15,8 @@ module Dependabot
       WORDS_WITH_BUILD = /(?:#{WORD_WITH_BUILD})+/
       # "386" is the linux/386 architecture, not a build number, so it is matched as a suffix instead.
       NUMERIC_ARCH = /386(?![0-9])/
+      # A suffix segment that marks a pre-release ("rc1", "beta", "dev0"), unlike variants such as "py311".
+      PRERELEASE_SUFFIX_WORD = /\A(?:(?:alpha|beta|rc|dev|preview|pre|nightly|snapshot|canary|unstable)\d*|post\d+)\z/i
       VERSION_REGEX =
         /v?(?<version>[0-9]+(?:[_.][0-9]+)*(?:\.[a-z0-9]+|#{WORD_WITH_BUILD}|-(?!#{NUMERIC_ARCH})(?:kb)?[0-9]+)*)/i
       VERSION_WITH_SFX =
@@ -72,9 +74,10 @@ module Dependabot
           /\.dev\d+/i     # matches: .dev0, .DEV1 (Python PEP 440 development release)
         ]
 
-        # Check both the version part and the suffix part
+        # The suffix also carries variant names such as "-py311", "-node20" or "-devel", so only a
+        # whole pre-release word in one of its segments counts there (e.g. "-rc.1", "-beta2-alpine").
         version_matches = version && prerelease_patterns.any? { |pattern| T.must(version).match?(pattern) }
-        suffix_matches = suffix && prerelease_patterns.any? { |pattern| T.must(suffix).match?(pattern) }
+        suffix_matches = suffix && T.must(suffix).split(/[-._]/).any? { |part| part.match?(PRERELEASE_SUFFIX_WORD) }
 
         !!(version_matches || suffix_matches)
       end
