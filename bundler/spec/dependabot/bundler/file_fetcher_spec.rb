@@ -906,6 +906,12 @@ RSpec.describe Dependabot::Bundler::FileFetcher do
 
     context "when the gemspec loads Ruby version configuration from YAML" do
       before do
+        contents = JSON.parse(fixture("github", "contents_ruby_library_locked.json"))
+        contents << { "name" => ".standard.yml", "path" => ".standard.yml", "type" => "file" }
+        stub_request(:get, url + "?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(status: 200, body: contents.to_json, headers: { "content-type" => "application/json" })
+
         gemspec = <<~RUBY
           require "yaml"
           ruby_version = YAML.load_file(".standard.yml")["ruby_version"]
@@ -930,6 +936,34 @@ RSpec.describe Dependabot::Bundler::FileFetcher do
 
       it "fetches the YAML file needed to evaluate the gemspec" do
         expect(file_fetcher_instance.files.map(&:name)).to include(".standard.yml")
+      end
+
+      context "when the YAML file is missing but the gemspec guards its load" do
+        before do
+          contents = JSON.parse(fixture("github", "contents_ruby_library_locked.json"))
+          contents << { "name" => "missing.yml", "path" => "missing.yml", "type" => "file" }
+          stub_request(:get, url + "?ref=sha")
+            .with(headers: { "Authorization" => "token token" })
+            .to_return(status: 200, body: contents.to_json, headers: { "content-type" => "application/json" })
+
+          gemspec = <<~RUBY
+            require "yaml"
+            ruby_version = YAML.load_file("missing.yml")["ruby_version"] if File.exist?("missing.yml")
+            Gem::Specification.new { |spec| spec.name = "business" }
+          RUBY
+          stub_request(:get, url + "business.gemspec?ref=sha")
+            .to_return(
+              status: 200,
+              body: { name: "business.gemspec", content: Base64.strict_encode64(gemspec), encoding: "base64" }.to_json,
+              headers: { "content-type" => "application/json" }
+            )
+          stub_request(:get, url + "missing.yml?ref=sha")
+            .to_return(status: 404, headers: { "content-type" => "application/json" })
+        end
+
+        it "skips the missing optional file" do
+          expect(file_fetcher_instance.files.map(&:name)).not_to include("missing.yml")
+        end
       end
     end
 

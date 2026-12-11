@@ -78,23 +78,6 @@ RSpec.describe Dependabot::Bundler::FileFetcher::IncludedPathFinder do
           'eval File.read(File.expand_path("some_other_file.rb", __dir__))'
         end
 
-        context "when a gemspec loads YAML" do
-          let(:file_name) { "nested/example.gemspec" }
-          let(:file_body) do
-            <<~RUBY
-              YAML.load_file("config/../.standard.yml")
-              YAML.load_file(dynamic_path)
-              YAML.load_file("../outside.yml")
-              YAML.load_file("/etc/config.yml")
-              Other.load_file("other.yml")
-            RUBY
-          end
-
-          it "includes the literal YAML path relative to the project root" do
-            expect(find_included_paths).to eq([".standard.yml"])
-          end
-        end
-
         it { is_expected.to eq(["some_other_file.rb"]) }
       end
 
@@ -104,6 +87,20 @@ RSpec.describe Dependabot::Bundler::FileFetcher::IncludedPathFinder do
         end
 
         it { is_expected.to eq([]) }
+      end
+    end
+
+    context "when a gemspec loads YAML through a symlink-sensitive path" do
+      let(:file_name) { "example.gemspec" }
+      let(:file_body) do
+        <<~RUBY
+          YAML.load_file("link/../bar.yml")
+          YAML.load_file("../outside.yml")
+        RUBY
+      end
+
+      it "does not collapse parent segments into a different path" do
+        expect(find_included_paths).to eq([])
       end
     end
   end
