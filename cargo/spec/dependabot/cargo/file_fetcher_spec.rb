@@ -805,6 +805,60 @@ RSpec.describe Dependabot::Cargo::FileFetcher do
       end
     end
 
+    context "when a path dependency points back to an out-of-tree workspace member" do
+      let(:source) do
+        Dependabot::Source.new(
+          provider: "github",
+          repo: "gocardless/bump",
+          directory: "/packages/rust"
+        )
+      end
+
+      let(:url) do
+        "https://api.github.com/repos/gocardless/bump/contents/packages/rust/"
+      end
+
+      before do
+        stub_request(:get, "https://api.github.com/repos/gocardless/bump/contents/packages/rust?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(status: 200, body: "[]", headers: json_header)
+        stub_request(:get, url + "?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(status: 200, body: "[]", headers: json_header)
+        stub_request(:get, url + "Cargo.toml?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: fixture("github", "contents_cargo_manifest_workspace_root_with_path_cycle.json"),
+            headers: json_header
+          )
+        stub_request(:get, url + "member/Cargo.toml?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: fixture("github", "contents_cargo_manifest_workspace_member_with_path_cycle.json"),
+            headers: json_header
+          )
+        stub_request(:get, "https://api.github.com/repos/gocardless/bump/contents/images/gateway/Cargo.toml?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: fixture("github", "contents_cargo_manifest_external_path_cycle_gateway.json"),
+            headers: json_header
+          )
+        stub_request(:get, %r{https://api\.github\.com/repos/gocardless/bump/contents/(?:packages/)?\.cargo/config(?:\.toml)?\?ref=sha})
+          .to_return(status: 404, headers: json_header)
+      end
+
+      it "keeps the original workspace root as a dependency file" do
+        files = file_fetcher_instance.files
+        workspace_root = files.find { |file| file.path == "/packages/rust/Cargo.toml" }
+
+        expect(workspace_root).not_to be_nil
+        expect(workspace_root).not_to be_support_file
+      end
+    end
+
     context "when package.workspace points to a different workspace root" do
       let(:parent_fixture) do
         fixture("github", "contents_cargo_manifest_member_with_workspace_path.json")

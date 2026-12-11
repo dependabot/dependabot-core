@@ -124,7 +124,7 @@ module Dependabot
           [fetched_file, *grandchild_requirement_files, workspace_root]
         end.compact
 
-        files.each { |f| f.support_file = file != cargo_toml }
+        files.each { |f| f.support_file = file != cargo_toml && f.path != cargo_toml.path }
         files
       end
 
