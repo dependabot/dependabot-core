@@ -1140,7 +1140,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
 
         context "when the target has no version constraint" do
           include_context "with a stubbed provider lock"
-          let(:resolved_constraints) { nil }
+          let(:resolved_constraints) { "3.42.0" }
           let(:provider_dependency_name) { "aws" }
           let(:versions_tf_override) do
             <<~HCL

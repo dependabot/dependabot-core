@@ -525,6 +525,32 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
       expect(builder.target_provider_configuration).to eq(["aws", [">= 3.0"]])
     end
 
+    context "when fallback dependency files contain an untraversable module call" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:terraform_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "versions.tf",
+            content: providers_json(
+              "aws" => { "source" => "hashicorp/aws", "version" => "~> 3.0" }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "main.tf",
+            content: JSON.generate("module" => { "child" => { "source" => "./modules/child" } })
+          )
+        ]
+      end
+
+      it "does not resolve a pin when the module files are not on disk" do
+        Dir.mktmpdir do |root|
+          Dir.chdir(root) do
+            expect(builder.target_provider_configuration).to be_nil
+          end
+        end
+      end
+    end
+
     context "when a child override's provider source is declared in another file" do
       it "does not resolve a pin" do
         Dir.mktmpdir do |root|

@@ -56,6 +56,14 @@ module Dependabot
           end
         end
 
+        sig { params(parsed: Object).returns(T::Boolean) }
+        def self.module_calls?(parsed)
+          return false unless parsed.is_a?(Hash)
+
+          modules = T.cast(parsed.fetch("module", {}), Object)
+          !modules.nil? && modules != {} && modules != []
+        end
+
         sig { params(parsed_files: T::Hash[String, Object], root: String).returns(T::Boolean) }
         def self.child_module_has_override_file?(parsed_files, root)
           parsed_files.keys.any? do |filename|
@@ -388,7 +396,7 @@ module Dependabot
           files = root_terraform_files
           fallback_files = files.each_with_object(T.let({}, T::Hash[String, Object])) do |file, result|
             parsed = parse_dependency_file(file)
-            next unless parsed
+            next unless parsed && !LocalModuleGraphInspector.module_calls?(parsed)
 
             filename = File.expand_path(file.name.delete_prefix("/"), root)
             result[filename] = parsed
