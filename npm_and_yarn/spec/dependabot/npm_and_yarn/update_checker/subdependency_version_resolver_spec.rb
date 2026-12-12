@@ -264,6 +264,71 @@ RSpec.describe namespace::SubdependencyVersionResolver do
 
         it { is_expected.to be_nil }
       end
+
+      it "omits -r when updating a standalone project" do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command).and_return("")
+        allow(Dependabot::NpmAndYarn::NativeHelpers)
+          .to receive_messages(run_pnpm_deep_update_command: "", run_pnpm_audit_fix_command: "")
+
+        expect(Dependabot::NpmAndYarn::Helpers)
+          .to receive(:run_pnpm_command)
+          .with(
+            "update acorn@5.7.4 --lockfile-only --no-save",
+            { fingerprint: "update <dependency_name>@<latest_allowable_version> --lockfile-only --no-save" }
+          )
+
+        latest_resolvable_version
+      end
+
+      it "omits -r on the unpinned retry when pnpm refuses to pin in a standalone project" do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command).and_return("")
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command)
+          .with(
+            "update acorn@5.7.4 --lockfile-only --no-save",
+            { fingerprint: "update <dependency_name>@<latest_allowable_version> --lockfile-only --no-save" }
+          )
+          .and_raise(
+            Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+              message: 'ERR_PNPM_UPDATE_VERSION_ON_INDIRECT_DEP  "acorn" (requested "5.7.4") is not a ' \
+                       "direct dependency, so the requested version cannot be recorded.",
+              error_context: {}
+            )
+          )
+        allow(Dependabot::NpmAndYarn::NativeHelpers)
+          .to receive_messages(run_pnpm_deep_update_command: "", run_pnpm_audit_fix_command: "")
+
+        expect(Dependabot::NpmAndYarn::Helpers)
+          .to receive(:run_pnpm_command)
+          .with(
+            "update acorn --lockfile-only --no-save",
+            { fingerprint: "update <dependency_name> --lockfile-only --no-save" }
+          )
+
+        latest_resolvable_version
+      end
+
+      context "with a settings-only pnpm-workspace.yaml" do
+        let(:dependency_files) do
+          project_dependency_files("pnpm/no_lockfile_change") + [
+            Dependabot::DependencyFile.new(name: "pnpm-workspace.yaml", content: "minimumReleaseAge: 4320\n")
+          ]
+        end
+
+        it "omits -r" do
+          allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command).and_return("")
+          allow(Dependabot::NpmAndYarn::NativeHelpers)
+            .to receive_messages(run_pnpm_deep_update_command: "", run_pnpm_audit_fix_command: "")
+
+          expect(Dependabot::NpmAndYarn::Helpers)
+            .to receive(:run_pnpm_command)
+            .with(
+              "update acorn@5.7.4 --lockfile-only --no-save",
+              { fingerprint: "update <dependency_name>@<latest_allowable_version> --lockfile-only --no-save" }
+            )
+
+          latest_resolvable_version
+        end
+      end
     end
 
     context "with a pnpm workspace subdependency" do

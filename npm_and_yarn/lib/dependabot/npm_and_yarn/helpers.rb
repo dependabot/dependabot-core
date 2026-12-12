@@ -237,6 +237,18 @@ module Dependabot
         PackageManagerDetector.new(lockfiles, config).detect_package_manager == PNPMPackageManager::NAME
       end
 
+      sig { params(files: T::Array[DependencyFile]).returns(T::Boolean) }
+      def self.pnpm_workspace?(files)
+        files.any? do |file|
+          next false unless File.basename(file.name) == "pnpm-workspace.yaml"
+
+          parsed = YAML.safe_load(file.content.to_s, aliases: true)
+          parsed.is_a?(Hash) && parsed["packages"].is_a?(Array) && !parsed["packages"].empty?
+        rescue Psych::SyntaxError
+          true
+        end
+      end
+
       sig { params(content: String, filename: String).returns(T::Hash[String, T.untyped]) }
       def self.yaml_settings(content, filename:)
         parsed = YAML.safe_load(content, aliases: true)

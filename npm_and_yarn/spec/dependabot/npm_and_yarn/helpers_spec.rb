@@ -2196,6 +2196,47 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "::pnpm_workspace?" do
+    it "returns false when no pnpm-workspace.yaml is present" do
+      files = [Dependabot::DependencyFile.new(name: "package.json", content: "{}")]
+
+      expect(described_class.pnpm_workspace?(files)).to be(false)
+    end
+
+    it "returns false for a settings-only pnpm-workspace.yaml without packages" do
+      files = [
+        Dependabot::DependencyFile.new(name: "package.json", content: "{}"),
+        Dependabot::DependencyFile.new(name: "pnpm-workspace.yaml", content: "minimumReleaseAge: 4320\n")
+      ]
+
+      expect(described_class.pnpm_workspace?(files)).to be(false)
+    end
+
+    it "returns false when packages is empty" do
+      files = [
+        Dependabot::DependencyFile.new(name: "pnpm-workspace.yaml", content: "packages: []\n")
+      ]
+
+      expect(described_class.pnpm_workspace?(files)).to be(false)
+    end
+
+    it "returns true when pnpm-workspace.yaml declares packages" do
+      files = [
+        Dependabot::DependencyFile.new(name: "pnpm-workspace.yaml", content: "packages:\n  - packages/*\n")
+      ]
+
+      expect(described_class.pnpm_workspace?(files)).to be(true)
+    end
+
+    it "returns true when pnpm-workspace.yaml is malformed YAML" do
+      files = [
+        Dependabot::DependencyFile.new(name: "pnpm-workspace.yaml", content: "packages: [\n")
+      ]
+
+      expect(described_class.pnpm_workspace?(files)).to be(true)
+    end
+  end
+
   describe "::pnpm_release_age_policies" do
     let(:pnpm_manifest) do
       Dependabot::DependencyFile.new(name: "package.json", content: '{"packageManager":"pnpm@12.10.1"}')
