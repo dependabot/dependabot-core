@@ -1244,7 +1244,11 @@ RSpec.describe Dependabot::Uv::FileParser do
         )
       end
 
-      its(:length) { is_expected.to eq(8) }
+      its(:length) { is_expected.to eq(7) }
+
+      it "does not report the project itself, which uv locks without a members list" do
+        expect(dependencies.map(&:name)).not_to include("dependabot-uv")
+      end
 
       describe "top level dependencies" do
         subject(:dependencies) { parser.parse.select(&:top_level?) }
@@ -1607,6 +1611,1067 @@ RSpec.describe Dependabot::Uv::FileParser do
 
       it "excludes dependencies declared only in the excluded member" do
         expect(dependencies.map(&:name)).not_to include("only-in-b")
+      end
+    end
+
+    context "with a uv workspace whose root depends on a member package" do
+      let(:files) { [pyproject, member_pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "uv-test-root"
+            version = "0.1.0"
+            requires-python = ">=3.9"
+            dependencies = ["uv-test-sub"]
+
+            [tool.uv.sources]
+            uv-test-sub = { workspace = true }
+
+            [tool.uv.workspace]
+            members = ["packages/*"]
+          TOML
+        )
+      end
+      let(:member_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "packages/sub/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "uv-test-sub"
+            version = "0.1.0"
+            requires-python = ">=3.9"
+            dependencies = ["boto3>=1.42.30"]
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            revision = 3
+            requires-python = ">=3.9"
+
+            [manifest]
+            members = [
+                "uv-test-root",
+                "uv-test-sub",
+            ]
+
+            [[package]]
+            name = "boto3"
+            version = "1.42.33"
+            source = { registry = "https://pypi.org/simple" }
+
+            [[package]]
+            name = "uv-test-root"
+            version = "0.1.0"
+            source = { virtual = "." }
+            dependencies = [
+                { name = "uv-test-sub" },
+            ]
+
+            [package.metadata]
+            requires-dist = [{ name = "uv-test-sub", editable = "packages/sub" }]
+
+            [[package]]
+            name = "uv-test-sub"
+            version = "0.1.0"
+            source = { editable = "packages/sub" }
+            dependencies = [
+                { name = "boto3" },
+            ]
+
+            [package.metadata]
+            requires-dist = [{ name = "boto3", specifier = ">=1.42.30" }]
+          TOML
+        )
+      end
+
+      it "reports the members' external dependencies but not the members themselves" do
+        expect(dependencies.map { |dep| [dep.name, dep.version, dep.requirements] }).to eq(
+          [["boto3", "1.42.33", [{
+            requirement: ">=1.42.30",
+            file: "packages/sub/pyproject.toml",
+            groups: [],
+            source: nil
+          }]]]
+        )
+      end
+    end
+
+    context "with workspace members that depend on each other" do
+      let(:files) { [pyproject, member_a_pyproject, member_b_pyproject, member_c_pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "workspace-root"
+            version = "0.1.0"
+            dependencies = []
+
+            [tool.uv.sources]
+            pkg-b = { workspace = true }
+
+            [tool.uv.workspace]
+            members = ["packages/*"]
+          TOML
+        )
+      end
+      let(:member_a_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "packages/a/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "pkg-a"
+            version = "0.1.0"
+            dependencies = ["pkg-b", "requests>=2.31.0"]
+          TOML
+        )
+      end
+      let(:member_b_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "packages/b/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "pkg-b"
+            version = "0.1.0"
+            dependencies = ["click>=8.1.0"]
+          TOML
+        )
+      end
+      let(:member_c_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "packages/c/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "pkg-c"
+            version = "0.1.0"
+            dependencies = ["pkg-b>=1.0"]
+
+            [tool.uv.sources]
+            pkg-b = { index = "internal" }
+
+            [[tool.uv.index]]
+            name = "internal"
+            url = "https://example.com/simple"
+          TOML
+        )
+      end
+
+      it "skips a member that another member gets from the root's workspace source" do
+        expect(dependencies.map(&:name)).to contain_exactly("click", "pkg-b", "requests")
+        expect(dependencies.find { |dep| dep.name == "pkg-b" }.requirements.map { |req| req[:file] })
+          .to eq(["packages/c/pyproject.toml"])
+      end
+    end
+
+    context "with a malformed workspace member manifest" do
+      let(:files) { [pyproject, malformed_member] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "workspace-root"
+            version = "0.1.0"
+
+            [tool.uv.workspace]
+            members = ["packages/*"]
+          TOML
+        )
+      end
+      let(:malformed_member) do
+        Dependabot::DependencyFile.new(
+          name: "packages/member/pyproject.toml",
+          support_file: true,
+          content: "[project\nname = 'member'\n"
+        )
+      end
+
+      it "raises DependencyFileNotParseable with the member path" do
+        expect { dependencies }.to raise_error(
+          Dependabot::DependencyFileNotParseable,
+          %r{/packages/member/pyproject\.toml}
+        )
+      end
+    end
+
+    context "with a workspace source given as a list of entries" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib", "requests>=2.31.0"]
+
+            [tool.uv.sources]
+            shared-lib = [{ workspace = "../shared" }]
+          TOML
+        )
+      end
+
+      it "skips the package sourced from another workspace" do
+        expect(dependencies.map(&:name)).to eq(["requests"])
+      end
+
+      context "when the project is locked" do
+        let(:files) { [pyproject, uv_lock] }
+        let(:uv_lock) do
+          Dependabot::DependencyFile.new(
+            name: "uv.lock",
+            content: <<~TOML
+              version = 1
+              requires-python = ">=3.12"
+
+              [[package]]
+              name = "requests"
+              version = "2.32.3"
+              source = { registry = "https://pypi.org/simple" }
+
+              [[package]]
+              name = "service"
+              version = "0.1.0"
+              source = { virtual = "." }
+              dependencies = [
+                  { name = "requests" },
+                  { name = "shared-lib", marker = "sys_platform == 'linux'" },
+              ]
+
+              [[package]]
+              name = "shared-lib"
+              version = "1.0.0"
+              source = { editable = "../shared/packages/shared-lib" }
+            TOML
+          )
+        end
+
+        it "does not report the package from the other workspace's checkout" do
+          expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([%w(requests 2.32.3)])
+        end
+      end
+    end
+
+    context "with a workspace source limited by a marker" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = "../shared", marker = "sys_platform == 'linux'" }
+          TOML
+        )
+      end
+
+      it "reports the requirement resolved from the index elsewhere" do
+        expect(dependencies.map { |dep| [dep.name, dep.requirements.map { |req| req[:requirement] }] })
+          .to eq([["shared-lib", [">=1.0"]]])
+      end
+    end
+
+    context "with a workspace source limited to a dependency group" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = "../shared", group = "dev" }
+          TOML
+        )
+      end
+
+      it "reports the requirement resolved from the index outside that group" do
+        expect(dependencies.map { |dep| [dep.name, dep.requirements.map { |req| req[:requirement] }] })
+          .to eq([["shared-lib", [">=1.0"]]])
+      end
+    end
+
+    context "when the workspace source group matches the dependency group" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [dependency-groups]
+            dev = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, group = "dev" }
+          TOML
+        )
+      end
+
+      it "does not report the workspace package as a standalone dependency" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when one dependency group includes another" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [dependency-groups]
+            base = ["shared-lib>=1.0"]
+            dev = [{ include-group = "base" }]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, group = "base" }
+          TOML
+        )
+      end
+
+      it "matches the including group's source selector" do
+        expect(dependencies.map(&:name)).to eq(["shared-lib"])
+      end
+    end
+
+    context "when an included dependency group uses a normalized name" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [dependency-groups]
+            test_tools = ["shared-lib>=1.0"]
+            dev = [{ include-group = "test-tools" }]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, group = "test-tools" }
+          TOML
+        )
+      end
+
+      it "reports the dependency resolved from the index in the including group" do
+        expect(dependencies.map(&:name)).to include("shared-lib")
+      end
+    end
+
+    context "when the workspace source group differs only by PEP 735 normalization" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [dependency-groups]
+            test_tools = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, group = "test-tools" }
+          TOML
+        )
+      end
+
+      it "matches normalized dependency group names" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when a group selector names a build-system requirement type" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [build-system]
+            requires = ["shared-lib>=1.0"]
+            build-backend = "setuptools.build_meta"
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, group = "build-system" }
+          TOML
+        )
+      end
+
+      it "does not treat a build-system requirement as a dependency-group member" do
+        dependency = dependencies.find { |dep| dep.name == "shared-lib" }
+
+        expect(dependency&.requirements&.first&.fetch(:groups)).to eq(["build-system"])
+      end
+    end
+
+    context "when the workspace source extra matches the optional dependency group" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [project.optional-dependencies]
+            dev = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, extra = "dev" }
+          TOML
+        )
+      end
+
+      it "does not report the workspace package as a standalone dependency" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when the workspace source extra differs only by PEP 685 normalization" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [project.optional-dependencies]
+            test_tools = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, extra = "test-tools" }
+          TOML
+        )
+      end
+
+      it "matches normalized optional dependency group names" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when the workspace source marker matches the dependency marker" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0; sys_platform == 'linux'"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "sys_platform == 'linux'" }
+          TOML
+        )
+      end
+
+      it "does not report the workspace package as a standalone dependency" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when the dependency marker is narrower than the workspace source marker" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0; sys_platform == 'linux' and platform_machine == 'x86_64'"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "sys_platform == 'linux'" }
+          TOML
+        )
+      end
+
+      it "does not report the workspace package as a standalone dependency" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when the dependency marker includes an alternative outside the workspace source marker" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = [
+              "shared-lib>=1.0; sys_platform == 'linux' and platform_machine == 'x86_64' or sys_platform == 'darwin'",
+            ]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "sys_platform == 'linux'" }
+          TOML
+        )
+      end
+
+      it "reports the dependency resolved from the index outside the workspace source marker" do
+        expect(dependencies.map(&:name)).to include("shared-lib")
+      end
+    end
+
+    context "when identical source and dependency markers contain alternatives" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0; sys_platform == 'linux' or sys_platform == 'darwin'"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "sys_platform == 'linux' or sys_platform == 'darwin'" }
+          TOML
+        )
+      end
+
+      it "does not report the workspace package as a standalone dependency" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when equivalent workspace source and requirement markers use different formatting" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0; sys_platform=='linux'"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "sys_platform=='linux'" }
+          TOML
+        )
+      end
+
+      it "matches markers after PEP 508 canonicalization" do
+        expect(dependencies.map(&:name)).to be_empty
+      end
+    end
+
+    context "when several requirements use the same manifest source table" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = [
+              "first-lib>=1.0; sys_platform == 'linux'",
+              "second-lib>=1.0; sys_platform == 'linux'",
+            ]
+
+            [tool.uv.sources]
+            first-lib = { workspace = true, marker = "sys_platform == 'linux'" }
+            second-lib = { workspace = true, marker = "sys_platform == 'linux'" }
+          TOML
+        )
+      end
+
+      it "normalizes the manifest's source markers once" do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_call_original
+
+        dependencies
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess)
+          .with(hash_including(function: "normalize_markers"))
+          .once
+      end
+    end
+
+    context "when workspace members share root source markers" do
+      let(:files) { [pyproject, member_a, member_b, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "root"
+            version = "0.1.0"
+            dependencies = []
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true, marker = "sys_platform == 'linux'" }
+
+            [tool.uv.workspace]
+            members = ["packages/*"]
+          TOML
+        )
+      end
+      let(:member_a) do
+        Dependabot::DependencyFile.new(
+          name: "packages/a/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "a"
+            version = "0.1.0"
+            dependencies = ["shared-lib; sys_platform == 'linux'"]
+          TOML
+        )
+      end
+      let(:member_b) do
+        Dependabot::DependencyFile.new(
+          name: "packages/b/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "b"
+            version = "0.1.0"
+            dependencies = ["shared-lib; sys_platform == 'linux'"]
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            [[package]]
+            name = "shared-lib"
+            version = "1.0.0"
+            source = { editable = "packages/shared" }
+          TOML
+        )
+      end
+
+      it "normalizes the root source markers once across members and lockfile parsing" do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_call_original
+
+        expect(dependencies).to be_empty
+        expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess)
+          .with(hash_including(function: "normalize_markers"))
+          .once
+      end
+    end
+
+    context "with a workspace source limited to an extra" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { workspace = "../shared", extra = "dev" }
+          TOML
+        )
+      end
+
+      it "reports the requirement resolved from the index outside that extra" do
+        expect(dependencies.map { |dep| [dep.name, dep.requirements.map { |req| req[:requirement] }] })
+          .to eq([["shared-lib", [">=1.0"]]])
+      end
+    end
+
+    context "with a source list mixing a workspace and an index" do
+      let(:files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = [
+              { workspace = true, marker = "sys_platform == 'linux'" },
+              { index = "internal", marker = "sys_platform != 'linux'" },
+            ]
+
+            [[tool.uv.index]]
+            name = "internal"
+            url = "https://example.com/simple"
+          TOML
+        )
+      end
+
+      it "still reports the requirement resolved from the index" do
+        expect(dependencies.map { |dep| [dep.name, dep.requirements.map { |req| req[:requirement] }] })
+          .to eq([["shared-lib", [">=1.0"]]])
+      end
+
+      context "when the project is locked" do
+        let(:files) { [pyproject, uv_lock] }
+        let(:uv_lock) do
+          Dependabot::DependencyFile.new(
+            name: "uv.lock",
+            content: <<~TOML
+              version = 1
+              requires-python = ">=3.12"
+
+              [[package]]
+              name = "service"
+              version = "0.1.0"
+              source = { virtual = "." }
+              dependencies = [
+                  { name = "shared-lib", marker = "sys_platform == 'linux'" },
+                  { name = "shared-lib", marker = "sys_platform != 'linux'" },
+              ]
+
+              [[package]]
+              name = "shared-lib"
+              version = "1.0.0"
+              source = { editable = "packages/shared-lib" }
+
+              [[package]]
+              name = "shared-lib"
+              version = "1.2.0"
+              source = { registry = "https://example.com/simple" }
+            TOML
+          )
+        end
+
+        it "keeps the dependency and its requirement" do
+          expect(dependencies.map(&:name)).to eq(["shared-lib"])
+          expect(dependencies.first.requirements.map { |req| req[:requirement] }).to include(">=1.0")
+        end
+      end
+    end
+
+    context "when a scoped workspace source and an index version are both locked" do
+      let(:files) { [pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+
+            [dependency-groups]
+            dev = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = [
+              { workspace = true, group = "dev" },
+              { index = "internal", group = "prod" },
+            ]
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.12"
+
+            [[package]]
+            name = "service"
+            version = "0.1.0"
+            source = { virtual = "." }
+
+            [[package]]
+            name = "shared-lib"
+            version = "1.0.0"
+            source = { editable = "../shared/packages/shared-lib" }
+
+            [[package]]
+            name = "shared-lib"
+            version = "1.2.0"
+            source = { registry = "https://example.com/simple" }
+          TOML
+        )
+      end
+
+      it "filters only the workspace checkout and keeps the registry version" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["shared-lib", "1.2.0"]])
+      end
+    end
+
+    context "when a support manifest outside the workspace sources a lockfile dependency" do
+      let(:files) { [pyproject, unrelated_pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+          TOML
+        )
+      end
+      let(:unrelated_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "tools/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "tools"
+            version = "0.1.0"
+
+            [tool.uv.sources]
+            shared-lib = { workspace = true }
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.12"
+
+            [[package]]
+            name = "shared-lib"
+            version = "1.2.0"
+            source = { editable = "../shared-lib" }
+          TOML
+        )
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+          .with(hash_including(function: "parse_pep621_pep735_dependencies"))
+          .and_return([{
+            "name" => "shared-lib",
+            "version" => nil,
+            "markers" => nil,
+            "file" => "pyproject.toml",
+            "requirement" => ">=1.0",
+            "extras" => [],
+            "requirement_type" => nil
+          }])
+      end
+
+      it "does not let the unrelated manifest hide the lockfile version" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["shared-lib", "1.2.0"]])
+      end
+    end
+
+    context "with a locked path dependency alongside a workspace" do
+      let(:files) { [pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["local-lib>=0.1", "shared-lib"]
+
+            [tool.uv.sources]
+            local-lib = { path = "../local-lib", editable = true }
+            shared-lib = { workspace = "../shared" }
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.12"
+
+            [[package]]
+            name = "local-lib"
+            version = "0.1.0"
+            source = { editable = "../local-lib" }
+
+            [[package]]
+            name = "service"
+            version = "0.1.0"
+            source = { virtual = "." }
+            dependencies = [
+                { name = "local-lib" },
+                { name = "shared-lib" },
+            ]
+
+            [[package]]
+            name = "shared-lib"
+            version = "1.0.0"
+            source = { editable = "../shared/packages/shared-lib" }
+          TOML
+        )
+      end
+
+      it "reports the path dependency with its lock version and requirement" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["local-lib", "0.1.0"]])
+        expect(dependencies.first.requirements.map { |req| req[:requirement] }).to include(">=0.1")
+      end
+    end
+
+    context "with a member that sources a root workspace package by path" do
+      let(:files) { [pyproject, member, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["member"]
+
+            [tool.uv.sources]
+            member = { workspace = true }
+            shared-lib = { workspace = "../shared" }
+
+            [tool.uv.workspace]
+            members = ["packages/member"]
+          TOML
+        )
+      end
+      let(:member) do
+        Dependabot::DependencyFile.new(
+          name: "packages/member/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "member"
+            version = "0.1.0"
+            dependencies = ["shared-lib>=1.0"]
+
+            [tool.uv.sources]
+            shared-lib = { path = "../../vendor/shared-lib", editable = true }
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.12"
+
+            [manifest]
+            members = ["member", "service"]
+
+            [[package]]
+            name = "member"
+            version = "0.1.0"
+            source = { editable = "packages/member" }
+            dependencies = [{ name = "shared-lib" }]
+
+            [[package]]
+            name = "service"
+            version = "0.1.0"
+            source = { virtual = "." }
+            dependencies = [{ name = "member" }]
+
+            [[package]]
+            name = "shared-lib"
+            version = "1.0.0"
+            source = { editable = "vendor/shared-lib" }
+          TOML
+        )
+      end
+
+      it "reports the path dependency with its lock version" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["shared-lib", "1.0.0"]])
+      end
+
+      context "when the path dependency is a virtual project" do
+        let(:uv_lock) do
+          Dependabot::DependencyFile.new(
+            name: "uv.lock",
+            content: super().content.sub(
+              'source = { editable = "vendor/shared-lib" }',
+              'source = { virtual = "vendor/shared-lib" }'
+            )
+          )
+        end
+
+        it "retains its locked version" do
+          expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([["shared-lib", "1.0.0"]])
+        end
+      end
+    end
+
+    context "with a side manifest that repeats a key" do
+      let(:files) { [pyproject, side_pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "service"
+            version = "0.1.0"
+            dependencies = ["requests>=2.31.0"]
+          TOML
+        )
+      end
+      let(:side_pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "tools/pyproject.toml",
+          support_file: true,
+          content: <<~TOML
+            [project]
+            name = "tools"
+            name = "tools"
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.12"
+
+            [[package]]
+            name = "requests"
+            version = "2.32.3"
+            source = { registry = "https://pypi.org/simple" }
+          TOML
+        )
+      end
+
+      it "still reads the lockfile" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] }).to eq([%w(requests 2.32.3)])
       end
     end
   end

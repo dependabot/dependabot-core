@@ -17,6 +17,7 @@ require "dependabot/uv/requirements_file_matcher"
 require "dependabot/uv/language_version_manager"
 require "dependabot/uv/package_manager"
 require "dependabot/uv/lockfile_document"
+require "dependabot/uv/sources_table"
 require "dependabot/python/file_parser/pep_dependency"
 require "dependabot/python/marker_evaluator"
 
@@ -200,9 +201,30 @@ module Dependabot
         dependency_set = DependencySet.new
 
         uv_lock_files.each do |file|
-          LockfileDocument.from_file(file).each_dependency do |package|
+          document = LockfileDocument.from_file(file)
+          workspace_members = document.workspace_members.map { |name| normalised_name(name) }
+          workspace_manifests = [pyproject, *pyproject_files_parser.workspace_member_pyproject_files].compact
+          sources_by_file = source_tables_for(workspace_manifests)
+
+          document.each_dependency do |package|
+            name = normalised_name(package.name)
+            # The project and its workspace packages are built from a checkout, with no index
+            # release to update to. Path dependencies are still reported, as they are from manifests.
+            next if package.project_source
+
+            if package.local_source
+              next if workspace_members.include?(name)
+              next if SourcesTable.workspace_checkout?(
+                workspace_manifests,
+                package.name,
+                package.source_path,
+                file,
+                sources_by_file
+              )
+            end
+
             dependency_set << Dependency.new(
-              name: normalised_name(package.name),
+              name: name,
               version: package.version,
               requirements: [], # Lock files don't contain requirements
               package_manager: "uv"
@@ -215,14 +237,34 @@ module Dependabot
         dependency_set
       end
 
+      sig do
+        params(manifests: T::Array[DependencyFile])
+          .returns(T::Hash[DependencyFile, T::Hash[String, Object]])
+      end
+      def source_tables_for(manifests)
+        tables = T.let({}.compare_by_identity, T::Hash[DependencyFile, T::Hash[String, Object]])
+        manifests.each { |manifest| tables[manifest] = SourcesTable.cached_sources(manifest, source_tables) }
+        tables
+      end
+
+      sig { returns(T::Hash[DependencyFile, T::Hash[String, Object]]) }
+      def source_tables
+        @source_tables ||= T.let({}.compare_by_identity, T.nilable(T::Hash[DependencyFile, T::Hash[String, Object]]))
+      end
+
       sig { returns(DependencySet) }
       def pyproject_file_dependencies
         @pyproject_file_dependencies ||= T.let(
-          PyprojectFilesParser.new(
-            dependency_files:
-                                                      dependency_files
-          ).dependency_set,
+          pyproject_files_parser.dependency_set,
           T.nilable(DependencySet)
+        )
+      end
+
+      sig { returns(FileParser::PyprojectFilesParser) }
+      def pyproject_files_parser
+        @pyproject_files_parser ||= T.let(
+          PyprojectFilesParser.new(dependency_files: dependency_files, source_tables: source_tables),
+          T.nilable(PyprojectFilesParser)
         )
       end
 

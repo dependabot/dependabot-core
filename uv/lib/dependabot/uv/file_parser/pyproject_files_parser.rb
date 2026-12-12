@@ -29,9 +29,10 @@ module Dependabot
         # https://python-poetry.org/docs/dependency-specification/
         UNSUPPORTED_DEPENDENCY_TYPES = %w(git path url).freeze
 
-        sig { params(dependency_files: T::Array[Dependabot::DependencyFile]).void }
-        def initialize(dependency_files:)
+        sig { params(dependency_files: T::Array[Dependabot::DependencyFile], source_tables: SourcesTable::Cache).void }
+        def initialize(dependency_files:, source_tables: {}.compare_by_identity)
           @dependency_files = dependency_files
+          @source_tables = source_tables
           @pyproject_document = T.let(nil, T.nilable(PyprojectDocument))
           @poetry_lock_document = T.let(nil, T.nilable(PoetryLock))
         end
@@ -84,23 +85,18 @@ module Dependabot
         def pep621_pep735_dependencies(pyproject_file)
           dependencies = Dependabot::FileParsers::Base::DependencySet.new
 
-          # PDM is not yet supported, so we want to ignore it for now because in
-          # the current state of things, going on would result in updating
-          # pyproject.toml but leaving pdm.lock out of sync, which is
-          # undesirable. Leave PDM alone until properly supported
+          # PDM remains unsupported until pyproject.toml and pdm.lock stay in sync.
           return dependencies if using_pdm?
 
-          unresolvable_sources = PyprojectDocument.from_file(pyproject_file)
-                                                  .unresolvable_uv_source_names
-                                                  .map { |name| normalise(name) }
+          parsed_dependencies = parse_pep621_pep735_dependencies(pyproject_file)
           git_tag_sources = SourcesTable.writable_for(pyproject_file)
 
-          parse_pep621_pep735_dependencies(pyproject_file).each do |dep|
+          SourcesTable.filter_requirements(
+            pyproject_file, parsed_dependencies, root: pyproject, source_tables: @source_tables
+          ).each do |dep|
             # If a requirement has a `<` or `<=` marker then updating it is
             # probably blocked. Ignore it.
             next if dep.markers&.include?("<")
-
-            next if unresolvable_sources.include?(normalise(dep.name))
 
             git_source = git_source_for(git_tag_sources, dep.name)
 
@@ -131,6 +127,7 @@ module Dependabot
             workspace_member_file?(file)
           end
         end
+        public :workspace_member_pyproject_files
 
         # Only pyprojects declared under `[tool.uv.workspace].members` in the root
         # manifest are true workspace members whose requirements should be updated.
@@ -372,10 +369,8 @@ module Dependabot
         # git_requirement). Keeping the PEP 508 constraint makes requirements_up_to_date? compare it
         # against the newest tag, so a `>=` floor above that tag reports the pin as current.
         sig do
-          params(
-            requirement: T.nilable(String),
-            git_source: T.nilable(T::Hash[Symbol, String])
-          ).returns(T.nilable(String))
+          params(requirement: T.nilable(String), git_source: T.nilable(T::Hash[Symbol, String]))
+            .returns(T.nilable(String))
         end
         def requirement_for(requirement, git_source)
           return nil if git_source
@@ -409,6 +404,7 @@ module Dependabot
 
         sig { params(pyproject_file: Dependabot::DependencyFile).returns(T::Array[PepDependency]) }
         def parse_pep621_pep735_dependencies(pyproject_file)
+          PyprojectDocument.from_file(pyproject_file)
           SharedHelpers.in_a_temporary_directory do
             write_temporary_pyproject(pyproject_file)
 
