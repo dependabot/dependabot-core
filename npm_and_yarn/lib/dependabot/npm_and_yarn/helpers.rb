@@ -132,6 +132,7 @@ module Dependabot
       NPM_ALLOW_FLAGS_MIN_VERSION = "12.0.0"
 
       # PNPM Version Constants
+      PNPM_V12 = 12
       PNPM_V10 = 10
       PNPM_V9 = 9
       PNPM_V8 = 8
@@ -422,6 +423,8 @@ module Dependabot
 
         pnpm_lockfile_version = pnpm_lockfile_version_str.to_f
 
+        # The v13 format is written by pnpm 12.19+ with lockfile.format: v13
+        return PNPM_V12 if pnpm_lockfile_version >= 13.0
         return PNPM_V10 if pnpm_lockfile_version >= 9.0
         return PNPM_V8 if pnpm_lockfile_version >= 6.0
         return PNPM_V7 if pnpm_lockfile_version >= 5.4
@@ -1364,12 +1367,18 @@ module Dependabot
 
       private_class_method :run_single_yarn_command
 
+      # A top-level lockfileVersion: '9.0' in YAML, or "lockfileVersion": "13.0" in v13 JSON
+      PNPM_LOCKFILE_VERSION = /(?:^lockfileVersion|"lockfileVersion")\s*:\s*["']?(?<version>[\d.]+)/
+
       sig { params(pnpm_lock: DependencyFile).returns(T.nilable(String)) }
       def self.pnpm_lockfile_version(pnpm_lock)
-        match = T.must(pnpm_lock.content).match(/^lockfileVersion: ['"]?(?<version>[\d.]+)/)
-        return match[:version] if match
+        pnpm_lockfile_version_in(T.must(pnpm_lock.content))
+      end
 
-        nil
+      # The main document's version. pnpm 11+ can write an env document ahead of it.
+      sig { params(content: String).returns(T.nilable(String)) }
+      def self.pnpm_lockfile_version_in(content)
+        T.cast(content.scan(PNPM_LOCKFILE_VERSION).last, T.nilable(T::Array[String]))&.first
       end
 
       sig { params(dependency_set: Dependabot::FileParsers::Base::DependencySet).returns(T::Array[Dependency]) }

@@ -1,0 +1,7 @@
+{
+  "name": "lockfile-v13",
+  "version": "1.0.0",
+  "dependencies": {
+    "etag": "1.7.0"
+  }
+}
