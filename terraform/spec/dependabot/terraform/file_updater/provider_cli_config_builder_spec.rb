@@ -558,28 +558,34 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
 
     context "when a child module symlink resolves outside the checkout" do
       it "does not resolve a pin or read the outside module config" do
-        Dir.mktmpdir do |root|
-          Dir.mktmpdir do |outside|
-            FileUtils.mkdir_p(File.join(root, "modules"))
-            File.symlink(outside, File.join(root, "modules/child"))
-            outside_config = File.join(outside, "versions.tf")
-            File.write(outside_config, providers_json("aws" => { "version" => "= 3.42.0" }))
-            File.write(
-              File.join(root, "main.tf"),
-              '{"module":{"child":{"source":"./modules/child"}}}'
+        Dir.mktmpdir do |parent|
+          checkout = File.join(parent, "repo")
+          root = File.join(checkout, "envs/prod")
+          outside = File.join(parent, "outside")
+          FileUtils.mkdir_p([File.join(root, "modules"), outside])
+          link = File.join(root, "modules/child")
+          File.symlink(outside, link)
+          outside_config = File.join(outside, "versions.tf")
+          File.write(outside_config, providers_json("aws" => { "version" => "= 3.42.0" }))
+          File.write(
+            File.join(root, "main.tf"),
+            '{"module":{"child":{"source":"./modules/child"}}}'
+          )
+          File.write(
+            File.join(root, "versions.tf"),
+            providers_json(
+              "aws" => { "source" => "hashicorp/aws", "version" => "~> 3.0" }
             )
-            File.write(
-              File.join(root, "versions.tf"),
-              providers_json(
-                "aws" => { "source" => "hashicorp/aws", "version" => "~> 3.0" }
-              )
-            )
-            allow(File).to receive(:read).and_call_original
+          )
+          allow(File).to receive(:read).and_call_original
 
-            Dir.chdir(root) do
-              expect(File).not_to receive(:read).with(outside_config)
-              expect(builder.target_provider_configuration).to be_nil
-            end
+          Dir.chdir(root) do
+            expect(File).not_to receive(:read).with(outside_config)
+            expect(File).not_to receive(:read).with(File.join(link, "versions.tf"))
+            scoped_builder = described_class.new(
+              dependency: dependency, terraform_files: terraform_files, checkout_root: checkout
+            )
+            expect(scoped_builder.target_provider_configuration).to be_nil
           end
         end
       end
@@ -587,27 +593,32 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
 
     context "when a child module source escapes the checkout" do
       it "does not resolve a pin or read the outside module config" do
-        Dir.mktmpdir do |root|
-          Dir.mktmpdir do |outside|
-            outside_config = File.join(outside, "versions.tf")
-            File.write(outside_config, providers_json("aws" => { "version" => "= 3.42.0" }))
-            source = Pathname.new(outside).relative_path_from(Pathname.new(root)).to_path
-            File.write(
-              File.join(root, "main.tf"),
-              JSON.generate("module" => { "child" => { "source" => source } })
+        Dir.mktmpdir do |parent|
+          checkout = File.join(parent, "repo")
+          root = File.join(checkout, "envs/prod")
+          outside = File.join(parent, "outside")
+          FileUtils.mkdir_p([root, outside])
+          outside_config = File.join(outside, "versions.tf")
+          File.write(outside_config, providers_json("aws" => { "version" => "= 3.42.0" }))
+          source = Pathname.new(outside).relative_path_from(Pathname.new(root)).to_path
+          File.write(
+            File.join(root, "main.tf"),
+            JSON.generate("module" => { "child" => { "source" => source } })
+          )
+          File.write(
+            File.join(root, "versions.tf"),
+            providers_json(
+              "aws" => { "source" => "hashicorp/aws", "version" => "~> 3.0" }
             )
-            File.write(
-              File.join(root, "versions.tf"),
-              providers_json(
-                "aws" => { "source" => "hashicorp/aws", "version" => "~> 3.0" }
-              )
-            )
-            allow(File).to receive(:read).and_call_original
+          )
+          allow(File).to receive(:read).and_call_original
 
-            Dir.chdir(root) do
-              expect(File).not_to receive(:read).with(outside_config)
-              expect(builder.target_provider_configuration).to be_nil
-            end
+          Dir.chdir(root) do
+            expect(File).not_to receive(:read).with(outside_config)
+            scoped_builder = described_class.new(
+              dependency: dependency, terraform_files: terraform_files, checkout_root: checkout
+            )
+            expect(scoped_builder.target_provider_configuration).to be_nil
           end
         end
       end

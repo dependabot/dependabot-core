@@ -289,8 +289,8 @@ module Dependabot
         lockfile_dependency_removed = content.sub(declaration_regex, "")
         original_dependency = content.scan(declaration_regex).first
 
-        base_dir = T.must(dependency_files.first).directory
-        SharedHelpers.in_a_temporary_repo_directory(base_dir, repo_contents_path) do
+        checkout_root = File.expand_path(repo_contents_path) if repo_contents_path
+        SharedHelpers.in_a_temporary_repo_directory(T.must(dependency_files.first).directory, repo_contents_path) do
           # Determine the provider using the original manifest files
           platforms = architecture_type.map { |arch| "-platform=#{arch}" }.join(" ")
           updated_dependency = LockfileVersionUpdater.update_for_selected_version(
@@ -303,7 +303,8 @@ module Dependabot
             platforms: platforms,
             provider_source: provider_source,
             declaration_regex: declaration_regex,
-            terraform_env: terraform_env
+            terraform_env: terraform_env,
+            checkout_root: checkout_root
           )
 
           # Terraform will occasionally update h1 hashes without updating the version of the dependency
@@ -497,7 +498,8 @@ module Dependabot
             platforms: String,
             provider_source: String,
             declaration_regex: Regexp,
-            terraform_env: T::Hash[String, String]
+            terraform_env: T::Hash[String, String],
+            checkout_root: T.nilable(String)
           ).returns(String)
         end
         def self.update_for_selected_version(
@@ -510,7 +512,8 @@ module Dependabot
           platforms:,
           provider_source:,
           declaration_regex:,
-          terraform_env:
+          terraform_env:,
+          checkout_root:
         )
           updated_manifest_files.each { |file| File.write(file.name, file.content) }
           updated_files_by_name = updated_manifest_files.to_h { |file| [file.name, file] }
@@ -519,7 +522,8 @@ module Dependabot
           end + updated_files_by_name.values
           config_builder = FileUpdater::ProviderCliConfigBuilder.new(
             dependency: dependency,
-            terraform_files: terraform_files
+            terraform_files: terraform_files,
+            checkout_root: checkout_root
           )
           provider_configuration = config_builder.target_provider_configuration
           update(

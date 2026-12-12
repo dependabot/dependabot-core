@@ -187,11 +187,13 @@ module Dependabot
         sig do
           params(
             root: String,
+            boundary: String,
             parser: T.proc.params(filename: String, root: String).returns(T.nilable(Object))
           ).void
         end
-        def initialize(root:, parser:)
+        def initialize(root:, boundary:, parser:)
           @root = root
+          @boundary = boundary
           @parser = parser
           @visited = T.let([], T::Array[String])
           @parsed_files = T.let({}, T::Hash[String, Object])
@@ -200,6 +202,7 @@ module Dependabot
         sig { returns(T.nilable(T::Hash[String, Object])) }
         def config_files
           @root = File.realpath(@root)
+          @boundary = File.realpath(@boundary)
           return unless inspect_directory(@root)
 
           @parsed_files
@@ -211,6 +214,9 @@ module Dependabot
 
         sig { returns(String) }
         attr_reader :root
+
+        sig { returns(String) }
+        attr_reader :boundary
 
         sig do
           returns(
@@ -228,7 +234,7 @@ module Dependabot
         sig { params(directory: String).returns(T::Boolean) }
         def inspect_directory(directory)
           real_directory = File.realpath(directory)
-          return false unless path_within?(real_directory, root)
+          return false unless path_within?(real_directory, boundary)
           return true if visited.include?(real_directory)
 
           visited << real_directory
@@ -239,9 +245,9 @@ module Dependabot
 
         sig { params(filename: String, directory: String).returns(T::Boolean) }
         def inspect_file(filename, directory)
-          return false unless path_within?(File.realpath(filename), root)
+          return false unless path_within?(File.realpath(filename), boundary)
 
-          parsed = parser.call(filename, root)
+          parsed = parser.call(filename, boundary)
           return false unless parsed
 
           parsed_files[filename] = parsed
@@ -256,7 +262,7 @@ module Dependabot
           return false unless source.start_with?("./", "../")
 
           child_directory = File.realpath(File.expand_path(source, directory))
-          path_within?(child_directory, root) && inspect_directory(child_directory)
+          path_within?(child_directory, boundary) && inspect_directory(child_directory)
         rescue SystemCallError
           false
         end
@@ -311,12 +317,14 @@ module Dependabot
         sig do
           params(
             dependency: Dependabot::Dependency,
-            terraform_files: T::Array[Dependabot::DependencyFile]
+            terraform_files: T::Array[Dependabot::DependencyFile],
+            checkout_root: T.nilable(String)
           ).void
         end
-        def initialize(dependency:, terraform_files:)
+        def initialize(dependency:, terraform_files:, checkout_root: nil)
           @dependency = dependency
           @terraform_files = terraform_files
+          @checkout_root = checkout_root
           @terraform_cli_config_path = T.let(nil, T.nilable(String))
           @dev_override_dir = T.let(nil, T.nilable(String))
         end
@@ -365,15 +373,11 @@ module Dependabot
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :terraform_files
 
-        sig { params(filename: String).returns(T::Boolean) }
-        def generated_override_file?(filename)
-          File.basename(filename) == "zz_dependabot_override.tf"
-        end
-
         sig { returns(T.nilable(T::Hash[String, Object])) }
         def inspect_module_graph
           inspector = FileUpdater::LocalModuleGraphInspector.new(
             root: Dir.pwd,
+            boundary: @checkout_root || Dir.pwd,
             parser: ->(filename, root) { parse_module_config(T.cast(filename, String), T.cast(root, String)) }
           )
           parsed_files = inspector.config_files
@@ -400,7 +404,7 @@ module Dependabot
           terraform_files.select do |file|
             File.dirname(file.path) == file.directory &&
               file.name.end_with?(".tf", ".tf.json") &&
-              !generated_override_file?(file.name)
+              File.basename(file.name) != "zz_dependabot_override.tf"
           end
         end
 
@@ -457,7 +461,7 @@ module Dependabot
           root = File.realpath(Dir.pwd)
           declarations = parsed_files.flat_map do |filename, parsed|
             next [] unless File.dirname(filename) == root && filename.end_with?(".tf")
-            next [] if generated_override_file?(filename)
+            next [] if File.basename(filename) == "zz_dependabot_override.tf"
 
             provider_declarations(parsed, filename, target)
           end

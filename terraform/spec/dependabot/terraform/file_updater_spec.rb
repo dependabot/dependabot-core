@@ -1480,6 +1480,96 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           expect(lock_commands).to eq(2)
         end
 
+        context "when a local module is outside the config directory but inside the checkout" do
+          let(:child_contents) { "# Local module\n" }
+          let(:files) do
+            super().map { |file| file.dup.tap { |copy| copy.directory = "/envs/prod" } }
+          end
+          let(:repo_contents_path) do
+            path = super()
+            config = File.join(path, "envs/prod")
+            child = File.join(path, "modules/example")
+            FileUtils.mkdir_p([config, child])
+            files.each { |file| File.write(File.join(config, file.name), file.content) }
+            File.write(File.join(config, "main.tf"), %(module "example" { source = "../../modules/example" }))
+            File.write(File.join(child, "main.tf"), child_contents)
+            system("git", "-C", path, "add", "envs/prod", "modules/example")
+            system(
+              "git",
+              "-C",
+              path,
+              "-c",
+              "user.name=Dependabot",
+              "-c",
+              "user.email=dependabot@example.com",
+              "commit",
+              "--quiet",
+              "-m",
+              "Add nested fixture"
+            )
+            path
+          end
+
+          it "pins the selected provider version" do
+            original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
+            override_seen = []
+            allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                 **kwargs|
+              if command.start_with?("terraform providers lock")
+                override_seen << File.exist?("zz_dependabot_override.tf")
+                File.write(
+                  ".terraform.lock.hcl",
+                  original_lockfile.sub('version     = "3.37.0"', 'version     = "3.42.0"')
+                )
+                ""
+              else
+                original.call(command, **kwargs)
+              end
+            end
+
+            updated_dependency_files
+
+            expect(override_seen).to eq([true])
+          end
+
+          context "when the local module already has the selected exact constraint" do
+            let(:child_contents) do
+              <<~HCL
+                terraform {
+                  required_providers {
+                    aws = {
+                      source = "hashicorp/aws"
+                      version = "= 3.42.0"
+                    }
+                  }
+                }
+              HCL
+            end
+
+            it "uses normal resolution to preserve the child constraint" do
+              original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
+              override_seen = []
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                   **kwargs|
+                if command.start_with?("terraform providers lock")
+                  override_seen << File.exist?("zz_dependabot_override.tf")
+                  File.write(
+                    ".terraform.lock.hcl",
+                    original_lockfile.sub('version     = "3.37.0"', 'version     = "3.42.0"')
+                  )
+                  ""
+                else
+                  original.call(command, **kwargs)
+                end
+              end
+
+              updated_dependency_files
+
+              expect(override_seen).to eq([false])
+            end
+          end
+        end
+
         context "with ambiguous local provider names" do
           let(:versions_tf_override) do
             <<~HCL
