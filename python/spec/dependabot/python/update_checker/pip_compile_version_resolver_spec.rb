@@ -409,6 +409,26 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipCompileVersionResolver do
       end
     end
 
+    context "when pip-tools cannot find a stable configuration of packages" do
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command).with("pyenv versions").and_return("3.11.5")
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command).with(a_string_matching(/pyenv exec pip-compile/), *any_args)
+          .and_raise(
+            Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+              message: "RuntimeError: No stable configuration of concrete packages could be found for the " \
+                       "given constraints after 10 rounds of resolving.\nThis is likely a bug.",
+              error_context: {}
+            )
+          )
+        allow(resolver).to receive(:check_original_requirements_resolvable).and_return(true)
+      end
+
+      it { is_expected.to be(false) }
+    end
+
     context "when failing to resolve due to resource limits" do
       context "when dealing with running out of disk space" do
         before do
