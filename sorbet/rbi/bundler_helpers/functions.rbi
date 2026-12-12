@@ -40,6 +40,20 @@ module Functions
     def private_registry_versions; end
   end
 
+  class LockfileUpdater
+    sig do
+      params(
+        gemfile_name: String,
+        lockfile_name: String,
+        dependencies: T::Array[T::Hash[String, T.anything]]
+      ).void
+    end
+    def initialize(gemfile_name:, lockfile_name:, dependencies:); end
+
+    sig { returns(String) }
+    def run; end
+  end
+
   class ForceUpdater
     sig do
       params(
