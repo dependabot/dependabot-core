@@ -22,33 +22,6 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
     e
   end
 
-  describe "wrapper_mirror" do
-    it "keeps the wrapper settings unchanged" do
-      mirror = described_class.wrapper_mirror("https://repo.example.test/maven&releases")
-
-      expect(Dependabot::Maven::Shared::MavenSettings.xml(mirror: mirror)).to eq(<<~XML)
-        <settings>
-          <proxies>
-            <proxy>
-              <id>dependabot-proxy</id>
-              <active>true</active>
-              <protocol>http</protocol>
-              <host>${env.PROXY_HOST}</host>
-              <port>1080</port>
-            </proxy>
-          </proxies>
-          <mirrors>
-            <mirror>
-              <id>dependabot-wrapper-mirror</id>
-              <mirrorOf>external:*</mirrorOf>
-              <url>https://repo.example.test/maven&amp;releases</url>
-            </mirror>
-          </mirrors>
-        </settings>
-      XML
-    end
-  end
-
   describe "run_mvn_dependency_tree_plugin" do
     let(:mirror) do
       Dependabot::Maven::Shared::MavenSettings::Mirror.new(
@@ -134,6 +107,48 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
       end.to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
     end
 
+    it "does not let a blocker warning mask a later authentication failure" do
+      output = "[WARNING] Blocked mirror for repositories: [old (http://old.example.com/maven)]\n" \
+               "[ERROR] Could not transfer artifact group:artifact:pom:1 from/to private " \
+               "(https://private.example.com/maven): status code: 401"
+      expect { described_class.handle_wrapper_error(wrapper_failure(output)) }
+        .to raise_error(Dependabot::PrivateSourceAuthenticationFailure, /private\.example\.com/)
+    end
+
+    it "reports an actionable error when Maven blocks an external HTTP repository" do
+      error = wrapper_failure(
+        "[ERROR] Blocked mirror for repositories: " \
+        "[private (http://repo.example.com/maven, default, releases+snapshots)]"
+      )
+
+      expect { described_class.handle_wrapper_error(error) }
+        .to raise_error(Dependabot::MisconfiguredTooling) { |raised|
+          expect(raised.tool_message).to include("Maven's default HTTP blocker")
+          expect(raised.tool_message).to include("HTTPS")
+          expect(raised.tool_message).to include("repo.example.com")
+        }
+    end
+
+    it "reports blocked repositories on fatal lines" do
+      error = wrapper_failure("[FATAL] Blocked mirror for repositories: [private (http://repo.example.com/maven)]")
+
+      expect { described_class.handle_wrapper_error(error) }
+        .to raise_error(Dependabot::MisconfiguredTooling) { |raised|
+          expect(raised.tool_message).to include("Maven's default HTTP blocker")
+        }
+    end
+
+    it "does not report an HTTP URL from a later diagnostic as the blocked repository" do
+      output = "[ERROR] Blocked mirror for repositories: [private (https://repo.example.com/maven)]\n" \
+               "[ERROR] Could not transfer artifact from/to other (http://other.example.com/maven)"
+
+      expect { described_class.handle_wrapper_error(wrapper_failure(output)) }
+        .to raise_error(Dependabot::MisconfiguredTooling) { |raised|
+          expect(raised.tool_message).not_to include("default HTTP blocker")
+          expect(raised.tool_message).to include("other.example.com")
+        }
+    end
+
     it "raises DependencyFileNotResolvable when the wrapper plugin cannot be resolved" do
       output = <<~OUTPUT
         [INFO] Scanning for projects...
@@ -198,6 +213,28 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
     end
   end
 
+  it "reports non-parseable Maven POM paths as dependency file errors" do
+    error = wrapper_failure(
+      "[FATAL] Non-parseable POM /tmp/project/pom.xml: expected closing tag after line 12"
+    )
+
+    expect { described_class.handle_wrapper_error(error) }
+      .to raise_error(Dependabot::DependencyFileNotResolvable, %r{/tmp/project/pom\.xml})
+  end
+
+  it "truncates oversized non-parseable POM diagnostics" do
+    error = wrapper_failure(
+      "[FATAL] Non-parseable POM /tmp/project/pom.xml: #{'x' * 5_000}"
+    )
+
+    expect { described_class.handle_wrapper_error(error) }
+      .to raise_error(Dependabot::DependencyFileNotResolvable) { |raised|
+        expect(raised.message.length).to eq(2_003)
+        expect(raised.message).to end_with("...")
+        expect(raised.message).to include("/tmp/project/pom.xml")
+      }
+  end
+
   describe "run_mvnw_wrapper" do
     let(:env) { { "SOME_VAR" => "value" } }
 
@@ -228,14 +265,77 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
     end
 
     context "with a resolved registry base" do
-      it "routes resolution through a generated settings mirror passed via -s" do
-        captured_settings = nil
+      it "excludes the resolved registry from the replacement mirror" do
+        settings_xml = nil
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+          settings_xml = File.read(cmd[cmd.index("-s") + 1])
+          ""
+        end
+
+        described_class.run_mvnw_wrapper(
+          version: "3.6.3",
+          wrapper_plugin_version: "3.3.4",
+          env: env,
+          distribution_type: "only-script",
+          registry_base: "https://resolved.example.test/maven",
+          replacement_registry: "https://replacement.example.test/maven"
+        )
+
+        settings = Nokogiri::XML(settings_xml)
+        mirror_of = settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text.split(",")
+        %w(repository pluginRepository).each do |element|
+          repository = settings.at_xpath("//#{element}[url='https://resolved.example.test/maven']")
+          expect(mirror_of).to include("!#{repository.at_xpath('id').text}")
+        end
+      end
+
+      it "mirrors external repositories to the replacement registry when configured" do
+        settings_xml = nil
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+          settings_xml = File.read(cmd[cmd.index("-s") + 1])
+          ""
+        end
+
+        described_class.run_mvnw_wrapper(
+          version: "3.6.3",
+          wrapper_plugin_version: "3.3.4",
+          env: env,
+          distribution_type: "only-script",
+          registry_base: "https://resolved.example.test/maven",
+          replacement_registry: "https://replacement.example.test/maven"
+        )
+
+        settings = Nokogiri::XML(settings_xml)
+        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*,!dependabot-registry-1")
+        expect(settings.at_xpath("/settings/mirrors/mirror/url").text).to eq("https://replacement.example.test/maven")
+        expect(settings.at_xpath("//pluginRepository/url").text).to eq("https://resolved.example.test/maven")
+      end
+
+      it "does not reintroduce public Central as a resolved registry when Central is replaced" do
+        settings_xml = nil
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+          settings_xml = File.read(cmd[cmd.index("-s") + 1])
+          ""
+        end
+
+        described_class.run_mvnw_wrapper(
+          version: "3.6.3",
+          wrapper_plugin_version: "3.3.4",
+          env: env,
+          distribution_type: "only-script",
+          registry_base: "https://repo.maven.apache.org/maven2",
+          replacement_registry: "https://replacement.example.test/maven"
+        )
+
+        expect(settings_xml).not_to include("https://repo.maven.apache.org/maven2")
+      end
+
+      it "makes the registry available through active Maven settings for reactor models" do
+        settings_xml = nil
 
         expect(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
-          s_index = cmd.index("-s")
-          expect(s_index).not_to be_nil
-          settings_path = cmd[s_index + 1]
-          captured_settings = File.read(settings_path)
+          settings_path = cmd[cmd.index("-s") + 1]
+          settings_xml = File.read(settings_path)
           ""
         end
 
@@ -247,55 +347,80 @@ RSpec.describe Dependabot::Maven::NativeHelpers do
           registry_base: "https://repo.example.test/maven/releases"
         )
 
-        expect(captured_settings).to include("<mirrorOf>external:*</mirrorOf>")
-        expect(captured_settings).to include("<url>https://repo.example.test/maven/releases</url>")
-        # The proxy block is retained so auth still flows through the Dependabot proxy.
-        expect(captured_settings).to include("${env.PROXY_HOST}")
+        settings = Nokogiri::XML(settings_xml)
+        expect(settings.at_xpath("/settings/mirrors")).to be_nil
+        expect(settings.at_xpath("/settings/activeProfiles/activeProfile").text).to eq("dependabot-registries")
+        expect(
+          settings.at_xpath(
+            "/settings/profiles/profile[ id='dependabot-registries' ]/repositories/repository/url"
+          ).text
+        ).to eq("https://repo.example.test/maven/releases")
+        expect(
+          settings.at_xpath(
+            "/settings/profiles/profile[ id='dependabot-registries' ]/pluginRepositories/pluginRepository/url"
+          ).text
+        ).to eq("https://repo.example.test/maven/releases")
       end
 
-      it "removes the temporary settings file after the invocation" do
-        settings_path = nil
-
+      it "includes proxy routing when PROXY_HOST is set" do
+        settings_xml = nil
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
-          settings_path = cmd[cmd.index("-s") + 1]
+          settings_xml = File.read(cmd[cmd.index("-s") + 1])
           ""
         end
 
         described_class.run_mvnw_wrapper(
           version: "3.6.3",
           wrapper_plugin_version: "3.3.4",
-          env: env,
+          env: { "PROXY_HOST" => "proxy.example.test" },
           distribution_type: "only-script",
           registry_base: "https://repo.example.test/maven/releases"
         )
 
-        expect(File.exist?(settings_path)).to be(false)
+        settings = Nokogiri::XML(settings_xml)
+        expect(settings.at_xpath("/settings/proxies/proxy/host").text).to eq("${env.PROXY_HOST}")
       end
 
-      it "removes the temporary settings file even when the invocation fails" do
-        settings_path = nil
-
+      it "omits proxy routing when PROXY_HOST is not set" do
+        settings_xml = nil
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
-          settings_path = cmd[cmd.index("-s") + 1]
-          raise wrapper_failure("[ERROR] boom")
+          settings_xml = File.read(cmd[cmd.index("-s") + 1])
+          ""
         end
 
-        expect do
-          described_class.run_mvnw_wrapper(
-            version: "3.6.3",
-            wrapper_plugin_version: "3.3.4",
-            env: env,
-            distribution_type: "only-script",
-            registry_base: "https://repo.example.test/maven/releases"
-          )
-        end.to raise_error(Dependabot::DependabotError)
+        described_class.run_mvnw_wrapper(
+          version: "3.6.3",
+          wrapper_plugin_version: "3.3.4",
+          env: {},
+          distribution_type: "only-script",
+          registry_base: "https://repo.example.test/maven/releases"
+        )
 
-        expect(settings_path).not_to be_nil
-        expect(File.exist?(settings_path)).to be(false)
+        expect(Nokogiri::XML(settings_xml).at_xpath("/settings/proxies")).to be_nil
       end
     end
 
     context "without a resolved registry base" do
+      it "still mirrors Central when a replacement registry is configured" do
+        settings_xml = nil
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+          settings_xml = File.read(cmd[cmd.index("-s") + 1])
+          ""
+        end
+
+        described_class.run_mvnw_wrapper(
+          version: "3.6.3",
+          wrapper_plugin_version: "3.3.4",
+          env: env,
+          distribution_type: "only-script",
+          replacement_registry: "https://replacement.example.test/maven"
+        )
+
+        settings = Nokogiri::XML(settings_xml)
+        expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text).to eq("external:*,!dependabot-registry-1")
+        expect(settings.at_xpath("/settings/mirrors/mirror/url").text).to eq("https://replacement.example.test/maven")
+      end
+
       it "does not pass -s, leaving the baked Central default settings in place" do
         expect(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
           expect(cmd).not_to include("-s")
