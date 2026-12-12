@@ -60,6 +60,7 @@ module Dependabot
           @dependency_files = dependency_files
           @credentials = credentials
           @repo_contents_path = repo_contents_path
+          @original_requirements_resolvable = T.let(false, T::Boolean)
         end
 
         sig { params(requirement: T.nilable(String)).returns(T.nilable(Dependabot::Python::Version)) }
@@ -72,10 +73,11 @@ module Dependabot
 
         sig { params(version: Gem::Version).returns(T::Boolean) }
         def resolvable?(version:)
-          @resolvable ||= T.let({}, T.nilable(T::Hash[Gem::Version, T::Boolean]))
-          return T.must(@resolvable[version]) if @resolvable.key?(version)
+          version_key = version.to_s
+          @resolvable ||= T.let({}, T.nilable(T::Hash[String, T::Boolean]))
+          return T.must(@resolvable[version_key]) if @resolvable.key?(version_key)
 
-          @resolvable[version] = !!fetch_latest_resolvable_version_string(requirement: "==#{version}")
+          @resolvable[version_key] = !!fetch_latest_resolvable_version_string(requirement: "==#{version_key}")
         end
 
         private
@@ -176,11 +178,14 @@ module Dependabot
         # errors when failing to update
         sig { returns(T::Boolean) }
         def check_original_requirements_resolvable
+          return true if @original_requirements_resolvable
+
           SharedHelpers.in_a_temporary_repo_directory(base_directory, repo_contents_path) do
             write_temporary_dependency_files(update_pipfile: false)
 
             pipenv_runner.run_upgrade("==#{dependency.version}")
 
+            @original_requirements_resolvable = true
             true
           rescue SharedHelpers::HelperSubprocessFailed => e
             handle_pipenv_errors_resolving_original_reqs(e)
@@ -278,13 +283,15 @@ module Dependabot
             FileUtils.mkdir_p(Pathname.new(path).dirname)
             File.write(path, "[metadata]\nname = sanitized-package\n")
           end
-          return unless update_pipfile
+          write_pipfile(update_pipfile:)
+        end
 
-          # Overwrite the pipfile with updated content
-          File.write(
-            "Pipfile",
-            pipfile_content
-          )
+        sig { params(update_pipfile: T::Boolean).void }
+        def write_pipfile(update_pipfile:)
+          return File.write("Pipfile", pipfile_content) if update_pipfile
+          return unless pipfile && credentials.any? { |credential| credential["type"] == "python_index" }
+
+          File.write("Pipfile", add_private_sources(T.must(T.must(pipfile).content)))
         end
 
         sig { void }

@@ -74,6 +74,13 @@ module Dependabot
 
             PyprojectValueParser.string(version, "#{@context} version")
           end
+
+          sig { returns(T.nilable(String)) }
+          def index
+            return if @value.is_a?(String)
+
+            PyprojectValueParser.optional_string(@value["index"], "#{@context} index")
+          end
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(PipfileDocument) }
@@ -101,6 +108,32 @@ module Dependabot
           end
         end
 
+        sig { returns(T::Array[PyprojectValueParser::ObjectHash]) }
+        def sources
+          source_entries
+        end
+
+        sig { params(name: String, url: T.nilable(String)).returns(T.nilable(String)) }
+        def configured_source_name(name:, url:)
+          sources = source_entries
+          source = sources.find do |entry|
+            PyprojectValueParser.optional_string(entry["name"], "#{@context} source name") == name
+          end
+          return PyprojectValueParser.optional_string(source["name"], "#{@context} source name") if source
+
+          source = sources.find { |entry| url && source_urls_match?(source_url(entry), url) }
+          return unless source
+
+          PyprojectValueParser.optional_string(source["name"], "#{@context} source name")
+        end
+
+        sig { params(left: T.nilable(String), right: String).returns(T::Boolean) }
+        def source_urls_match?(left, right)
+          return false unless left
+
+          normalize_source_url(left) == normalize_source_url(right)
+        end
+
         sig { returns(T.nilable(String)) }
         def python_requirement
           value = @data["requires"]
@@ -113,20 +146,29 @@ module Dependabot
 
         sig { params(credentials: T::Array[Dependabot::Credential]).returns(String) }
         def with_sources(credentials)
+          index_credentials = credentials.select { |entry| entry["type"] == "python_index" }
+          used_credentials = T.let([], T::Array[Dependabot::Credential])
           sources = source_entries.filter_map do |source|
             url = source_url(source)
-            next source unless url&.include?("${")
+            next source unless url
 
             base_url = url.sub(/\${.*}@/, "")
-            credential = credentials
-                         .select { |entry| entry["type"] == "python_index" && entry["index-url"] }
-                         .find { |entry| T.must(entry["index-url"]).sub(/\${.*}@/, "") == base_url }
-            next unless credential
+            credential = index_credentials
+                         .select { |entry| entry["index-url"] }
+                         .find do |entry|
+                           source_urls_match?(T.must(entry["index-url"]).sub(/\${.*}@/, ""), base_url)
+                         end
+            if credential
+              used_credentials << credential
+              next source.merge("url" => AuthedUrlBuilder.authed_url(credential: credential))
+            end
 
-            source.merge("url" => AuthedUrlBuilder.authed_url(credential: credential))
+            next source unless url.include?("${")
+
+            nil
           end
-          index_credentials = credentials.select { |entry| entry["type"] == "python_index" }
-          inserted_sources = index_credentials.each_with_index.map do |entry, index|
+          inserted_sources = index_credentials.reject { |entry| used_credentials.include?(entry) }
+                                              .each_with_index.map do |entry, index|
             {
               "name" => "dependabot-inserted-index-#{index}",
               "url" => AuthedUrlBuilder.authed_url(credential: entry)
@@ -191,6 +233,36 @@ module Dependabot
           return value if value.is_a?(String)
 
           raise DependencyFileNotParseable.new(@context, "source.url must be a string or nil")
+        end
+
+        sig { params(url: String).returns(String) }
+        def normalize_source_url(url)
+          parts = url.split("://", 2)
+          return normalize_source_url_path(url) unless parts.length == 2
+
+          scheme = parts.fetch(0)
+          remainder = parts.fetch(1)
+          authority = remainder.split(%r{[/?#]}, 2).first
+          return normalize_source_url_path(url) if authority.nil? || authority.empty?
+
+          userinfo, separator, host = authority.rpartition("@")
+          normalized_authority = "#{userinfo}#{separator}#{host.downcase}"
+          normalized_url = "#{scheme.downcase}://#{normalized_authority}#{remainder.delete_prefix(authority)}"
+          normalize_source_url_path(normalized_url)
+        end
+
+        sig { params(url: String).returns(String) }
+        def normalize_source_url_path(url)
+          query_index = url.index("?")
+          fragment_index = url.index("#")
+          suffix_index = [query_index, fragment_index].compact.min
+          path = suffix_index ? T.must(url[0...suffix_index]) : url
+          suffix = suffix_index ? T.must(url[suffix_index..]) : ""
+
+          path_end = path.bytesize
+          path_end -= 1 while path_end.positive? && path.getbyte(path_end - 1) == 47
+
+          "#{T.must(path.byteslice(0, path_end))}#{suffix}"
         end
 
         sig { params(value: Object, field: String).returns(T.nilable(String)) }

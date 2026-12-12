@@ -93,4 +93,88 @@ RSpec.describe Dependabot::Python::FileUpdater::PipfileFileUpdater do
         .to raise_error(Dependabot::DependencyFileNotParseable, /Pipfile\.lock _meta/)
     end
   end
+
+  context "when a transitive dependency uses a renamed Pipfile source" do
+    # rubocop:disable RSpec/ScatteredLet -- These declarations need explicit Sorbet signatures.
+    sig { returns(String) }
+    let(:helper_result) { "updated-checksum" }
+
+    sig { returns(Dependabot::DependencyFile) }
+    let(:pipfile) do
+      Dependabot::DependencyFile.new(
+        name: "Pipfile",
+        content: <<~PIPFILE
+          [[source]]
+          name = "renamed-internal"
+          url = "https://internal.example/simple"
+          verify_ssl = true
+
+          [packages]
+          requests = "*"
+        PIPFILE
+      )
+    end
+    sig { returns(String) }
+    let(:lockfile_content) do
+      {
+        "_meta" => {
+          "hash" => { "sha256" => "original" },
+          "sources" => [
+            { "name" => "internal", "url" => "https://internal.example/simple", "verify_ssl" => true }
+          ]
+        },
+        "default" => {
+          "transitive-package" => { "version" => "==1.0", "index" => "internal" }
+        },
+        "develop" => {}
+      }.to_json
+    end
+    sig { returns(Dependabot::Dependency) }
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "transitive-package",
+        version: "1.1",
+        previous_version: "1.0",
+        package_manager: "pip",
+        requirements: [],
+        previous_requirements: []
+      )
+    end
+    # rubocop:enable RSpec/ScatteredLet
+
+    before do
+      allow(runner).to receive(:run_upgrade).with("==1.1") do
+        File.write(
+          "Pipfile.lock",
+          {
+            "_meta" => {
+              "hash" => { "sha256" => "generated" },
+              "sources" => [
+                { "name" => "renamed-internal", "url" => "https://internal.example/simple" },
+                {
+                  "name" => "dependabot-inserted-index-0",
+                  "url" => "https://user:secret@internal.example/simple"
+                }
+              ]
+            },
+            "default" => {
+              "transitive-package" => { "version" => "==1.1", "index" => "renamed-internal" }
+            },
+            "develop" => {}
+          }.to_json
+        )
+      end
+    end
+
+    it "updates the source metadata without persisting temporary credential sources" do
+      updated_lockfile = updated_files.find { |file| file.name == "Pipfile.lock" }
+      parsed_lockfile = JSON.parse(T.must(T.must(updated_lockfile).content))
+
+      expect(parsed_lockfile.dig("default", "transitive-package", "index")).to eq("renamed-internal")
+      expect(parsed_lockfile.dig("_meta", "sources")).to eq(
+        [{ "name" => "renamed-internal", "url" => "https://internal.example/simple", "verify_ssl" => true }]
+      )
+      expect(T.must(updated_lockfile).content).not_to include("dependabot-inserted-index", "secret")
+    end
+  end
 end
