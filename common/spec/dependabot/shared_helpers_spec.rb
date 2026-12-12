@@ -768,6 +768,28 @@ RSpec.describe Dependabot::SharedHelpers do
     end
   end
 
+  describe ".scp_to_standard" do
+    it "converts a git@ SCP-style URI to HTTPS" do
+      expect(described_class.scp_to_standard("git@github.com:org/repo.git"))
+        .to eq("https://github.com/org/repo.git")
+    end
+
+    it "converts a GHE.com SCP-style URI with an enterprise username to HTTPS" do
+      expect(described_class.scp_to_standard("enterprise@enterprise.ghe.com:org/repo.git"))
+        .to eq("https://enterprise.ghe.com/org/repo.git")
+    end
+
+    it "leaves a non-git SCP-style URI for other hosts unchanged" do
+      expect(described_class.scp_to_standard("user@example.com:org/repo.git"))
+        .to eq("user@example.com:org/repo.git")
+    end
+
+    it "leaves an HTTPS URI unchanged" do
+      expect(described_class.scp_to_standard("https://github.com/org/repo.git"))
+        .to eq("https://github.com/org/repo.git")
+    end
+  end
+
   describe ".handle_json_parse_error" do
     subject(:handle_json_parse_error) do
       described_class.handle_json_parse_error(stdout, stderr, error_context, error_class)

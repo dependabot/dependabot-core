@@ -393,9 +393,10 @@ module Dependabot
     # Handle SCP-style git URIs
     sig { params(uri: String).returns(String) }
     def self.scp_to_standard(uri)
-      return uri unless uri.start_with?("git@")
+      match = uri.match(%r{\A(?:git@|[^@/\s:]+@(?=[^@/\s:]+\.ghe\.com[:/]))(?<host>[^@/\s:]+)[:/](?<path>.+)\z})
+      return uri unless match
 
-      "https://#{T.must(uri.split('git@').last).sub(%r{:/?}, '/')}"
+      "https://#{match[:host]}/#{T.must(match[:path]).sub(%r{\A/}, '')}"
     end
 
     sig { returns(String) }
