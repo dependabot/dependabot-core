@@ -17,6 +17,13 @@ module Dependabot
       extend T::Sig
 
       MAIN_PYPI_URL = "https://pypi.org/pypi"
+      PYPI_INTEGRITY_URL = "https://pypi.org/integrity"
+
+      PYPI_NETWORK_ERRORS = T.let(
+        [JSON::ParserError, Excon::Error::Timeout, Excon::Error::Socket,
+         Excon::Error::TooManyRedirects, ArgumentError].freeze,
+        T::Array[T.class_of(StandardError)]
+      )
 
       sig do
         params(
@@ -29,6 +36,7 @@ module Dependabot
         super
         @pypi_listing = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
         @parsed_source_urls = T.let({}, T::Hash[String, T.nilable(Dependabot::Source)])
+        @pypi_version_listings = T.let({}, T::Hash[String, T.nilable(T::Hash[String, T.untyped])])
       end
 
       sig { returns(T.nilable(String)) }
@@ -68,6 +76,32 @@ module Dependabot
 
         "None of the maintainers for your current version of #{dependency.name} are " \
           "listed as maintainers for the new version on PyPI."
+      end
+
+      sig { override.returns(T.nilable(String)) }
+      def attestation_changes
+        return unless dependency.previous_version
+        return unless dependency.version
+
+        if using_python_index_credentials?
+          Dependabot.logger.warn(
+            "Skipping provenance attestation check for #{dependency.name}: " \
+            "private Python index credentials are configured"
+          )
+          return
+        end
+
+        previous_attested = version_attestation_status(T.must(dependency.previous_version))
+        current_attested = version_attestation_status(T.must(dependency.version))
+
+        # Only warn when both checks completed and attestation was confirmed lost.
+        # A nil result means the check could not be completed (e.g. a network error).
+        return unless previous_attested == true && current_attested == false
+
+        "This version has no provenance attestation, while the previous version " \
+          "(#{dependency.previous_version}) was attested. Review the " \
+          "[package versions](https://pypi.org/project/#{normalised_dependency_name}/#history) " \
+          "before updating."
       end
 
       private
@@ -220,6 +254,93 @@ module Dependabot
         return unless @homepage_response&.status == 200
 
         @homepage_response&.body
+      end
+
+      # Returns true if the version is attested, false if it is confirmed not to be
+      # attested, or nil if the answer could not be determined.
+      sig { params(version: String).returns(T.nilable(T::Boolean)) }
+      def version_attestation_status(version)
+        filenames = distribution_filenames_for_version(version)
+        if filenames.nil? || filenames.empty?
+          Dependabot.logger.info(
+            "Unable to determine distribution files for #{dependency.name} #{version}, " \
+            "skipping provenance attestation check"
+          )
+          return nil
+        end
+
+        # Stop at the first attested file to avoid needless requests for releases with many wheels
+        unknown = T.let(false, T::Boolean)
+        filenames.each do |filename|
+          status = file_attestation_status(version, filename)
+          return true if status
+
+          unknown ||= status.nil?
+        end
+
+        unknown ? nil : false
+      end
+
+      # Returns true if the file has an attestation, false if PyPI confirms it has
+      # none (404), or nil if the check could not be completed.
+      sig { params(version: String, filename: String).returns(T.nilable(T::Boolean)) }
+      def file_attestation_status(version, filename)
+        url = "#{PYPI_INTEGRITY_URL}/#{normalised_dependency_name}/#{version}/#{filename}/provenance"
+        response = Dependabot::RegistryClient.get(url: url)
+
+        case response.status
+        when 200
+          data = JSON.parse(response.body)
+          data.is_a?(Hash) && data["attestation_bundles"].is_a?(Array) && !data["attestation_bundles"].empty?
+        when 404
+          false
+        else
+          Dependabot.logger.warn("Error fetching provenance for #{filename}: HTTP #{response.status}")
+          nil
+        end
+      rescue *PYPI_NETWORK_ERRORS => e
+        Dependabot.logger.warn("Error fetching provenance for #{filename}: #{e.class}: #{e.message}")
+        nil
+      end
+
+      # Prefers the sdist (a single file) and falls back to every other distribution
+      # when the package does not publish one, so wheel-only packages are covered.
+      sig { params(version: String).returns(T.nilable(T::Array[String])) }
+      def distribution_filenames_for_version(version)
+        listing = pypi_version_listing(version)
+        return nil unless listing
+
+        urls = listing["urls"]
+        return nil unless urls.is_a?(Array)
+
+        entries = urls.select { |entry| entry.is_a?(Hash) && entry["filename"].is_a?(String) }
+        sdist = entries.find { |entry| entry["packagetype"] == "sdist" }
+        return [sdist["filename"]] if sdist
+
+        entries.map { |entry| entry["filename"] }
+      end
+
+      sig { params(version: String).returns(T.nilable(T::Hash[String, T.untyped])) }
+      def pypi_version_listing(version)
+        return @pypi_version_listings[version] if @pypi_version_listings.key?(version)
+
+        url = "#{MAIN_PYPI_URL}/#{normalised_dependency_name}/#{version}/json"
+        response = Dependabot::RegistryClient.get(url: url)
+        return @pypi_version_listings[version] = JSON.parse(response.body) if response.status == 200
+
+        Dependabot.logger.warn("Error fetching PyPI listing for #{dependency.name} #{version}: #{response.status}")
+        @pypi_version_listings[version] = nil
+      rescue *PYPI_NETWORK_ERRORS => e
+        Dependabot.logger.warn("Error fetching PyPI listing for #{dependency.name} #{version}: #{e.class}")
+        @pypi_version_listings[version] = nil
+      end
+
+      # Attestations are only checked against public PyPI. Credentials for any Python
+      # index mean the package may have come from a private index, so it could be
+      # compared with an unrelated public package of the same name.
+      sig { returns(T::Boolean) }
+      def using_python_index_credentials?
+        credentials.any? { |cred| cred["type"] == "python_index" }
       end
 
       sig { returns(T::Hash[String, T.untyped]) }
