@@ -525,6 +525,37 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
       expect(builder.target_provider_configuration).to eq(["aws", [">= 3.0"]])
     end
 
+    context "when a child override's provider source is declared in another file" do
+      it "does not resolve a pin" do
+        Dir.mktmpdir do |root|
+          child = File.join(root, "modules/child")
+          FileUtils.mkdir_p(child)
+          File.write(
+            File.join(root, "main.tf"),
+            '{"module":{"child":{"source":"./modules/child"}}}'
+          )
+          File.write(
+            File.join(root, "versions.tf"),
+            providers_json(
+              "aws" => { "source" => "hashicorp/aws", "version" => "~> 3.0" }
+            )
+          )
+          File.write(
+            File.join(child, "versions.tf"),
+            providers_json("cloud" => { "source" => "hashicorp/aws" })
+          )
+          File.write(
+            File.join(child, "a_override.tf"),
+            providers_json("cloud" => { "version" => "= 3.42.0" })
+          )
+
+          Dir.chdir(root) do
+            expect(builder.target_provider_configuration).to be_nil
+          end
+        end
+      end
+    end
+
     context "with fetched provider overrides with an empty prefix" do
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       let(:terraform_files) do

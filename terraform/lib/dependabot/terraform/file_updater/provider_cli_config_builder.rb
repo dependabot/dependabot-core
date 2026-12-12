@@ -15,6 +15,9 @@ module Dependabot
       class LocalModuleGraphInspector
         extend T::Sig
 
+        DEFAULT_REGISTRY = "registry.terraform.io"
+        DEFAULT_NAMESPACE = "hashicorp"
+
         sig { params(constraint: String, selected_version: String).returns(T::Boolean) }
         def self.exact_selected_version_constraint?(constraint, selected_version)
           exact_version = Terraform::Version.new(selected_version)
@@ -50,6 +53,134 @@ module Dependabot
             value.any? { |entry| contains_required_providers?(T.cast(entry, T.nilable(Object))) }
           else
             false
+          end
+        end
+
+        sig { params(parsed_files: T::Hash[String, Object], root: String).returns(T::Boolean) }
+        def self.child_module_has_override_file?(parsed_files, root)
+          parsed_files.keys.any? do |filename|
+            File.dirname(filename) != root &&
+              (root_override_file?(filename) || root_json_override_file?(filename))
+          end
+        end
+
+        sig { params(parsed_files: T::Hash[String, Object], target: String).returns(T::Boolean) }
+        def self.module_graph_has_legacy_provider_version?(parsed_files, target)
+          parsed_files.group_by { |filename, _parsed| File.dirname(filename) }.any? do |_directory, files|
+            local_names = files.flat_map do |filename, parsed|
+              provider_names_for_target(parsed, filename, target)
+            end
+            local_names << T.must(target.split("/").last)
+
+            files.any? do |filename, parsed|
+              legacy_provider_block_names(parsed, filename).any? { |name| local_names.include?(name) }
+            end
+          end
+        rescue ArgumentError, TypeError
+          true
+        end
+
+        sig { params(value: Object, context: String, target: String).returns(T::Array[String]) }
+        def self.provider_names_for_target(value, context, target)
+          fields = object_hash(value, context)
+          default_terraform = context.end_with?(".json") ? {} : []
+          terraform = fields.fetch("terraform", default_terraform)
+          terraform_blocks(terraform, context).flat_map do |raw_block|
+            block = object_hash(raw_block, "#{context} terraform")
+            required_providers = block.fetch("required_providers", {})
+            provider_entries(required_providers, context).filter_map do |entry|
+              provider_name_for_source(entry, context, target)
+            end
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(T::Array[Object]) }
+        def self.terraform_blocks(value, context)
+          return collection_entries(value, "#{context} terraform") unless context.end_with?(".json")
+
+          case value
+          when Hash then [value]
+          when Array then value.map { |entry| T.cast(entry, Object) }
+          else raise TypeError, "#{context} terraform must be an object or array"
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(T::Array[Object]) }
+        def self.provider_entries(value, context)
+          return object_hash(value, "#{context} required_providers").to_a if context.end_with?(".json")
+
+          collection_entries(value, "#{context} required_providers")
+            .flat_map { |group| collection_entries(group, "#{context} required_providers") }
+        end
+
+        sig { params(entry: Object, context: String, target: String).returns(T.nilable(String)) }
+        def self.provider_name_for_source(entry, context, target)
+          return unless entry.is_a?(Array) && entry.length == 2
+
+          name = T.cast(entry[0], String)
+          details = object_hash(T.cast(entry[1], Object), "#{context} provider.#{name}")
+          source = T.cast(details.fetch("source", nil), T.nilable(String))
+          parts = source&.split("/")
+          address = if source.nil?
+                      "#{DEFAULT_REGISTRY}/#{DEFAULT_NAMESPACE}/#{name}"
+                    elsif parts&.length == 2
+                      "#{DEFAULT_REGISTRY}/#{source}"
+                    else
+                      source
+                    end
+          name if address.downcase == target
+        end
+
+        sig { params(value: Object, context: String).returns(T::Array[String]) }
+        def self.legacy_provider_block_names(value, context)
+          fields = object_hash(value, context)
+          default_providers = context.end_with?(".json") ? {} : []
+          providers = fields.fetch("provider", default_providers)
+          named_providers(providers, context).filter_map do |name, raw_blocks|
+            has_version = provider_configurations(raw_blocks, context, name).any? do |block|
+              object_hash(block, "#{context} provider.#{name}").key?("version")
+            end
+            name if has_version
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(T::Array[[String, Object]]) }
+        def self.named_providers(value, context)
+          entries = if context.end_with?(".json")
+                      object_hash(value, "#{context} provider").to_a
+                    else
+                      collection_entries(value, "#{context} provider")
+                    end
+          entries.filter_map do |entry|
+            next unless entry.is_a?(Array) && entry.length == 2
+
+            [T.cast(entry[0], String), T.cast(entry[1], Object)]
+          end
+        end
+
+        sig { params(value: Object, context: String, name: String).returns(T::Array[Object]) }
+        def self.provider_configurations(value, context, name)
+          if context.end_with?(".json")
+            return value.map { |entry| T.cast(entry, Object) } if value.is_a?(Array)
+
+            return [value]
+          end
+          collection_entries(value, "#{context} provider.#{name}")
+        end
+
+        sig { params(value: Object, context: String).returns(T::Hash[String, Object]) }
+        def self.object_hash(value, context)
+          raise TypeError, "#{context} must be an object" unless value.is_a?(Hash)
+
+          value
+        end
+
+        sig { params(value: Object, context: String).returns(T::Array[Object]) }
+        def self.collection_entries(value, context)
+          case value
+          when Array then value.map { |entry| T.cast(entry, Object) }
+          when Hash then value.map { |key, entry| [T.cast(key, Object), T.cast(entry, Object)] }
+          else raise TypeError, "#{context} must be an array or object"
           end
         end
 
@@ -313,7 +444,9 @@ module Dependabot
 
         sig { params(parsed_files: T::Hash[String, Object], target: String).returns(T::Boolean) }
         def pinning_unsafe?(parsed_files, target)
-          root_module_provider_override?(parsed_files) ||
+          LocalModuleGraphInspector.child_module_has_override_file?(parsed_files, File.realpath(Dir.pwd)) ||
+            root_module_provider_override?(parsed_files) ||
+            LocalModuleGraphInspector.module_graph_has_legacy_provider_version?(parsed_files, target) ||
             module_graph_has_exact_constraint?(parsed_files, target, T.must(dependency.version))
         end
 

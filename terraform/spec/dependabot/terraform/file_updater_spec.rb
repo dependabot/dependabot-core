@@ -1615,6 +1615,44 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             end
           end
 
+          context "when a child provider block requires the selected version exactly" do
+            let(:versions_tf_override) do
+              base_versions_tf.sub(">= 3.37.0, < 3.46.0", "~> 3.0")
+            end
+            let(:nested_provider_file) do
+              super().tap do |file|
+                file.content = <<~HCL
+                  provider "aws" {
+                    version = "= 3.42.0"
+                  }
+                HCL
+              end
+            end
+
+            it "preserves the legacy provider block's exact constraint during normal resolution" do
+              override_seen = []
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                   **kwargs|
+                if command.start_with?("terraform providers lock")
+                  override_seen << File.exist?("zz_dependabot_override.tf")
+                end
+                original.call(command, **kwargs)
+              end
+
+              actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+              aggregate_failures do
+                expect(actual_lockfile.content).to include(<<~LOCK)
+                  provider "registry.terraform.io/hashicorp/aws" {
+                    version     = "3.42.0"
+                    constraints = "~> 3.0, 3.42.0"
+                LOCK
+                expect(override_seen).not_to be_empty
+                expect(override_seen).to all(be(false))
+              end
+            end
+          end
+
           context "when a child override file requires the selected version exactly" do
             let(:versions_tf_override) do
               base_versions_tf.sub(">= 3.37.0, < 3.46.0", "~> 3.0")
@@ -1652,7 +1690,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               path
             end
 
-            it "retains the child override's exact constraint in the lockfile" do
+            it "preserves the child override's exact constraint during normal resolution" do
               actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
 
               expect(actual_lockfile.content).to include(<<~LOCK)
@@ -1660,6 +1698,74 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
                   version     = "3.42.0"
                   constraints = "~> 3.0, >= 3.37.0, 3.42.0, < 3.46.0"
               LOCK
+            end
+          end
+
+          context "when a child override splits provider source and version" do
+            let(:versions_tf_override) do
+              base_versions_tf.sub(">= 3.37.0, < 3.46.0", "~> 3.0")
+            end
+            let(:repo_contents_path) do
+              path = super()
+              child_path = File.join(path, "modules/child")
+              File.write(
+                File.join(child_path, "a_override.tf"),
+                <<~HCL
+                  provider "cloud" {
+                    version = "= 3.42.0"
+                  }
+                HCL
+              )
+              File.write(
+                File.join(child_path, "versions.tf"),
+                <<~HCL
+                  terraform {
+                    required_providers {
+                      cloud = {
+                        source = "hashicorp/aws"
+                      }
+                    }
+                  }
+                HCL
+              )
+              system("git", "-C", path, "add", "modules/child/a_override.tf", "modules/child/versions.tf")
+              system(
+                "git",
+                "-C",
+                path,
+                "-c",
+                "user.name=Dependabot",
+                "-c",
+                "user.email=dependabot@example.com",
+                "commit",
+                "--quiet",
+                "-m",
+                "Add child provider override fixture"
+              )
+              path
+            end
+
+            it "retains the child override's exact constraint in the lockfile" do
+              override_seen = []
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                   **kwargs|
+                if command.start_with?("terraform providers lock")
+                  override_seen << File.exist?("zz_dependabot_override.tf")
+                end
+                original.call(command, **kwargs)
+              end
+
+              actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+              aggregate_failures do
+                expect(actual_lockfile.content).to include(<<~LOCK)
+                  provider "registry.terraform.io/hashicorp/aws" {
+                    version     = "3.42.0"
+                    constraints = "~> 3.0, 3.42.0"
+                LOCK
+                expect(override_seen).not_to be_empty
+                expect(override_seen).to all(be(false))
+              end
             end
           end
 
