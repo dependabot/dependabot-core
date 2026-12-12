@@ -265,6 +265,7 @@ module Dependabot
       def workspace_catalog_dependencies
         dependency_set = DependencySet.new
         workspace_config = YAML.safe_load(T.must(pnpm_workspace_yml&.content), aliases: true)
+        return dependency_set unless workspace_config.is_a?(Hash)
 
         workspace_config["catalog"]&.each do |name, version|
           dep = build_dependency(
