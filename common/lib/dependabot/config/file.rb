@@ -10,6 +10,8 @@ module Dependabot
     class File
       extend T::Sig
 
+      ALLOWED_PR_DESCRIPTIONS = UpdateConfig::ALLOWED_PR_DESCRIPTIONS
+
       sig { returns(T::Array[T::Hash[Symbol, String]]) }
       attr_reader :updates
 
@@ -26,6 +28,7 @@ module Dependabot
       def initialize(updates:, registries: nil)
         @updates = T.let(updates || [], T::Array[T::Hash[Symbol, String]])
         @registries = T.let(registries || {}, T::Hash[Symbol, T::Hash[Symbol, String]])
+        validate_updates
       end
 
       sig do
@@ -42,7 +45,8 @@ module Dependabot
         UpdateConfig.new(
           ignore_conditions: ignore_conditions(cfg),
           commit_message_options: commit_message_options(cfg),
-          exclude_paths: exclude_paths(cfg)
+          exclude_paths: exclude_paths(cfg),
+          pull_request_description: pull_request_description(cfg)
         )
       end
 
@@ -133,6 +137,11 @@ module Dependabot
         string_array(cfg&.dig(:"exclude-paths")) || []
       end
 
+      sig { params(cfg: T.nilable(T::Hash[Symbol, T.anything])).returns(T.nilable(String)) }
+      def pull_request_description(cfg)
+        string_value(cfg&.dig(:"pull-request-description"))
+      end
+
       # The methods below narrow the loosely typed, parsed-YAML config values
       # (Symbol-keyed hashes whose values are arbitrary) into the specific
       # types the config objects expect.
@@ -164,6 +173,18 @@ module Dependabot
       def string_array(value)
         case value
         when Array then value.map(&:to_s)
+        end
+      end
+
+      sig { void }
+      def validate_updates
+        @updates.each do |update|
+          desc = update[:"pull-request-description"]
+          next if desc.nil?
+
+          unless ALLOWED_PR_DESCRIPTIONS.include?(desc)
+            raise InvalidConfigError, "invalid pull-request-description: #{desc}"
+          end
         end
       end
     end

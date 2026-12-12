@@ -489,5 +489,31 @@ RSpec.describe Dependabot::PullRequestCreator do
         creator_with_group.create
       end
     end
+
+    context "with pull_request_description" do
+      subject(:creator_with_description) do
+        described_class.new(
+          source: source,
+          base_commit: base_commit,
+          dependencies: dependencies,
+          files: files,
+          credentials: credentials,
+          pull_request_description: "short"
+        )
+      end
+
+      let(:dummy_creator) { instance_double(described_class::Github) }
+
+      it "passes pull_request_description to the PullRequestCreator::MessageBuilder" do
+        allow(described_class::Github).to receive(:new).and_return(dummy_creator)
+        allow(dummy_creator).to receive(:create)
+
+        expect(described_class::MessageBuilder)
+          .to receive(:new)
+          .with(hash_including(pull_request_description: "short"))
+
+        creator_with_description.create
+      end
+    end
   end
 end

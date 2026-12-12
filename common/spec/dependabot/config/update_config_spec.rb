@@ -348,6 +348,24 @@ RSpec.describe Dependabot::Config::UpdateConfig do
     end
   end
 
+  describe "#pull_request_description" do
+    it "defaults to auto" do
+      expect(described_class.new.pull_request_description).to eq("auto")
+    end
+
+    it "accepts valid values" do
+      %w(auto short full).each do |value|
+        config = described_class.new(pull_request_description: value)
+        expect(config.pull_request_description).to eq(value)
+      end
+    end
+
+    it "raises InvalidConfigError for invalid values" do
+      expect { described_class.new(pull_request_description: "garbage") }
+        .to raise_error(Dependabot::Config::InvalidConfigError, /invalid pull-request-description/)
+    end
+  end
+
   describe ".wildcard_match?" do
     def wildcard_match?(wildcard_string, candidate_string)
       described_class.wildcard_match?(wildcard_string, candidate_string)
