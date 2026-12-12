@@ -928,6 +928,15 @@ RSpec.describe Dependabot::Bundler::UpdateChecker do
       it { is_expected.to be_falsey }
     end
 
+    context "when the latest version is a commit SHA (unpinned git dependency)" do
+      before do
+        allow(checker).to receive(:latest_version)
+          .and_return("2799d14cecc59c6a351c5cba3761c01fff9a65a7")
+      end
+
+      it { is_expected.to be(false) }
+    end
+
     context "with a latest version" do
       before do
         allow(checker).to receive(:latest_version).and_return(Dependabot::Bundler::Version.new(target_version))
