@@ -1411,7 +1411,19 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         end
 
         it "runs the provider lock command once for a successful selected-version update" do
-          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+          original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                               **kwargs|
+            if command.start_with?("terraform providers lock")
+              File.write(
+                ".terraform.lock.hcl",
+                original_lockfile.sub('version     = "3.37.0"', 'version     = "3.42.0"')
+              )
+              ""
+            else
+              original.call(command, **kwargs)
+            end
+          end
 
           updated_dependency_files
 
@@ -2517,19 +2529,30 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
       end
 
       it "uses the selected provider version without initializing the backend" do
-        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+        original_lockfile = T.must(files.find { |file| file.name == ".terraform.lock.hcl" }).content
         override_contents = nil
+        commands = []
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
                                                                                              **kwargs|
-          if command.start_with?("terraform providers lock") && File.exist?("zz_dependabot_override.tf")
-            override_contents = File.read("zz_dependabot_override.tf")
+          commands << command
+          if command.start_with?("terraform providers lock")
+            override_contents = File.read("zz_dependabot_override.tf") if File.exist?("zz_dependabot_override.tf")
+            File.write(
+              ".terraform.lock.hcl",
+              original_lockfile.sub('version     = "2.63.0"', 'version     = "2.64.0"')
+            )
+            ""
+          else
+            original.call(command, **kwargs)
           end
-          original.call(command, **kwargs)
         end
 
         updated_dependency_files
 
-        expect(override_contents).to include("= 2.64.0")
+        aggregate_failures do
+          expect(override_contents).to include("= 2.64.0")
+          expect(commands.grep(/\Aterraform init\b/)).to be_empty
+        end
       end
     end
 

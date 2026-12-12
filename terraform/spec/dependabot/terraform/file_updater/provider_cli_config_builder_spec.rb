@@ -556,6 +556,63 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
       end
     end
 
+    context "when a child module symlink resolves outside the checkout" do
+      it "does not resolve a pin or read the outside module config" do
+        Dir.mktmpdir do |root|
+          Dir.mktmpdir do |outside|
+            FileUtils.mkdir_p(File.join(root, "modules"))
+            File.symlink(outside, File.join(root, "modules/child"))
+            outside_config = File.join(outside, "versions.tf")
+            File.write(outside_config, providers_json("aws" => { "version" => "= 3.42.0" }))
+            File.write(
+              File.join(root, "main.tf"),
+              '{"module":{"child":{"source":"./modules/child"}}}'
+            )
+            File.write(
+              File.join(root, "versions.tf"),
+              providers_json(
+                "aws" => { "source" => "hashicorp/aws", "version" => "~> 3.0" }
+              )
+            )
+            allow(File).to receive(:read).and_call_original
+
+            Dir.chdir(root) do
+              expect(File).not_to receive(:read).with(outside_config)
+              expect(builder.target_provider_configuration).to be_nil
+            end
+          end
+        end
+      end
+    end
+
+    context "when a child module source escapes the checkout" do
+      it "does not resolve a pin or read the outside module config" do
+        Dir.mktmpdir do |root|
+          Dir.mktmpdir do |outside|
+            outside_config = File.join(outside, "versions.tf")
+            File.write(outside_config, providers_json("aws" => { "version" => "= 3.42.0" }))
+            source = Pathname.new(outside).relative_path_from(Pathname.new(root)).to_path
+            File.write(
+              File.join(root, "main.tf"),
+              JSON.generate("module" => { "child" => { "source" => source } })
+            )
+            File.write(
+              File.join(root, "versions.tf"),
+              providers_json(
+                "aws" => { "source" => "hashicorp/aws", "version" => "~> 3.0" }
+              )
+            )
+            allow(File).to receive(:read).and_call_original
+
+            Dir.chdir(root) do
+              expect(File).not_to receive(:read).with(outside_config)
+              expect(builder.target_provider_configuration).to be_nil
+            end
+          end
+        end
+      end
+    end
+
     context "with fetched provider overrides with an empty prefix" do
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       let(:terraform_files) do
@@ -609,6 +666,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
       end
 
       context "when the terraform block is an array" do
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
         let(:terraform_files) do
           super().tap do |files|
             T.must(files.last).content = '{"terraform":[{"required_providers":{"aws":{}}}]}'
@@ -621,6 +679,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
       end
 
       context "when the JSON cannot be parsed" do
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
         let(:terraform_files) do
           super().tap { |files| T.must(files.last).content = '{"terraform":' }
         end
@@ -631,6 +690,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
       end
 
       context "when the override has no provider declarations" do
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
         let(:terraform_files) do
           super().tap { |files| T.must(files.last).content = '{"terraform":{"required_version":">= 1.0"}}' }
         end
