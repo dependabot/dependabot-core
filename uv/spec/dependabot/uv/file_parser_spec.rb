@@ -4,6 +4,7 @@
 
 require "spec_helper"
 require "dependabot/dependency_file"
+require "dependabot/dependency_group"
 require "dependabot/source"
 require "dependabot/uv/file_parser"
 require_common_spec "file_parsers/shared_examples_for_file_parsers"
@@ -1230,6 +1231,25 @@ RSpec.describe Dependabot::Uv::FileParser do
     end
 
     context "with a uv.lock file" do
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+          .with(hash_including(function: "parse_pep621_pep735_dependencies", args: ["pyproject.toml"]))
+          .and_return([
+            {
+              "name" => "requests", "version" => nil, "markers" => nil, "file" => "pyproject.toml",
+              "requirement" => ">=2.31.0", "extras" => [], "requirement_type" => nil
+            },
+            {
+              "name" => "setuptools", "version" => nil, "markers" => nil, "file" => "pyproject.toml",
+              "requirement" => ">=42", "extras" => [], "requirement_type" => "build-system"
+            },
+            {
+              "name" => "wheel", "version" => nil, "markers" => nil, "file" => "pyproject.toml",
+              "requirement" => "*", "extras" => [], "requirement_type" => "build-system"
+            }
+          ])
+      end
+
       let(:files) { [pyproject, uv_lock] }
       let(:pyproject) do
         Dependabot::DependencyFile.new(
@@ -1244,7 +1264,11 @@ RSpec.describe Dependabot::Uv::FileParser do
         )
       end
 
-      its(:length) { is_expected.to eq(8) }
+      its(:length) { is_expected.to eq(7) }
+
+      it "does not offer the local root package as an update candidate" do
+        expect(dependencies.map(&:name)).not_to include("dependabot-uv")
+      end
 
       describe "top level dependencies" do
         subject(:dependencies) { parser.parse.select(&:top_level?) }
@@ -1268,6 +1292,86 @@ RSpec.describe Dependabot::Uv::FileParser do
             )
           end
         end
+      end
+    end
+
+    context "when lockfile entries correspond to direct extras, marker dependencies, or local packages" do
+      let(:files) { [pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "workspace-root"
+            version = "0.1.0"
+            dependencies = ["psycopg[binary]>=3", "marked-package>=1; python_version < '3.12'"]
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            requires-python = ">=3.10"
+
+            [[package]]
+            name = "workspace-root"
+            version = "0.1.0"
+            source = { virtual = "." }
+            dependencies = [{ name = "psycopg" }, { name = "marked-package" }]
+
+            [[package]]
+            name = "local-member"
+            version = "0.1.0"
+            source = { editable = "packages/member" }
+
+            [[package]]
+            name = "psycopg"
+            version = "3.2.1"
+            source = { registry = "https://pypi.org/simple" }
+
+            [[package]]
+            name = "marked-package"
+            version = "1.2.0"
+            source = { registry = "https://pypi.org/simple" }
+
+            [[package]]
+            name = "transitive-package"
+            version = "2.0.0"
+            source = { registry = "https://pypi.org/simple" }
+          TOML
+        )
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+          .with(hash_including(function: "parse_pep621_pep735_dependencies", args: ["pyproject.toml"]))
+          .and_return([
+            {
+              "name" => "psycopg", "version" => nil, "markers" => nil, "file" => "pyproject.toml",
+              "requirement" => ">=3", "extras" => ["binary"], "requirement_type" => nil
+            },
+            {
+              "name" => "marked-package", "version" => nil, "markers" => "python_version < '3.12'",
+              "file" => "pyproject.toml", "requirement" => ">=1", "extras" => [], "requirement_type" => nil
+            }
+          ])
+      end
+
+      it "keeps directness for extras, skips marked and local packages, and retains transitives" do
+        by_name = dependencies.to_h { |dependency| [dependency.name, dependency] }
+
+        expect(by_name.keys).to contain_exactly("psycopg[binary]", "transitive-package")
+        expect(by_name.fetch("psycopg[binary]")).to have_attributes(version: "3.2.1", top_level?: true)
+        expect(by_name.fetch("transitive-package").top_level?).to be(false)
+
+        indirect_group = Dependabot::DependencyGroup.new(
+          name: "uv-transitive",
+          rules: { "dependency-type" => "indirect" }
+        )
+        expect(dependencies.select { |dependency| indirect_group.contains?(dependency) }.map(&:name))
+          .to eq(["transitive-package"])
       end
     end
 

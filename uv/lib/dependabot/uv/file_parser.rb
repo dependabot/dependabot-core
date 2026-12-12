@@ -27,6 +27,7 @@ module Dependabot
 
       require_relative "file_parser/pyproject_files_parser"
       require_relative "file_parser/python_requirement_parser"
+      require_relative "file_parser/lock_file_dependency_parser"
 
       DEPENDENCY_GROUP_KEYS = T.let(
         [
@@ -54,9 +55,19 @@ module Dependabot
       sig { override.returns(T::Array[Dependency]) }
       def parse
         dependency_set = DependencySet.new
+        pyproject_dependencies = pyproject ? pyproject_file_dependencies.dependencies : []
+        lockfile_dependencies = LockFileDependencyParser.new(
+          lock_files: uv_lock_files,
+          manifest_dependencies: pyproject_dependencies
+        )
+        local_package_names = lockfile_dependencies.local_source_names
 
-        dependency_set += pyproject_file_dependencies if pyproject
-        dependency_set += uv_lock_file_dependencies
+        pyproject_dependencies.each do |dependency|
+          next if local_package_names.include?(NameNormaliser.normalise(dependency.name))
+
+          dependency_set << dependency
+        end
+        dependency_set += lockfile_dependencies.dependencies
         dependency_set += requirement_dependencies if requirement_files.any?
 
         dependency_set.dependencies
@@ -196,32 +207,9 @@ module Dependabot
       end
 
       sig { returns(DependencySet) }
-      def uv_lock_file_dependencies
-        dependency_set = DependencySet.new
-
-        uv_lock_files.each do |file|
-          LockfileDocument.from_file(file).each_dependency do |package|
-            dependency_set << Dependency.new(
-              name: normalised_name(package.name),
-              version: package.version,
-              requirements: [], # Lock files don't contain requirements
-              package_manager: "uv"
-            )
-          end
-        rescue StandardError => e
-          Dependabot.logger.warn("Error parsing uv.lock: #{e.message}")
-        end
-
-        dependency_set
-      end
-
-      sig { returns(DependencySet) }
       def pyproject_file_dependencies
         @pyproject_file_dependencies ||= T.let(
-          PyprojectFilesParser.new(
-            dependency_files:
-                                                      dependency_files
-          ).dependency_set,
+          PyprojectFilesParser.new(dependency_files: dependency_files).dependency_set,
           T.nilable(DependencySet)
         )
       end
