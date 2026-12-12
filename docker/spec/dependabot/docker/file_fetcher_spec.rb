@@ -267,6 +267,106 @@ RSpec.describe Dependabot::Docker::FileFetcher do
     end
   end
 
+  context "with Kamal deploy configs" do
+    let(:directory) { "/config" }
+    let(:url) { github_url + "repos/gocardless/bump/contents/config" }
+    let(:config_files) do
+      {
+        "deploy.yml" => fixture("kamal", "yaml", "deploy.yml"),
+        "deploy.production.yml" => fixture("kamal", "yaml", "deploy.production.yml"),
+        "database.yml" => <<~YAML
+          production:
+            adapter: postgresql
+        YAML
+      }
+    end
+
+    before do
+      stub_request(:get, url + "?ref=sha")
+        .with(headers: { "Authorization" => "token token" })
+        .to_return(
+          status: 200,
+          body: config_files.keys.map { |name| { name: name, path: "config/#{name}", type: "file" } }.to_json,
+          headers: { "content-type" => "application/json" }
+        )
+
+      config_files.each do |name, content|
+        stub_request(:get, File.join(url, "#{name}?ref=sha"))
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: {
+              name: name,
+              path: "config/#{name}",
+              type: "file",
+              content: Base64.encode64(content),
+              encoding: "base64"
+            }.to_json,
+            headers: { "content-type" => "application/json" }
+          )
+      end
+    end
+
+    it "fetches deploy.yml and its destination configs" do
+      expect(file_fetcher_instance.files.map(&:name))
+        .to match_array(%w(deploy.yml deploy.production.yml))
+    end
+
+    context "when only a destination config has the service key" do
+      let(:config_files) do
+        {
+          "deploy.yml" => <<~YAML,
+            require_destination: true
+            accessories:
+              db:
+                image: postgres:17.2
+          YAML
+          "deploy.production.yml" => <<~YAML
+            service: my-app
+            image: my-user/my-app
+          YAML
+        }
+      end
+
+      it "fetches deploy.yml and its destination configs" do
+        expect(file_fetcher_instance.files.map(&:name))
+          .to match_array(%w(deploy.yml deploy.production.yml))
+      end
+    end
+
+    context "when there is no deploy.yml" do
+      let(:config_files) do
+        super().except("deploy.yml").merge("deploy.staging.yml" => <<~YAML)
+          service: my-app-staging
+        YAML
+      end
+
+      it "raises a helpful error" do
+        expect { file_fetcher_instance.files }
+          .to raise_error(Dependabot::DependencyFileNotFound)
+      end
+    end
+
+    context "when deploy.yml is not a Kamal config" do
+      let(:config_files) do
+        super().merge("deploy.yml" => <<~YAML)
+          name: Deploy
+          on: push
+          jobs:
+            deploy:
+              runs-on: ubuntu-latest
+              container:
+                image: ruby:3.4.1
+        YAML
+      end
+
+      it "raises a helpful error" do
+        expect { file_fetcher_instance.files }
+          .to raise_error(Dependabot::DependencyFileNotFound)
+      end
+    end
+  end
+
   context "with multiple YAMLs" do
     before do
       stub_request(:get, url + "?ref=sha")

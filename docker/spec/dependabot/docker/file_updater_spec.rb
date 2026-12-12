@@ -1621,6 +1621,54 @@ RSpec.describe Dependabot::Docker::FileUpdater do
         its(:content) { is_expected.to include "kind: Pod" }
       end
     end
+
+    context "with Kamal deploy configs" do
+      let(:yaml_files) do
+        %w(deploy.yml deploy.production.yml).map do |name|
+          Dependabot::DependencyFile.new(name: name, content: fixture("kamal", "yaml", name))
+        end
+      end
+      let(:yaml_dependency) do
+        Dependabot::Dependency.new(
+          name: "postgres",
+          version: "17.4",
+          previous_version: "17.2",
+          requirements: [{ requirement: nil, groups: [], file: "deploy.yml", source: { tag: "17.4" } }],
+          previous_requirements: [{ requirement: nil, groups: [], file: "deploy.yml", source: { tag: "17.2" } }],
+          package_manager: "docker"
+        )
+      end
+
+      it "updates the accessory image in deploy.yml only" do
+        expect(updated_files.map(&:name)).to eq(%w(deploy.yml))
+        expect(updated_files.first.content)
+          .to include("image: postgres:17.4\n")
+          .and include("image: my-user/my-app\n")
+          .and include("image: ghcr.io/valkey-io/valkey:8.0.1\n")
+      end
+
+      context "when the image is in a destination config" do
+        let(:yaml_dependency) do
+          Dependabot::Dependency.new(
+            name: "cloudflare/cloudflared",
+            version: "2025.1.0",
+            previous_version: "2024.12.2",
+            requirements: [{
+              requirement: nil, groups: [], file: "deploy.production.yml", source: { tag: "2025.1.0" }
+            }],
+            previous_requirements: [{
+              requirement: nil, groups: [], file: "deploy.production.yml", source: { tag: "2024.12.2" }
+            }],
+            package_manager: "docker"
+          )
+        end
+
+        it "updates the destination config only" do
+          expect(updated_files.map(&:name)).to eq(%w(deploy.production.yml))
+          expect(updated_files.first.content).to include("image: cloudflare/cloudflared:2025.1.0\n")
+        end
+      end
+    end
   end
 
   describe "#updated_dependency_files" do

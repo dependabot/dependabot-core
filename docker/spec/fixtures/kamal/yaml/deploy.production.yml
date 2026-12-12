@@ -1,0 +1,8 @@
+servers:
+  web:
+    - 192.168.1.1
+
+accessories:
+  tunnel:
+    image: cloudflare/cloudflared:2024.12.2
+    host: 192.168.1.1
