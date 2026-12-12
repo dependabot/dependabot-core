@@ -16,6 +16,10 @@ module Dependabot
     class UpdateChecker < Dependabot::UpdateCheckers::Base
       extend T::Sig
 
+      IGNORE_RANGE_PATTERN = /\A\s*(?<operator>>=|>|<=|<)\s*(?<version>\S+)\s*\z/
+      IGNORE_NUMERIC_VERSION_PATTERN = /\A\d+(?:\.\d+)?(?:\.0)?\z/
+      LEGACY_PRERELEASE_SENTINEL_PATTERN = /\A\d+(?:\.\d+)?\.a\z/
+
       require_relative "update_checker/requirements_updater"
       require_relative "update_checker/version_resolver"
       require_relative "update_checker/xcode_version_resolver"
@@ -64,7 +68,45 @@ module Dependabot
         ).updated_requirements
       end
 
+      sig { override.returns(T::Array[String]) }
+      def ignored_versions
+        super.map { |requirement| normalize_legacy_ignore_range(requirement) }
+      end
+
       private
+
+      sig { params(requirement_string: String).returns(String) }
+      def normalize_legacy_ignore_range(requirement_string)
+        requirements = requirement_string.split(",").map(&:strip)
+        return requirement_string unless requirements.any? { |requirement| legacy_prerelease_sentinel?(requirement) }
+
+        requirements.map { |requirement| normalize_legacy_ignore_requirement(requirement) }.join(", ")
+      end
+
+      sig { params(requirement: String).returns(T::Boolean) }
+      def legacy_prerelease_sentinel?(requirement)
+        match = IGNORE_RANGE_PATTERN.match(requirement)
+        return false unless match
+
+        match[:operator] == ">=" &&
+          LEGACY_PRERELEASE_SENTINEL_PATTERN.match?(T.must(match[:version]))
+      end
+
+      sig { params(requirement: String).returns(String) }
+      def normalize_legacy_ignore_requirement(requirement)
+        match = IGNORE_RANGE_PATTERN.match(requirement)
+        return requirement unless match
+
+        operator = T.must(match[:operator])
+        version = T.must(match[:version])
+        sentinel = operator == ">=" && LEGACY_PRERELEASE_SENTINEL_PATTERN.match?(version)
+        exclusive_upper = operator == "<" && IGNORE_NUMERIC_VERSION_PATTERN.match?(version)
+        return requirement unless sentinel || exclusive_upper
+
+        release = version.delete_suffix(".a").split(".")
+        release << "0" while release.length < 3
+        "#{operator} #{release.join('.')}-0"
+      end
 
       sig { returns(T::Array[Dependabot::DependencyRequirement]) }
       def updated_xcode_requirements
