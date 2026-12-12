@@ -1,4 +1,7 @@
+using NuGet.Versioning;
+
 using NuGetUpdater.Core.Run;
+using NuGetUpdater.Core.Run.ApiModel;
 
 using Xunit;
 
@@ -6,6 +9,60 @@ namespace NuGetUpdater.Core.Test.Run;
 
 public class RunWorkerTests
 {
+    public class ResolveRootDirectories : TestBase
+    {
+        [Fact]
+        public async Task KeepsRootDirectoryMapWhenDirectoriesAreUnchanged()
+        {
+            // /app's solution includes one of /lib's projects and the other stands alone, so /lib resolves to /app as
+            // well as itself; the resolved directories are still [/app, /lib], and the handlers need the map anyway
+            using var temp = await TemporaryDirectory.CreateWithContentsAsync(
+                ("app/app.sln", """
+                    Microsoft Visual Studio Solution File, Format Version 12.00
+                    Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shared", "..\lib\shared.csproj", "{00000000-0000-0000-0000-000000000001}"
+                    EndProject
+                    """),
+                ("lib/shared.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"),
+                ("lib/standalone.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />")
+            );
+            var logger = new TestLogger();
+            var worker = new RunWorker(
+                "TEST-JOB-ID",
+                new TestApiHandler(),
+                new TestDiscoveryWorker(_ => throw new NotImplementedException()),
+                new TestAnalyzeWorker(_ => throw new NotImplementedException()),
+                new TestUpdaterWorker(_ => throw new NotImplementedException()),
+                logger);
+            var job = new Job()
+            {
+                Source = new()
+                {
+                    Provider = "github",
+                    Repo = "test/repo",
+                    Directories = ["/app", "/lib"],
+                },
+                ExistingGroupPullRequests = [
+                    new()
+                    {
+                        DependencyGroupName = "other_group",
+                        Dependencies = [
+                            new() { DependencyName = "Some.Dependency", DependencyVersion = NuGetVersion.Parse("2.0.0"), Directory = "/lib" },
+                        ]
+                    },
+                ],
+            };
+
+            var resolvedJob = await worker.ResolveRootDirectoriesAsync(job, temp.DirectoryPath);
+
+            Assert.Equal(["/app", "/lib"], resolvedJob.Source.Directories!);
+            Assert.Equal(["/app"], resolvedJob.RootDirectoriesByOriginalDirectory["/app"]);
+            Assert.Equal(["/app", "/lib"], resolvedJob.RootDirectoriesByOriginalDirectory["/lib"]);
+
+            // the shared /lib project is updated under /app, so the other group's pull request for /lib covers it
+            Assert.True(resolvedJob.IsDependencyInOtherGroupPullRequest("Some.Dependency", "/app", "test_group"));
+        }
+    }
+
     public class AddInsecureConnectionsAttribute
     {
         [Theory]

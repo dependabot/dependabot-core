@@ -6,6 +6,7 @@ using System.Text.Json.Serialization;
 using NuGet.Versioning;
 
 using NuGetUpdater.Core.Analyze;
+using NuGetUpdater.Core.Utilities;
 
 namespace NuGetUpdater.Core.Run.ApiModel;
 
@@ -42,6 +43,21 @@ public sealed record Job
     public CommitOptions? CommitMessageOptions { get; init; } = null;
     public ImmutableArray<Dictionary<string, object>>? CredentialsMetadata { get; init; } = null;
     public Cooldown? Cooldown { get; init; } = null;
+
+    /// <summary>
+    /// When root-directory resolution replaced the job's directories in <see cref="Source"/>, maps each of the job's
+    /// own directories to the root directories it resolved to. Empty when the directories weren't changed.
+    /// </summary>
+    [JsonIgnore]
+    public ImmutableDictionary<string, ImmutableArray<string>> RootDirectoriesByOriginalDirectory { get; init; } =
+        ImmutableDictionary<string, ImmutableArray<string>>.Empty;
+
+    /// <summary>
+    /// The job's own directories before root-directory resolution replaced them in <see cref="Source"/>. Empty when
+    /// the directories weren't changed.
+    /// </summary>
+    [JsonIgnore]
+    public ImmutableArray<string> DirectoriesBeforeRootResolution => [.. RootDirectoriesByOriginalDirectory.Keys];
 
     public ImmutableArray<string> GetRawDirectories()
     {
@@ -153,6 +169,70 @@ public sealed record Job
         string dependencyGroupName)
     {
         return GetExistingPullRequestForDependencies(dependencies, considerVersions, dependencyGroupName, matchGroupName: true, treatEmptyDirectoryAsWildcard: false);
+    }
+
+    /// <summary>
+    /// Finds an open pull request for the named dependency group, regardless of which dependencies or versions it
+    /// contains. A pull request whose dependencies all report a directory only counts when those directories are
+    /// within <paramref name="jobDirectories"/>; one without directory information always counts. This mirrors
+    /// <c>find_existing_group_pr</c> in the core updater.
+    /// </summary>
+    public GroupPullRequest? GetExistingGroupPullRequestForGroup(string dependencyGroupName, IEnumerable<string> jobDirectories)
+    {
+        var normalizedJobDirectories = jobDirectories
+            .Select(NormalizeDirectory)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return ExistingGroupPullRequests.FirstOrDefault(pr =>
+        {
+            // group names are case-sensitive, so `Backend` and `backend` are separate groups
+            if (!pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            if (pr.Dependencies.Any(d => d.Directory is null))
+            {
+                // older pull requests didn't record directories
+                return true;
+            }
+
+            return pr.Dependencies.All(d => normalizedJobDirectories.Contains(NormalizeDirectory(d.Directory!)));
+        });
+    }
+
+    /// <summary>
+    /// Whether an open pull request for a group other than <paramref name="dependencyGroupName"/> already updates the
+    /// dependency in <paramref name="directory"/>. A pull request dependency without a directory matches any directory.
+    /// After root-directory resolution, a pull request dependency recorded under one of the job's own directories also
+    /// matches the root directories that directory resolved to.
+    /// </summary>
+    public bool IsDependencyInOtherGroupPullRequest(string dependencyName, string directory, string dependencyGroupName)
+    {
+        var normalizedDirectory = NormalizeDirectory(directory);
+        var originalDirectoriesForThisDirectory = RootDirectoriesByOriginalDirectory
+            .Where(kvp => kvp.Value.Any(root => NormalizeDirectory(root).Equals(normalizedDirectory, StringComparison.OrdinalIgnoreCase)))
+            .Select(kvp => NormalizeDirectory(kvp.Key))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return ExistingGroupPullRequests
+            .Where(pr => !pr.DependencyGroupName.Equals(dependencyGroupName, StringComparison.Ordinal))
+            .SelectMany(pr => pr.Dependencies)
+            .Any(d => d.DependencyName.Equals(dependencyName, StringComparison.OrdinalIgnoreCase) &&
+                (d.Directory is null ||
+                 NormalizeDirectory(d.Directory).Equals(normalizedDirectory, StringComparison.OrdinalIgnoreCase) ||
+                 originalDirectoriesForThisDirectory.Contains(NormalizeDirectory(d.Directory))));
+    }
+
+    // `/`, `/.` and `src/../` all name the repository root, so `.` and `..` segments are resolved before comparing.
+    // Directories are compared case-insensitively, as `GetAllDirectories` and discovery match them.
+    private static string NormalizeDirectory(string directory)
+    {
+        var normalized = directory.Replace('\\', '/').NormalizeUnixPathParts();
+        if (!normalized.StartsWith('/'))
+        {
+            normalized = $"/{normalized}";
+        }
+
+        return normalized;
     }
 
     private Tuple<string?, ImmutableArray<PullRequestDependency>>? GetExistingPullRequestForDependencies(
