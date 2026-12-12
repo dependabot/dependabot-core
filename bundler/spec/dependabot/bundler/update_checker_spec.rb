@@ -962,6 +962,34 @@ RSpec.describe Dependabot::Bundler::UpdateChecker do
     end
   end
 
+  describe "#can_update? with full unlock for a git-sourced dependency" do
+    let(:dependency_files) { bundler_project_dependency_files("git_source_with_version_gemfile") }
+    let(:dependency_name) { "dependabot-test-ruby-package" }
+    let(:current_version) { "81073f9462f228c6894e3e384d0718def310d99f" }
+    let(:requirements) do
+      [{
+        file: "Gemfile",
+        requirement: "~> 1.0.0",
+        groups: [:default],
+        source: {
+          type: "git",
+          url: "https://github.com/dependabot-fixtures/dependabot-test-ruby-package",
+          branch: "master",
+          ref: "master"
+        }
+      }]
+    end
+
+    before do
+      allow(checker).to receive(:latest_version).and_return("a1b78a929dac93a52f08db4f2847d76d6cfe39bd")
+    end
+
+    it "returns false instead of raising a TypeError when latest_version is a commit SHA" do
+      expect(Dependabot::Bundler::UpdateChecker::ForceUpdater).not_to receive(:new)
+      expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+    end
+  end
+
   # Regression for a lockfile whose CHECKSUMS entry for an unrelated gem
   # (statesman) doesn't match what the registry serves. Bundler refuses to
   # resolve, so every update fails. It used to surface as an unknown error on
