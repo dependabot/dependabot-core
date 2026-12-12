@@ -21,21 +21,25 @@ module Dependabot
             dependency: Dependabot::Dependency,
             credentials: T::Array[Dependabot::Credential],
             ignored_versions: T::Array[String],
-            raise_on_ignored: T::Boolean
+            raise_on_ignored: T::Boolean,
+            git_helper: T.nilable(Dependabot::PreCommit::Helpers::Githelper)
           ).void
         end
         def initialize(
           dependency:,
           credentials:,
           ignored_versions: [],
-          raise_on_ignored: false
+          raise_on_ignored: false,
+          git_helper: nil
         )
           @dependency = dependency
           @credentials = credentials
           @raise_on_ignored = raise_on_ignored
           @ignored_versions = ignored_versions
 
-          @git_helper = T.let(git_helper, Dependabot::PreCommit::Helpers::Githelper)
+          # Callers can pass their own helper so both share one GitCommitChecker
+          # and therefore one GitHub releases fetch.
+          @git_helper = T.let(git_helper || build_git_helper, Dependabot::PreCommit::Helpers::Githelper)
         end
 
         sig { returns(Dependabot::Dependency) }
@@ -265,11 +269,11 @@ module Dependabot
 
         sig { returns(Dependabot::GitCommitChecker) }
         def git_commit_checker
-          @git_commit_checker ||= T.let(git_helper.git_commit_checker, T.nilable(Dependabot::GitCommitChecker))
+          @git_commit_checker ||= T.let(@git_helper.git_commit_checker, T.nilable(Dependabot::GitCommitChecker))
         end
 
         sig { returns(Dependabot::PreCommit::Helpers::Githelper) }
-        def git_helper
+        def build_git_helper
           Helpers::Githelper.new(
             dependency: dependency,
             credentials: credentials,

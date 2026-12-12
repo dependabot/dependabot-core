@@ -34,7 +34,8 @@ module Dependabot
             ignored_versions: T::Array[String],
             raise_on_ignored: T::Boolean,
             security_advisories: T::Array[Dependabot::SecurityAdvisory],
-            git_metadata_fetcher: T.nilable(Dependabot::GitMetadataFetcher)
+            git_metadata_fetcher: T.nilable(Dependabot::GitMetadataFetcher),
+            git_helper: T.nilable(Dependabot::GithubActions::Helpers::Githelper)
           ).void
         end
         def initialize(
@@ -43,7 +44,8 @@ module Dependabot
           ignored_versions: [],
           raise_on_ignored: false,
           security_advisories: [],
-          git_metadata_fetcher: nil
+          git_metadata_fetcher: nil,
+          git_helper: nil
         )
           @dependency = dependency
           @credentials = credentials
@@ -52,7 +54,9 @@ module Dependabot
           @security_advisories = security_advisories
           @git_metadata_fetcher = git_metadata_fetcher
 
-          @git_helper = T.let(git_helper, Dependabot::GithubActions::Helpers::Githelper)
+          # Callers can pass their own helper so both share one GitCommitChecker
+          # and therefore one GitHub releases fetch.
+          @git_helper = T.let(git_helper || build_git_helper, Dependabot::GithubActions::Helpers::Githelper)
         end
 
         sig { returns(Dependabot::Dependency) }
@@ -272,7 +276,7 @@ module Dependabot
         end
 
         sig { returns(Dependabot::GithubActions::Helpers::Githelper) }
-        def git_helper
+        def build_git_helper
           Helpers::Githelper.new(
             dependency: dependency,
             credentials: credentials,

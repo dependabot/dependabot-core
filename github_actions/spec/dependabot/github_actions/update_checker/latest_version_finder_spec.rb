@@ -786,5 +786,17 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker::LatestVersionFinder do
       expect(finder.github_releases_lookup).to be(git_commit_checker.github_releases_lookup)
       expect(Dependabot::Clients::GithubWithRetries).to have_received(:for_source).once
     end
+
+    it "shares one GitHub releases fetch with the package details fetcher's prerelease check" do
+      releases_url = "https://api.github.com/repos/actions/setup-node/releases?per_page=100"
+      stub_request(:get, releases_url)
+        .to_return(status: 200, body: [].to_json, headers: { "Content-Type" => "application/json" })
+
+      # Picking the latest tag runs the GitHub prerelease check for each tag
+      finder.latest_version_tag
+      finder.github_release_published_at("v1.0.0")
+
+      expect(WebMock).to have_requested(:get, releases_url).once
+    end
   end
 end

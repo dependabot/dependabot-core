@@ -163,7 +163,8 @@ module Dependabot
                           ignored_versions: ignored_versions,
                           raise_on_ignored: raise_on_ignored,
                           security_advisories: security_advisories,
-                          git_metadata_fetcher: @git_metadata_fetcher
+                          git_metadata_fetcher: @git_metadata_fetcher,
+                          git_helper: @git_helper
                         ),
             T.nilable(Dependabot::GithubActions::Package::PackageDetailsFetcher)
           )
