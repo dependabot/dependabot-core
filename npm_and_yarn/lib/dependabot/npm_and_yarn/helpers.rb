@@ -514,6 +514,34 @@ module Dependabot
         (env || {}).merge("PATH" => path, "DEPENDABOT_PROJECT_NODE" => File.join(directory, "node"))
       end
 
+      # The globally installed npm only runs on the Node ranges below (keep in sync with NPM_VERSION in the
+      # Dockerfile). A project Node outside them cannot run plain `npm`, so fall back to the default Node.
+      NPM_SUPPORTED_NODE_RANGES = T.let(
+        [
+          [Gem::Version.new("22.22.2"), Gem::Version.new("23")],
+          [Gem::Version.new("24.15.0"), Gem::Version.new("25")],
+          [Gem::Version.new("26"), nil]
+        ].freeze,
+        T::Array[[Gem::Version, T.nilable(Gem::Version)]]
+      )
+
+      sig { params(env: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
+      def self.plain_npm_env(env = nil)
+        project_env = node_env(env)
+        project_node = project_env&.fetch("DEPENDABOT_PROJECT_NODE", nil)
+        version = project_node && File.basename(File.dirname(project_node, 2)).delete_prefix("v")
+        return project_env unless version&.match?(/\A\d+\.\d+\.\d+\z/)
+
+        node_version = Gem::Version.new(version)
+        supported = NPM_SUPPORTED_NODE_RANGES.any? do |min, max|
+          node_version >= min && (max.nil? || node_version < max)
+        end
+        return project_env if supported
+
+        Dependabot.logger.info("Node.js #{version} is not supported by npm; running npm with the default Node.js")
+        env
+      end
+
       sig { returns(T.nilable(NodeVersionManager)) }
       def self.node_version_manager
         return unless ENV.key?("NVM_DIR")
@@ -813,7 +841,7 @@ module Dependabot
               "#{NpmPackageManager::NAME} #{command}",
               fingerprint: "#{NpmPackageManager::NAME} #{fingerprint || command}",
               output_observer: ->(output) { command_observer(output) },
-              env: node_env(env)
+              env: plain_npm_env(env)
             )
           end
         end
