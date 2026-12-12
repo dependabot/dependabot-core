@@ -23,6 +23,8 @@ module Dependabot
       WRAPPER_PROPERTIES_RELATIVE = ".mvn/wrapper/maven-wrapper.properties"
       WRAPPER_JAR_RELATIVE        = ".mvn/wrapper/maven-wrapper.jar"
       WRAPPER_DOWNLOADER_RELATIVE = ".mvn/wrapper/MavenWrapperDownloader.java"
+      MAVEN_CONFIG_RELATIVE       = ".mvn/maven.config"
+      GLOBAL_SETTINGS_OPTIONS = %w(--global-settings -gs).freeze
 
       WRAPPER_UNIX_SCRIPTS    = %w(mvnw mvnwDebug).freeze
       WRAPPER_WINDOWS_SCRIPTS = %w(mvnw.cmd mvnwDebug.cmd).freeze
@@ -70,6 +72,7 @@ module Dependabot
         return [] unless properties
 
         files = T.let([properties], T::Array[DependencyFile])
+        files.concat(maven_config_files_for_dir(dir))
         WRAPPER_ALL_SCRIPTS.each do |script|
           script_path = dir == "." ? script : File.join(dir, script)
           f = fetch_file_if_present(script_path)
@@ -83,6 +86,84 @@ module Dependabot
         files + fetch_wrapper_artifact_files(dir, dist_type)
       rescue Dependabot::DependencyFileNotFound
         []
+      end
+
+      sig { params(dir: String).returns(T::Array[DependencyFile]) }
+      def maven_config_files_for_dir(dir)
+        config_path = File.join(dir, MAVEN_CONFIG_RELATIVE).delete_prefix("./")
+        config = fetch_maven_support_file(config_path)
+        return [] unless config
+
+        [config] + global_settings_files_for_dir(dir, config)
+      end
+
+      sig { params(dir: String, config: DependencyFile).returns(T::Array[DependencyFile]) }
+      def global_settings_files_for_dir(dir, config)
+        content = config.content
+        return [] unless content
+
+        global_settings_paths(content).filter_map do |path|
+          fetch_relative_support_file(dir, path)
+        end
+      end
+
+      sig { params(content: String).returns(T::Array[String]) }
+      def global_settings_paths(content)
+        args = content.lines.map(&:strip).reject { |line| line.empty? || line.start_with?("#") }
+        args.each_with_index.filter_map do |arg, index|
+          global_settings_path(arg, args[index + 1])
+        end
+      end
+
+      sig { params(arg: String, next_arg: T.nilable(String)).returns(T.nilable(String)) }
+      def global_settings_path(arg, next_arg)
+        if GLOBAL_SETTINGS_OPTIONS.include?(arg)
+          next_arg
+        elsif arg.start_with?("--global-settings=")
+          arg.delete_prefix("--global-settings=")
+        elsif arg.start_with?("-gs=")
+          arg.delete_prefix("-gs=")
+        elsif arg.start_with?("-gs")
+          arg.delete_prefix("-gs")
+        end
+      end
+
+      sig { params(dir: String, path: String).returns(T.nilable(DependencyFile)) }
+      def fetch_relative_support_file(dir, path)
+        return if path.start_with?("-") || Pathname.new(path).absolute?
+
+        support_path = Pathname.new(File.join(dir, path)).cleanpath.to_path
+
+        fetch_maven_support_file(support_path)
+      end
+
+      sig { params(path: String).returns(T.nilable(DependencyFile)) }
+      def fetch_maven_support_file(path)
+        return unless maven_support_file_within_repo?(path)
+
+        fetch_support_file(path)
+      end
+
+      sig { params(path: String).returns(T::Boolean) }
+      def maven_support_file_within_repo?(path)
+        relative_directory = directory.delete_prefix("/")
+        relative_directory = "." if relative_directory.empty?
+        repository_relative_path = Pathname.new(
+          File.join(relative_directory, path)
+        ).cleanpath.to_path
+        return false if repository_relative_path == ".." || repository_relative_path.start_with?("../")
+        return true unless repo_contents_path
+
+        repo_root = File.realpath(clone_repo_contents)
+        repo_path = File.join(repo_root, repository_relative_path)
+        real_path = File.realpath(repo_path)
+        return false unless File.file?(real_path)
+
+        real_path == repo_root || real_path.start_with?("#{repo_root}#{File::SEPARATOR}")
+      rescue Errno::ENOENT
+        true
+      rescue Errno::ELOOP, Errno::ENOTDIR
+        false
       end
 
       sig { params(dir: String, dist_type: String).returns(T::Array[DependencyFile]) }

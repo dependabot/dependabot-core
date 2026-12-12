@@ -1538,6 +1538,25 @@ RSpec.describe Dependabot::Maven::FileParser do
 
           expect(properties).to contain_exactly("distributionUrl", "wrapperUrl")
         end
+
+        context "with a global settings support file" do
+          let(:settings_file) do
+            Dependabot::DependencyFile.new(
+              name: ".mvn/global-settings.xml",
+              content: "<settings/>",
+              support_file: true
+            )
+          end
+          let(:files) { [pom, wrapper_file, settings_file] }
+
+          it "does not pass global settings to the Maven dependency parser" do
+            dependencies
+
+            expect(Dependabot::Maven::FileParser::MavenDependencyParser)
+              .to have_received(:build_dependency_set)
+              .with([pom], credentials: anything)
+          end
+        end
       end
 
       context "when the maven_wrapper_updater experiment is disabled" do
