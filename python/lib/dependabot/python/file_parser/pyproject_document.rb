@@ -106,22 +106,25 @@ module Dependabot
           const :description, T.nilable(String), default: nil
         end
 
-        sig { params(data: PyprojectValueParser::ObjectHash).void }
-        def initialize(data)
+        DEFAULT_PATH = "pyproject.toml"
+
+        sig { params(data: PyprojectValueParser::ObjectHash, path: String).void }
+        def initialize(data, path: DEFAULT_PATH)
           @data = data
+          @path = path
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(PyprojectDocument) }
         def self.from_file(file)
-          from_content(T.must(file.content))
+          from_content(T.must(file.content), path: file.path)
         rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
           raise Dependabot::DependencyFileNotParseable, file.path
         end
 
-        sig { params(content: String).returns(PyprojectDocument) }
-        def self.from_content(content)
+        sig { params(content: String, path: String).returns(PyprojectDocument) }
+        def self.from_content(content, path: DEFAULT_PATH)
           parsed = T.cast(TomlRB.parse(content), Object)
-          new(PyprojectValueParser.object_hash(parsed, "pyproject.toml"))
+          new(PyprojectValueParser.object_hash(parsed, "pyproject.toml"), path: path)
         end
 
         POETRY_BUILD_BACKEND_PREFIX = "poetry.core"
@@ -186,6 +189,8 @@ module Dependabot
           return {} if value.nil?
 
           PyprojectValueParser.poetry_dependency_map(value, "tool.poetry.#{type}")
+        rescue TypeError => e
+          raise Dependabot::DependencyFileNotParseable.new(@path, e.message)
         end
 
         sig { returns(T::Hash[String, PoetryDependencyMap]) }
@@ -207,6 +212,8 @@ module Dependabot
               "tool.poetry.group.#{name}.dependencies"
             )
           end
+        rescue TypeError => e
+          raise Dependabot::DependencyFileNotParseable.new(@path, e.message)
         end
 
         sig { returns(T::Array[String]) }

@@ -156,9 +156,46 @@ RSpec.describe Dependabot::Python::FileParser::PyprojectDocument do
       TOML
     end
 
-    it "raises an explicit type error" do
+    it "raises a parse error with the contextual message" do
       expect { document.poetry_dependencies("dependencies") }
-        .to raise_error(TypeError, "Poetry dependency requests must be a string, object, or array")
+        .to raise_error(Dependabot::DependencyFileNotParseable) do |error|
+          expect(error.message).to eq("Poetry dependency requests must be a string, object, or array")
+          expect(error.file_path).to eq("/pyproject.toml")
+        end
+    end
+  end
+
+  context "with a Poetry dependencies section that is not a table" do
+    let(:file) do
+      Dependabot::DependencyFile.new(name: "pyproject.toml", content: content, directory: "/backend")
+    end
+    let(:content) do
+      <<~TOML
+        [tool.poetry]
+        dependencies = ["requests"]
+      TOML
+    end
+
+    it "raises a parse error for the file" do
+      expect { document.poetry_dependencies("dependencies") }
+        .to raise_error(Dependabot::DependencyFileNotParseable) do |error|
+          expect(error.message).to eq("tool.poetry.dependencies must be an object")
+          expect(error.file_path).to eq("/backend/pyproject.toml")
+        end
+    end
+  end
+
+  context "with a Poetry group dependencies section that is not a table" do
+    let(:content) do
+      <<~TOML
+        [tool.poetry.group.dev]
+        dependencies = ["pytest"]
+      TOML
+    end
+
+    it "raises a parse error" do
+      expect { document.poetry_groups }
+        .to raise_error(Dependabot::DependencyFileNotParseable, "tool.poetry.group.dev.dependencies must be an object")
     end
   end
 
