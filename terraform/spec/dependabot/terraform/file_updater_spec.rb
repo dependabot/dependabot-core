@@ -1541,8 +1541,9 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             File.write(File.join(path, "main.tf"), %(module "child" { source = "./modules/child" }))
             child_path = File.join(path, "modules/child")
             FileUtils.mkdir_p(child_path)
-            File.write(File.join(child_path, "versions.tf"), nested_provider_file.content)
-            system("git", "-C", path, "add", "main.tf", "modules/child/versions.tf")
+            child_config = File.join(child_path, File.basename(nested_provider_file.name))
+            File.write(child_config, nested_provider_file.content)
+            system("git", "-C", path, "add", "main.tf", child_config)
             system(
               "git",
               "-C",
@@ -1605,6 +1606,39 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             end
 
             it "retains the child module's exact constraint in the lockfile" do
+              actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+              expect(actual_lockfile.content).to include(<<~LOCK)
+                provider "registry.terraform.io/hashicorp/aws" {
+                  version     = "3.42.0"
+                  constraints = "~> 3.0, 3.42.0"
+              LOCK
+            end
+          end
+
+          context "when a child JSON config requires the selected version exactly" do
+            let(:versions_tf_override) do
+              base_versions_tf.sub(">= 3.37.0, < 3.46.0", "~> 3.0")
+            end
+            let(:nested_provider_file) do
+              Dependabot::DependencyFile.new(
+                name: "modules/child/versions.tf.json",
+                content: <<~JSON
+                  {
+                    "terraform": {
+                      "required_providers": {
+                        "cloud": {
+                          "source": "hashicorp/aws",
+                          "version": "= 3.42.0"
+                        }
+                      }
+                    }
+                  }
+                JSON
+              )
+            end
+
+            it "retains the combined constraints in the lockfile" do
               actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
 
               expect(actual_lockfile.content).to include(<<~LOCK)
