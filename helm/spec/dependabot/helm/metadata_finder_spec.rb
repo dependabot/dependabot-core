@@ -113,6 +113,12 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
       .to include("Release notes for 0.181.0", "Release notes for 0.182.0")
   end
 
+  it "checks repository visibility only once when looking up release notes" do
+    expect(finder.releases_text).to include("Release notes for 0.182.0")
+    expect(a_request(:get, "https://api.github.com/repos/open-telemetry/opentelemetry-helm-charts"))
+      .to have_been_made.once
+  end
+
   context "when the source URL points to a directory in a GitHub repository" do
     let(:trailing_slash) { "" }
     let(:index_body) do

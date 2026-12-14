@@ -67,6 +67,15 @@ module Dependabot
         nil
       end
 
+      sig { params(candidate: Dependabot::Source).returns(T::Boolean) }
+      def public_repository?(candidate)
+        @repository_visibility ||= T.let({}, T.nilable(T::Hash[[String, String, String], T::Boolean]))
+        key = [candidate.provider, candidate.hostname, candidate.repo]
+        return T.must(@repository_visibility[key]) if @repository_visibility.key?(key)
+
+        @repository_visibility[key] = super
+      end
+
       sig { override.returns(T::Boolean) }
       def source_from_package_metadata?
         dependency.requirements.any? do |requirement|
