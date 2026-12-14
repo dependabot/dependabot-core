@@ -2,5 +2,5 @@
 # frozen_string_literal: true
 
 module Dependabot
-  VERSION = "0.408.0"
+  VERSION = "0.409.0"
 end
