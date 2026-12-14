@@ -125,6 +125,17 @@ module Dependabot
       NPM_V6 = 6
       NPM_DEFAULT_VERSION = NPM_V12
 
+      # Node.js ranges (inclusive minimum, exclusive maximum) supported by each npm major, newest first.
+      # Taken from the `engines.node` field of each npm release line.
+      NPM_NODE_SUPPORT = T.let(
+        {
+          NPM_V12 => [["22.22.2", "23"], ["24.15.0", "25"], ["26.0.0", nil]],
+          NPM_V11 => [["20.17.0", "21"], ["22.9.0", nil]],
+          NPM_V10 => [["18.17.0", "19"], ["20.5.0", nil]]
+        }.freeze,
+        T::Hash[Integer, T::Array[[String, T.nilable(String)]]]
+      )
+
       # Minimum npm version that supports the `--min-release-age` CLI flag.
       NPM_MINIMUM_RELEASE_AGE_VERSION = "11.10.0"
 
@@ -363,9 +374,27 @@ module Dependabot
       def self.npm_version_numeric(lockfile)
         detected_npm_version = detect_npm_version(lockfile)
 
-        return NPM_DEFAULT_VERSION if detected_npm_version.nil? || detected_npm_version == NPM_V6
+        detected_npm_version = NPM_DEFAULT_VERSION if detected_npm_version.nil? || detected_npm_version == NPM_V6
 
-        detected_npm_version
+        cap_npm_version_for_node(detected_npm_version)
+      end
+
+      # Avoids selecting an npm major that does not run on the Node.js version used for the job.
+      sig { params(npm_version: Integer).returns(Integer) }
+      def self.cap_npm_version_for_node(npm_version)
+        return npm_version if npm_version < NPM_V10
+
+        raw_node_version = node_version
+        return npm_version unless raw_node_version && Dependabot::Version.correct?(raw_node_version)
+
+        node = Dependabot::Version.new(raw_node_version)
+        supported = NPM_NODE_SUPPORT.select { |major, _| major <= npm_version }.find do |_, ranges|
+          ranges.any? do |min, max|
+            node >= Dependabot::Version.new(min) && (max.nil? || node < Dependabot::Version.new(max))
+          end
+        end
+
+        supported ? supported.first : NPM_V8
       end
 
       sig { params(lockfile: T.nilable(DependencyFile)).returns(T.nilable(Integer)) }

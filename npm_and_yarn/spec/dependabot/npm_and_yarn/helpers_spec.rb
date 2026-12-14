@@ -552,6 +552,8 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
   describe "::npm_version_numeric" do
     context "with a package-lock.json" do
+      before { allow(described_class).to receive(:node_version).and_return(nil) }
+
       it "returns 12 for lockfileVersion 3" do
         lockfile = Dependabot::DependencyFile.new(
           name: "package-lock.json",
@@ -575,6 +577,28 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         )
         # npm_version_numeric returns NPM_DEFAULT_VERSION (12) for lockfileVersion 1 (npm 6)
         expect(described_class.npm_version_numeric(lockfile)).to eq(12)
+      end
+
+      context "when the Node.js version is known" do
+        let(:lockfile) do
+          Dependabot::DependencyFile.new(name: "package-lock.json", content: '{"lockfileVersion": 3}')
+        end
+
+        {
+          "18.17.1" => 10, "18.20.8" => 10, "20.10.0" => 10, "20.18.0" => 11, "22.8.0" => 10,
+          "22.12.0" => 11, "22.22.2" => 12, "24.15.0" => 12, "24.14.0" => 11, "26.0.0" => 12,
+          "16.20.0" => 8
+        }.each do |node, npm|
+          it "selects npm #{npm} for Node.js #{node}" do
+            allow(described_class).to receive(:node_version).and_return(node)
+            expect(described_class.npm_version_numeric(lockfile)).to eq(npm)
+          end
+        end
+
+        it "caps the default version when there is no lockfile" do
+          allow(described_class).to receive(:node_version).and_return("18.17.1")
+          expect(described_class.npm_version_numeric(nil)).to eq(10)
+        end
       end
     end
   end
