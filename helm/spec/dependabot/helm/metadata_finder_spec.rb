@@ -213,6 +213,49 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
     end
   end
 
+  context "when a malformed GitHub URL could trigger enterprise detection" do
+    let(:index_body) do
+      {
+        "entries" => {
+          "opentelemetry-collector" => [{
+            "version" => chart_version,
+            "sources" => [
+              malformed_source_url,
+              "https://github.com/open-telemetry/opentelemetry-helm-charts"
+            ]
+          }]
+        }
+      }.to_yaml
+    end
+
+    before do
+      allow(Excon).to receive(:get)
+        .with(a_string_matching(%r{\Ahttps://[^/]+/status\z}))
+        .and_return(Excon::Response.new(status: 404, body: ""))
+    end
+
+    shared_examples "a malformed source URL" do
+      it "skips it without probing a host and uses the valid GitHub source" do
+        expect(finder.source_url)
+          .to eq("https://github.com/open-telemetry/opentelemetry-helm-charts")
+        expect(Excon).not_to have_received(:get)
+          .with(a_string_matching(%r{\Ahttps://(?!github\.com/)[^/]+/status\z}))
+      end
+    end
+
+    context "with a double slash after github.com" do
+      let(:malformed_source_url) { "https://github.com//attacker.example/a/b/" }
+
+      it_behaves_like "a malformed source URL"
+    end
+
+    context "with a query URL pointing at another host" do
+      let(:malformed_source_url) { "https://github.com/?next=https://internal.example/org/repo" }
+
+      it_behaves_like "a malformed source URL"
+    end
+  end
+
   context "when a prerelease and stable version normalize to the same version" do
     let(:chart_version) { "1.5.0" }
     let(:previous_chart_version) { "1.4.0" }

@@ -56,7 +56,10 @@ module Dependabot
 
         path = T.must(uri.path)
         uri.path = "#{path}/" unless path.end_with?("/")
-        source = Dependabot::Source.from_url(T.cast(uri.to_s, String))
+        source_url = T.cast(uri.to_s, String)
+        return unless source_url.match?(Dependabot::Source::GITHUB_SOURCE)
+
+        source = Dependabot::Source.from_url(source_url)
         return unless source
         return unless source.provider == "github" && source.hostname == "github.com"
         return unless public_repository?(source)
