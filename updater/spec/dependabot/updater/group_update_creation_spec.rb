@@ -1260,7 +1260,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     # a minimal Cargo::Version.update_type with cargo's pre-1.0 rule (a 0.x
     # minor bump is a major update) so the classification stays meaningful.
     let(:cargo_version_stub) do
-      Class.new do
+      Class.new(Dependabot::Version) do
         def self.update_type(from_version, to_version)
           from = Gem::Version.new(from_version.to_s).segments
           to = Gem::Version.new(to_version.to_s).segments
@@ -1273,8 +1273,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
 
     before do
-      stub_const("Dependabot::Cargo::Version", cargo_version_stub)
-      allow(Dependabot::Utils).to receive(:version_class_for_package_manager).and_return(Dependabot::Version)
+      allow(Dependabot::Utils).to receive(:version_class_for_package_manager).and_return(cargo_version_stub)
       allow(job).to receive(:package_manager).and_return("cargo")
       allow(test_instance).to receive_messages(
         update_checker_for: checker,

@@ -94,6 +94,19 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
       ).to be true
     end
 
+    it "assigns patternless dependencies to only the first matching group" do
+      first_group = Dependabot::DependencyGroup.new(name: "first", rules: {})
+      second_group = Dependabot::DependencyGroup.new(name: "second", rules: {})
+      first_group.dependencies << dependency
+      checker = proc { |group, dep, _dir| group.contains?(dep) }
+
+      expect(
+        calculator.find_most_specific_group_name(
+          second_group, dependency, [first_group, second_group], checker, directory, update_type: "minor"
+        )
+      ).to eq("first")
+    end
+
     context "when current group has universal wildcard pattern" do
       it "returns true when dependency belongs to more specific pattern group" do
         result = calculator.dependency_belongs_to_more_specific_group?(
@@ -625,6 +638,21 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
 
         expect(result).to be true
       end
+
+      it "uses the refreshed dependency directory before the current directory" do
+        patternless_group.dependencies << parsed_dependency
+
+        result = calculator.dependency_belongs_to_more_specific_group?(
+          wildcard_group,
+          refreshed_dependency,
+          [patternless_group, wildcard_group],
+          contains_checker,
+          "/another-directory",
+          update_type: "minor"
+        )
+
+        expect(result).to be true
+      end
     end
 
     context "when a generated name subgroup overlaps a patternless group" do
@@ -695,6 +723,23 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
             update_type: "minor"
           )
         ).to be false
+      end
+
+      it "does not let a patternless member outrank a matching pattern" do
+        wildcard_group = Dependabot::DependencyGroup.new(name: "all", rules: { "patterns" => ["*"] })
+        exact_group = Dependabot::DependencyGroup.new(name: "exact", rules: { "patterns" => ["example"] })
+        catch_all_group.dependencies << updated_dependency
+
+        owner_name = calculator.find_most_specific_group_name(
+          wildcard_group,
+          updated_dependency,
+          [wildcard_group, catch_all_group, exact_group],
+          contains_checker,
+          "/api",
+          update_type: "minor"
+        )
+
+        expect(owner_name).to eq("exact")
       end
     end
   end

@@ -339,6 +339,51 @@ RSpec.describe Dependabot::Updater::Operations::GroupUpdateAllVersions do
         expect(mock_create_group_update).to have_received(:perform)
       end
 
+      context "when a wildcard group precedes a minor-only exact group" do
+        let(:job_definition) do
+          job_definition_fixture("bundler/version_updates/pull_request_simple").tap do |definition|
+            definition["job"]["dependency-groups"] = [
+              { "name" => "all", "rules" => { "patterns" => ["*"] } },
+              {
+                "name" => "dummy-pkg-a-minor",
+                "rules" => { "patterns" => ["dummy-pkg-a"], "update-types" => ["minor"] }
+              }
+            ]
+          end
+        end
+
+        let(:dependency_files) { original_bundler_files(fixture: "bundler_simple") }
+        let(:checker) do
+          instance_double(
+            Dependabot::UpdateCheckers::Base,
+            dependency: dependency,
+            latest_version: "2.1.0",
+            up_to_date?: false,
+            requirements_unlocked_or_can_be?: false,
+            can_update?: false,
+            respond_to?: false
+          )
+        end
+
+        before do
+          allow(checker).to receive(:respond_to?).with(:latest_version).and_return(true)
+          allow(dependency_snapshot).to receive(:groups).and_call_original
+          allow(dependency_snapshot).to receive(:dependencies).and_call_original
+          allow(dependency_snapshot).to receive(:ungrouped_dependencies).and_call_original
+          allow(dependency_snapshot).to receive(:mark_group_handled).and_call_original
+          allow(Dependabot::Updater::Operations::CreateGroupUpdatePullRequest)
+            .to receive(:new).and_call_original
+          allow(Dependabot::Bundler::UpdateChecker).to receive(:new).and_return(checker)
+        end
+
+        it "lets the exact group check the dependency after the wildcard group" do
+          perform
+
+          expect(Dependabot::Bundler::UpdateChecker).to have_received(:new)
+            .with(hash_including(dependency_group: have_attributes(name: "dummy-pkg-a-minor"))).once
+        end
+      end
+
       context "when PR already exists for dependency group" do
         before do
           allow(job).to receive(:existing_group_pull_requests).and_return(

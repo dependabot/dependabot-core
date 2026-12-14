@@ -390,6 +390,30 @@ RSpec.describe Dependabot::DependencyGroupEngine do
         expect(dependency_group_engine.find_group(name: "per-dependency/@aws-sdk/client-dynamodb").dependencies)
           .to eq([aws_dependency])
       end
+
+      context "when a patternless group has already been assigned a dependency" do
+        let(:dependency_groups_config) do
+          [
+            {
+              "name" => "per-dependency",
+              "rules" => {
+                "group-by" => "dependency-name",
+                "patterns" => ["*"],
+                "update-types" => ["major"]
+              }
+            },
+            { "name" => "catch-all", "rules" => {} }
+          ]
+        end
+
+        it "still creates a more specific dependency-name subgroup" do
+          dependency_group_engine.assign_to_groups!(dependencies: [dummy_pkg_a])
+
+          subgroup = dependency_group_engine.find_group(name: "per-dependency/dummy-pkg-a")
+          expect(subgroup).not_to be_nil
+          expect(subgroup.dependencies).to eq([dummy_pkg_a])
+        end
+      end
     end
 
     context "with competing dependency-name groups" do

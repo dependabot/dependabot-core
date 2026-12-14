@@ -6,6 +6,7 @@ require "sorbet-runtime"
 require "dependabot/dependency"
 require "dependabot/dependency_group"
 require "dependabot/utils"
+require "dependabot/updater/update_type_helper"
 
 module Dependabot
   class Updater
@@ -19,10 +20,40 @@ module Dependabot
     # the ecosystems that need it, since it is an expensive operation.
     class SemverGroupingRules
       extend T::Sig
+      include UpdateTypeHelper
 
       sig { params(job: Dependabot::Job).void }
       def initialize(job:)
         @job = job
+      end
+
+      sig do
+        params(
+          dependency: Dependabot::Dependency,
+          checker: Dependabot::UpdateCheckers::Base
+        ).returns(T.nilable(String))
+      end
+      def update_type_for(dependency, checker)
+        latest_version = latest_version_for(checker)
+        return unless latest_version
+
+        if job.package_manager == "cargo"
+          return if dependency.metadata[:all_versions].is_a?(Array)
+
+          version_class = Dependabot::Utils.version_class_for_package_manager("cargo")
+          return version_class.update_type(dependency.version.to_s, latest_version.to_s)
+        end
+
+        version_class = version_class_for(dependency)
+        return unless version_class
+
+        update_type = update_type_from_class(version_class, dependency.version.to_s, latest_version.to_s)
+        return update_type if update_type
+
+        versions = build_versions(version_class, dependency.version.to_s, latest_version.to_s)
+        return unless versions
+
+        classify_semver_update(*versions)
       end
 
       # This method applies "SemVer Grouping" rules: if the latest update is greater than the update-types,
@@ -72,6 +103,27 @@ module Dependabot
       # rubocop:enable Metrics/AbcSize
 
       private
+
+      sig do
+        params(checker: Dependabot::UpdateCheckers::Base)
+          .returns(T.nilable(T.any(String, Gem::Version)))
+      end
+      def latest_version_for(checker)
+        return unless checker.respond_to?(:latest_version)
+
+        checker.latest_version
+      rescue NotImplementedError
+        nil
+      end
+
+      sig { params(version: Gem::Version).returns(T::Hash[Symbol, Integer]) }
+      def semver_segments(version)
+        {
+          major: version.segments[0] || 0,
+          minor: version.segments[1] || 0,
+          patch: version.segments[2] || 0
+        }
+      end
 
       sig { returns(Dependabot::Job) }
       attr_reader :job
@@ -132,20 +184,10 @@ module Dependabot
         end
       end
 
-      sig { params(version: Gem::Version).returns(T::Hash[Symbol, Integer]) }
-      def semver_segments(version)
-        {
-          major: version.segments[0] || 0,
-          minor: version.segments[1] || 0,
-          patch: version.segments[2] || 0
-        }
-      end
-
       sig { params(group: Dependabot::DependencyGroup, version: Gem::Version, latest_version: Gem::Version).returns(T::Boolean) }
       def cargo_update_type_allowed?(group, version, latest_version)
-        return true unless Dependabot::Cargo::Version.respond_to?(:update_type)
-
-        actual_update_type = Dependabot::Cargo::Version.update_type(version.to_s, latest_version.to_s)
+        version_class = Dependabot::Utils.version_class_for_package_manager("cargo")
+        actual_update_type = version_class.update_type(version.to_s, latest_version.to_s)
         group_update_types = group.update_types
         return true unless group_update_types
 

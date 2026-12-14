@@ -12,6 +12,7 @@ require "dependabot/service"
 require "dependabot/notices"
 require "dependabot/update_checkers/base"
 require "dependabot/update_checkers/cooldown_calculation"
+require "dependabot/updater/pattern_specificity_calculator"
 
 # This module contains the methods required to build a DependencyChange for
 # a single DependencyGroup.
@@ -523,6 +524,11 @@ module Dependabot
           return []
         end
 
+        if a_more_specific_group_accepts_update?(group, dependency, checker)
+          record_skipped_dependency(dependency.name, "more-specific-group-owns-update")
+          return []
+        end
+
         # Consider the dependency handled so no individual PR is raised since it is in this group.
         # Even if update is not possible, etc.
         dependency_snapshot.add_handled_dependencies(dependency.name)
@@ -616,6 +622,39 @@ module Dependabot
         member.name == dependency.name &&
           File.expand_path(member.directory || job.source.directory || "/") ==
             File.expand_path(dependency.directory || job.source.directory || "/")
+      end
+
+      sig do
+        params(
+          group: Dependabot::DependencyGroup,
+          dependency: Dependabot::Dependency,
+          checker: Dependabot::UpdateCheckers::Base
+        ).returns(T::Boolean)
+      end
+      def a_more_specific_group_accepts_update?(group, dependency, checker)
+        update_type = SemverGroupingRules.new(job: job).update_type_for(dependency, checker)
+        return false unless update_type
+
+        contains_checker = T.let(
+          Kernel.proc do |candidate, dep, _directory|
+            candidate.contains?(dep)
+          end,
+          T.proc.params(
+            group: Dependabot::DependencyGroup,
+            dep: Dependabot::Dependency,
+            directory: T.nilable(String)
+          ).returns(T::Boolean)
+        )
+        !Dependabot::Updater::PatternSpecificityCalculator.new.find_most_specific_group_name(
+          group,
+          dependency,
+          dependency_snapshot.groups,
+          contains_checker,
+          dependency.directory || job.source.directory,
+          applies_to: group.applies_to,
+          update_type:,
+          ignore_explicit_assignment: true
+        ).nil?
       end
 
       sig { params(dependency: Dependabot::Dependency).void }

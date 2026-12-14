@@ -50,6 +50,7 @@ module Dependabot
               ).returns(T::Boolean)
         const :directory, T.nilable(String)
         const :applies_to, T.nilable(String)
+        const :update_type_provided, T::Boolean
       end
 
       sig do
@@ -65,7 +66,8 @@ module Dependabot
             ).returns(T::Boolean),
           directory: T.nilable(String),
           applies_to: T.nilable(String),
-          update_type: T.nilable(String)
+          update_type: T.nilable(String),
+          ignore_explicit_assignment: T::Boolean
         ).returns(T::Boolean)
       end
       def dependency_belongs_to_more_specific_group?(
@@ -75,10 +77,18 @@ module Dependabot
         contains_checker,
         directory,
         applies_to: nil,
-        update_type: nil
+        update_type: nil,
+        ignore_explicit_assignment: false
       )
         !find_most_specific_group_name(
-          current_group, dep, groups, contains_checker, directory, applies_to:, update_type:
+          current_group,
+          dep,
+          groups,
+          contains_checker,
+          directory,
+          applies_to:,
+          update_type:,
+          ignore_explicit_assignment:
         ).nil?
       end
 
@@ -95,7 +105,8 @@ module Dependabot
             ).returns(T::Boolean),
           directory: T.nilable(String),
           applies_to: T.nilable(String),
-          update_type: T.nilable(String)
+          update_type: T.nilable(String),
+          ignore_explicit_assignment: T::Boolean
         ).returns(T.nilable(String))
       end
       def find_most_specific_group_name(
@@ -105,13 +116,14 @@ module Dependabot
         contains_checker,
         directory,
         applies_to: nil,
-        update_type: nil
+        update_type: nil,
+        ignore_explicit_assignment: false
       )
         return nil unless groups.include?(current_group)
         return nil if excluded_by_group?(current_group, dep.name)
 
         current_owner = parent_group_for(current_group, dep, groups)
-        return nil if explicitly_assigned_current_group?(
+        return nil if !ignore_explicit_assignment && explicitly_assigned_current_group?(
           current_group, current_owner, dep, applies_to, update_type
         )
 
@@ -122,7 +134,8 @@ module Dependabot
           groups: groups,
           contains_checker: contains_checker,
           directory: directory,
-          applies_to: applies_to
+          applies_to: applies_to,
+          update_type_provided: !update_type.nil?
         )
         competing_group = T.let(nil, T.nilable(Dependabot::DependencyGroup))
 
@@ -152,7 +165,12 @@ module Dependabot
         end
         pattern_groups, patternless_groups = candidates.partition { |group| ownership_score(group, context).positive? }
 
-        return patternless_groups if candidates.first == patternless_groups.first
+        first_patternless_group = patternless_groups.first
+        if first_patternless_group && candidates.first == first_patternless_group
+          return [first_patternless_group] if context.update_type_provided
+
+          return patternless_groups
+        end
 
         most_specific_group = pattern_groups.max_by { |group| ownership_score(group, context) }
         most_specific_group ? [most_specific_group] : []
@@ -173,7 +191,7 @@ module Dependabot
           group.group_by_dependency_name? ||
           group.dependencies.any? do |member|
             member.name == context.dependency.name &&
-              File.expand_path(member.directory || context.directory || "/") ==
+              File.expand_path(member.directory || context.dependency.directory || context.directory || "/") ==
                 File.expand_path(context.dependency.directory || context.directory || "/")
           end
       end
@@ -183,7 +201,9 @@ module Dependabot
         score = pattern_score(group, context.dependency)
         return score if score.positive?
 
-        if context.current_owner.patterns&.any? == true && group.dependencies.include?(context.dependency)
+        if group.patterns&.any? == true &&
+           context.current_owner.patterns&.any? == true &&
+           group.dependencies.include?(context.dependency)
           return EXPLICIT_MEMBER_SCORE
         end
 
@@ -212,14 +232,13 @@ module Dependabot
       def parent_group_for(group, dep, groups)
         return group unless group.group_by_dependency_name?
 
-        groups.find do |candidate|
-          candidate != group &&
-            candidate.group_by_dependency_name? &&
-            group.name == Dependabot::DependencyGroup.subgroup_name(
-              parent_name: candidate.name,
-              dependency_name: dep.name
-            )
-        end || group
+        parent_name = Dependabot::DependencyGroup.parent_name_from_subgroup(
+          subgroup_name: group.name,
+          dependency_name: dep.name
+        )
+        return group unless parent_name
+
+        groups.find { |candidate| candidate.name == parent_name && candidate.group_by_dependency_name? } || group
       end
 
       sig do

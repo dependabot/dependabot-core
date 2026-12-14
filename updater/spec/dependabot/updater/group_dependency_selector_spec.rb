@@ -1198,15 +1198,15 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
           allow(job).to receive_messages(ignore_conditions_for: [], allowed_update?: true)
         end
 
-        it "routes express to explicit group despite matching other patterns" do
+        it "keeps express in the earlier matching pattern group over patternless membership" do
           generic_selector = described_class.new(group: generic_group, dependency_snapshot: snapshot)
           allow(generic_selector).to receive(:update_type_for_dependency).and_return("minor")
           allow(express_explicit_group).to receive(:dependencies).and_return([express_dep])
 
           eligible_deps, filtered_deps = generic_selector.send(:partition_dependencies, dependency_change)
 
-          expect(filtered_deps.map(&:name)).to include("express")
-          expect(eligible_deps.map(&:name)).not_to include("express")
+          expect(filtered_deps.map(&:name)).not_to include("express")
+          expect(eligible_deps.map(&:name)).to include("express")
         end
 
         it "routes express to explicit group even over more specific pattern matches" do
@@ -1221,7 +1221,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
           expect(eligible_deps).to be_empty
         end
 
-        it "demonstrates explicit membership (specificity 1000) overrides all patterns" do
+        it "does not give patternless membership priority over matching patterns" do
           selectors = {
             generic: described_class.new(group: generic_group, dependency_snapshot: snapshot),
             express_explicit: described_class.new(group: express_explicit_group, dependency_snapshot: snapshot),
@@ -1239,7 +1239,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
 
           expect(results[:express_explicit]).to contain_exactly("express")
           expect(results[:prod_deps]).to be_empty
-          expect(results[:generic]).to contain_exactly("rails", "axios", "jest")
+          expect(results[:generic]).to contain_exactly("rails", "express", "axios", "jest")
         end
       end
 
