@@ -483,6 +483,34 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         expect(described_class.npm_version_numeric(lockfile)).to eq(12)
       end
     end
+
+    context "with a lockfileVersion 3 package-lock.json and a specific Node.js version" do
+      let(:lockfile) do
+        Dependabot::DependencyFile.new(name: "package-lock.json", content: '{"lockfileVersion": 3}')
+      end
+
+      {
+        "16.20.2" => 8,
+        "18.17.1" => 10,
+        "20.11.0" => 10,
+        "20.17.0" => 11,
+        "22.8.0" => 10,
+        "22.21.0" => 11,
+        "22.22.2" => 12,
+        "24.14.0" => 11,
+        "24.15.0" => 12
+      }.each do |node_version, expected_npm|
+        it "returns #{expected_npm} on Node.js #{node_version}" do
+          allow(described_class).to receive(:node_version).and_return(node_version)
+          expect(described_class.npm_version_numeric(lockfile)).to eq(expected_npm)
+        end
+      end
+
+      it "returns 12 when the Node.js version cannot be detected" do
+        allow(described_class).to receive(:node_version).and_return(nil)
+        expect(described_class.npm_version_numeric(lockfile)).to eq(12)
+      end
+    end
   end
 
   describe "::npmrc_configured_setting" do

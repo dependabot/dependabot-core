@@ -363,10 +363,35 @@ module Dependabot
       def self.npm_version_numeric(lockfile)
         detected_npm_version = detect_npm_version(lockfile)
 
-        return NPM_DEFAULT_VERSION if detected_npm_version.nil? || detected_npm_version == NPM_V6
+        if detected_npm_version.nil? || detected_npm_version == NPM_V6
+          return npm_version_supported_by_node(NPM_DEFAULT_VERSION)
+        end
 
-        detected_npm_version
+        npm_version_supported_by_node(detected_npm_version)
       end
+
+      # Falls back to the newest npm major that runs on the active Node.js version, since npm 12 refuses to run
+      # on older Node.js releases.
+      sig { params(npm_version: Integer).returns(Integer) }
+      def self.npm_version_supported_by_node(npm_version)
+        return npm_version unless npm_version == NPM_V12
+
+        raw_node_version = node_version
+        return npm_version unless raw_node_version
+
+        node = Version.new(raw_node_version)
+        return NPM_V12 if node >= Version.new("24.15.0") || npm_node_in_range?(node, "22.22.2", "23.0.0")
+        return NPM_V11 if node >= Version.new("22.9.0") || npm_node_in_range?(node, "20.17.0", "21.0.0")
+        return NPM_V10 if node >= Version.new("20.5.0") || npm_node_in_range?(node, "18.17.0", "19.0.0")
+
+        NPM_V8
+      end
+
+      sig { params(node: Version, min: String, max: String).returns(T::Boolean) }
+      def self.npm_node_in_range?(node, min, max)
+        node >= Version.new(min) && node < Version.new(max)
+      end
+      private_class_method :npm_node_in_range?
 
       sig { params(lockfile: T.nilable(DependencyFile)).returns(T.nilable(Integer)) }
       def self.detect_npm_version(lockfile)
