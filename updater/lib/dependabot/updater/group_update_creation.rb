@@ -514,12 +514,12 @@ module Dependabot
         )
           .returns(T::Array[Dependabot::Dependency])
       end
-      def compile_updates_for(
+      def compile_updates_for( # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
         dependency,
         dependency_files,
         group,
         current_dependencies: nil
-      ) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
+      )
         checker = update_checker_for(
           dependency,
           dependency_files,

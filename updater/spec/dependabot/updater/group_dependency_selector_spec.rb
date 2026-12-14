@@ -252,6 +252,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
       end
 
       it "retains permitted non-vulnerable security companions" do
+        allow(redis_dep).to receive(:package_manager).and_return("pip")
         vulnerable_advisory = double(affects_version?: true)
         allow(job).to receive_messages(
           security_updates_only?: true,
@@ -275,7 +276,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
       end
 
       it "treats a peer with only historical advisories as a security companion" do
-        dependency = create_dependency("redis-client", "2.0.0")
+        dependency = create_dependency("redis-client", "2.0.0", package_manager: "uv")
         advisory = double
         allow(advisory).to receive(:affects_version?) { |version| version == "1.0.0" }
         allow(job).to receive_messages(
@@ -294,6 +295,18 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
           dependency,
           check_previous_version: false,
           check_vulnerability: false
+        )
+      end
+
+      it "requires a vulnerability for a non-Python dependency" do
+        dependency = create_dependency("redis-client", "2.0.0")
+        allow(job).to receive_messages(security_updates_only?: true, security_advisories_for: [])
+        allow(job).to receive(:allowed_update?) { |_dep, check_vulnerability:, **| !check_vulnerability }
+        allow(selector).to receive(:dependency_belongs_to_more_specific_group?).and_return(false)
+
+        expect(selector.eligible_for_group?(dependency, job: job, directory: "/api")).to be(false)
+        expect(job).to have_received(:allowed_update?).with(
+          dependency, check_previous_version: false, check_vulnerability: true
         )
       end
 
@@ -337,13 +350,13 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
         end
 
         it "requires the vulnerability check before resolution" do
-          dependency = create_dependency("redis-client", revision)
+          dependency = create_dependency("redis-client", revision, package_manager: "pip")
 
           expect(selector.eligible_for_group?(dependency, job: job, directory: "/api")).to be(false)
         end
 
         it "requires the vulnerability check after resolution" do
-          dependency = create_dependency("redis-client", "2.0.0", previous_version: revision)
+          dependency = create_dependency("redis-client", "2.0.0", previous_version: revision, package_manager: "uv")
 
           expect(selector.eligible_for_group?(dependency, job: job, directory: "/api")).to be(false)
         end

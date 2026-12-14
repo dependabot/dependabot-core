@@ -174,7 +174,7 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
     end
 
     context "when a compiled consumer uses a constraints file" do
-      let(:dependency_files) { [core_manifest, core_compiled, constraints_file] }
+      let(:dependency_files) { [core_manifest, core_compiled, renamed_output, constraints_file, include_file] }
       let(:updater) do
         described_class.new(
           dependency_files: dependency_files,
@@ -185,7 +185,7 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
       let(:core_manifest) do
         Dependabot::DependencyFile.new(
           name: "requirements/core.in",
-          content: "-c constraints.txt\npydantic-core>=2.46.5,<3.0\n"
+          content: "-c nested/pins.txt\npydantic-core>=2.46.5,<3.0\n"
         )
       end
       let(:core_compiled) do
@@ -200,17 +200,24 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
           content: "pydantic-core>=2.46.5,<3.0\n"
         )
       end
+      let(:include_file) do
+        Dependabot::DependencyFile.new(name: "requirements/nested/pins.txt", content: "-c ../constraints.txt\n")
+      end
+      let(:renamed_output) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/prod-lock.txt",
+          content: "# uv pip compile --universal --output-file=prod-lock.txt ./core.in\npydantic-core==2.46.5\n"
+        )
+      end
       let(:core_update) do
         Dependabot::Dependency.new(
           name: "pydantic-core",
           version: "2.50.5",
           previous_version: "2.46.5",
           requirements: [
-            { file: "requirements/core.in", requirement: ">=2.50.5,<3.0", groups: [], source: nil },
             { file: "requirements/constraints.txt", requirement: ">=2.50.5,<3.0", groups: [], source: nil }
           ],
           previous_requirements: [
-            { file: "requirements/core.in", requirement: ">=2.46.5,<3.0", groups: [], source: nil },
             { file: "requirements/constraints.txt", requirement: ">=2.46.5,<3.0", groups: [], source: nil }
           ],
           package_manager: "uv"
@@ -225,16 +232,22 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
           python_major_minor: "3.11"
         )
         allow(updater).to receive(:language_version_manager).and_return(language_manager)
-        allow(updater).to receive(:run_uv_compile_command) do |_command, **_kwargs|
-          compile_attempts << File.read("requirements/constraints.txt")
-          File.write("requirements/core.txt", "pydantic-core==2.50.5\n")
+        allow(updater).to receive(:run_uv_compile_command) do |command, **_kwargs|
+          option = Shellwords.split(command).find { |arg| arg.start_with?("--output-file=") }
+          output = option.delete_prefix("--output-file=")
+          compile_attempts << [output, File.read("requirements/constraints.txt"), command.include?("--universal")]
+          File.write(output, "pydantic-core==2.50.5\n")
         end
       end
 
-      it "stages the new constraint pin before compiling its consumer" do
+      it "stages the nested constraint pin for each output and retains output-specific flags" do
         files = updated_files
 
-        expect(compile_attempts).to eq(["pydantic-core==2.50.5\n"])
+        expect(compile_attempts).to contain_exactly(
+          ["requirements/core.txt", "pydantic-core==2.50.5\n", false],
+          ["requirements/prod-lock.txt", "pydantic-core==2.50.5\n", true]
+        )
+        expect(files.map(&:name)).to include("requirements/core.txt", "requirements/prod-lock.txt")
         expect(files.find { |file| file.name == "requirements/constraints.txt" }.content)
           .to eq("pydantic-core>=2.50.5,<3.0\n")
       end

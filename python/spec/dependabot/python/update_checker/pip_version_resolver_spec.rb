@@ -326,6 +326,23 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         expect(latest_resolvable_version).to be_nil
       end
 
+      context "when the compiled input reaches the pin through requirements and constraints includes" do
+        let(:dependency_files) { super() + [base_manifest, intermediate_constraints] }
+        let(:requirements_in) do
+          Dependabot::DependencyFile.new(name: "requirements/test.in", content: "-r ./base.in\n")
+        end
+        let(:base_manifest) do
+          Dependabot::DependencyFile.new(name: "requirements/base.in", content: "-c nested/pins.txt\n")
+        end
+        let(:intermediate_constraints) do
+          Dependabot::DependencyFile.new(name: "requirements/nested/pins.txt", content: "-c ../constraints.txt\n")
+        end
+
+        it "rejects the update even though the input does not directly declare the constraint" do
+          expect(latest_resolvable_version).to be_nil
+        end
+      end
+
       context "when the compiled output has a custom name and multiple possible inputs" do
         let(:dependency_files) { [constraints_file, base_manifest, requirements_in, compiled_requirements] }
         let(:base_manifest) do

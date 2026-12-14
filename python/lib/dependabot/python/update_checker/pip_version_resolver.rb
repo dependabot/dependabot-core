@@ -13,6 +13,7 @@ require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/package/package_registry_finder"
 require "dependabot/python/pip_compile_file_matcher"
+require "dependabot/python/requirements_include_graph"
 require "dependabot/python/update_checker"
 require "dependabot/python/update_checker/latest_version_finder"
 require "dependabot/python/file_parser/python_requirement_parser"
@@ -652,7 +653,6 @@ module Dependabot
 
         sig { returns(T::Boolean) }
         def constraints_dependency_has_compiled_consumer?
-          return false if @regenerates_compiled_requirements
           return false unless constraints_dependency?
 
           constraint_paths = normalized_requirement_files.filter_map do |raw_file, normalized_file|
@@ -674,10 +674,13 @@ module Dependabot
           ).returns(T::Boolean)
         end
         def compiled_consumer_references_constraints?(file, matcher, constraint_paths)
+          return false if @regenerates_compiled_requirements && matcher.unambiguous_manifest_for_lockfile(file)
+
           manifests = matcher.manifests_for_pip_compile_lockfile(file)
           return false if manifests.empty? || !compiled_file_includes_dependency?(file)
 
-          manifests.any? { |manifest| manifest_references_constraint?(manifest, constraint_paths) }
+          paths = manifests.map { |manifest| normalize_path(manifest.name) }
+          requirements_include_graph.constraint_paths_from(paths).intersect?(constraint_paths)
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
@@ -688,20 +691,18 @@ module Dependabot
           end
         end
 
-        sig do
-          params(manifest: Dependabot::DependencyFile, constraint_paths: T::Array[String])
-            .returns(T::Boolean)
-        end
-        def manifest_references_constraint?(manifest, constraint_paths)
-          T.must(manifest.content).each_line.any? do |line|
-            path = constraint_path_from_line(line)
-            path && constraint_paths.include?(resolve_constraint_path(path: path, declaring_file: manifest))
-          end
+        sig { returns(RequirementsIncludeGraph) }
+        def requirements_include_graph
+          @requirements_include_graph ||= T.let(
+            RequirementsIncludeGraph.new(dependency_files),
+            T.nilable(RequirementsIncludeGraph)
+          )
         end
 
         sig { params(raw_file: String, normalized_file: String).returns(T::Boolean) }
         def constraints_file_path?(raw_file:, normalized_file:)
           constraints_files.include?(normalized_file) ||
+            requirements_include_graph.constraint_paths.include?(normalized_file) ||
             (File.dirname(raw_file) == "." && constraints_file_basenames.include?(File.basename(normalized_file))) ||
             File.basename(normalized_file).start_with?("constraints")
         end
@@ -733,37 +734,16 @@ module Dependabot
           end
         end
 
-        # Exact pins for other packages in the constraints file(s) that declare
-        # this dependency, e.g. `pydantic==2.13.5` alongside `pydantic-core`.
+        # A pin can live in the declaring file or elsewhere in its consumers' constraints.
         sig { returns(T::Array[[String, String]]) }
         def pinned_constraints_file_dependencies
           constraint_paths = normalized_requirement_files.filter_map do |raw_file, normalized_file|
             normalized_file if constraints_file_path?(raw_file:, normalized_file:)
           end
-          constraint_files_from_paths(constraint_paths).flat_map do |file|
-            pinned_dependencies_from_constraint_file(file)
+          paths_in_scope = requirements_include_graph.constraints_in_scope(constraint_paths)
+          dependency_files.flat_map do |file|
+            paths_in_scope.include?(normalize_path(file.name)) ? pinned_dependencies_from_constraint_file(file) : []
           end
-        end
-
-        sig { params(paths: T::Array[String]).returns(T::Array[Dependabot::DependencyFile]) }
-        def constraint_files_from_paths(paths)
-          pending_paths = T.let(paths.uniq, T::Array[String])
-          visited_paths = T.let({}, T::Hash[String, T::Boolean])
-          constraint_files = T.let([], T::Array[Dependabot::DependencyFile])
-
-          until pending_paths.empty?
-            path = T.must(pending_paths.shift)
-            next if visited_paths[path]
-
-            visited_paths[path] = true
-            file = dependency_files.find { |candidate| normalize_path(candidate.name) == path }
-            next unless file
-
-            constraint_files << file
-            pending_paths.concat(requirement_constraints_from_file(file))
-          end
-
-          constraint_files
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Array[[String, String]]) }

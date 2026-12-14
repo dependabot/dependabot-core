@@ -310,6 +310,7 @@ module Dependabot
       sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
       def security_update_companion?(dep, job)
         return false unless job.security_updates_only?
+        return false unless %w(pip uv).include?(dep.package_manager)
 
         installed_version = dep.previous_version || dep.version
         return false unless installed_version && version_class_for(dep)&.correct?(installed_version)
