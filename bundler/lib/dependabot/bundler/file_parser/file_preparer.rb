@@ -6,6 +6,7 @@ require "dependabot/dependency_file"
 require "dependabot/file_parsers/base"
 require "dependabot/bundler/file_updater/gemspec_sanitizer"
 require "dependabot/bundler/package_manager"
+require "dependabot/bundler/helpers"
 
 module Dependabot
   module Bundler
@@ -36,7 +37,8 @@ module Dependabot
             ruby_version_file,
             tool_versions_file,
             *imported_ruby_files,
-            *specification_files
+            *specification_files,
+            *Helpers.yaml_support_files(dependency_files)
           ].compact
         end
 
