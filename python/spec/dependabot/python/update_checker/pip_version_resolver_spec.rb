@@ -160,12 +160,101 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         "core" => core_candidate
       )
     end
+
+    it "tries a lower peer release when the newest candidate conflicts with a selected dependency" do
+      sdk_candidate = Dependabot::Python::Version.new("2.0.0")
+      core_three = Dependabot::Python::Version.new("3.0.0")
+      core_two = Dependabot::Python::Version.new("2.0.0")
+      allow(resolver).to receive(:candidate_metadata_requirements)
+        .with(sdk_candidate).and_return(["core>=2"])
+      allow(peer_resolver).to receive(:candidate_metadata_requirements) do |candidate|
+        candidate == core_three ? ["sdk>=3"] : ["sdk>=2"]
+      end
+      allow(peer_resolver).to receive_messages(
+        language_version_manager: double(python_version: "3.11"),
+        latest_version_finder: double(
+          eligible_releases: [double(version: core_three), double(version: core_two)]
+        )
+      )
+
+      expect(
+        peer_resolver.latest_group_candidate(
+          resolvers: { "sdk" => resolver },
+          versions: { "sdk" => sdk_candidate }
+        )
+      ).to eq(core_two)
+    end
+
+    context "when the constraints pin feeds a pip-compile consumer" do
+      let(:dependency_files) { [constraints_file, requirements_in, compiled_requirements] }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "sdk",
+          version: "1.0.0",
+          requirements: [{
+            file: "requirements/constraints.txt", requirement: "==1.0.0", groups: [], source: nil
+          }],
+          package_manager: "pip"
+        )
+      end
+      let(:constraints_file) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/constraints.txt",
+          content: "sdk==1.0.0\n"
+        )
+      end
+      let(:requirements_in) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/test.in",
+          content: "-c constraints.txt\n"
+        )
+      end
+      let(:compiled_requirements) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/test.txt",
+          content: "sdk==1.0.0\n"
+        )
+      end
+
+      it "rejects a full unlock that would leave the compiled consumer unchanged" do
+        expect(resolver.resolvable_versions_with_full_unlock).to be_nil
+      end
+    end
   end
 
   it_behaves_like "a pip resolver reading pyproject constraints"
 
   describe "#latest_resolvable_version" do
     subject(:latest_resolvable_version) { resolver.latest_resolvable_version }
+
+    context "when a constraints pin is consumed by pip-compile" do
+      let(:dependency_files) { [constraints_file, requirements_in, compiled_requirements] }
+      let(:dependency_requirements) do
+        [{ file: "requirements/constraints.txt", requirement: "==1.2.4", groups: [], source: nil }]
+      end
+      let(:constraints_file) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/constraints.txt",
+          content: "django==1.2.4\n"
+        )
+      end
+      let(:requirements_in) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/test.in",
+          content: "-c constraints.txt\n"
+        )
+      end
+      let(:compiled_requirements) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/test.txt",
+          content: "django==1.2.4\n"
+        )
+      end
+
+      it "rejects an update that would leave the compiled consumer unchanged" do
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
 
     context "with no indication of the Python version" do
       let(:dependency_files) { [requirements_file] }
@@ -195,6 +284,45 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
             )
           end
         end
+      end
+
+      it "caches candidate transport failures separately from optional peer failures" do
+        error = Excon::Error::Timeout.new("unreachable")
+        response = Excon::Response.new(status: 200, body: "{}")
+        request_count = 0
+        allow(Excon).to receive(:get) do
+          request_count += 1
+          raise error if request_count == 1
+
+          response
+        end
+
+        expect do
+          described_class.fetch_metadata(
+            credentials: credentials,
+            url: "https://metadata.example/package-a/1.0/json/",
+            optional: false,
+            bypass_registry_error_cache: true
+          )
+        end.to raise_error(Excon::Error::Timeout)
+
+        expect do
+          described_class.fetch_metadata(
+            credentials: credentials,
+            url: "https://metadata.example/package-b/1.0/json/",
+            optional: false,
+            bypass_registry_error_cache: true
+          )
+        end.to raise_error(Excon::Error::Timeout)
+
+        expect(
+          described_class.fetch_metadata(
+            credentials: credentials,
+            url: "https://metadata.example/package-b/1.0/json/",
+            optional: true
+          )
+        ).to eq(response)
+        expect(request_count).to eq(2)
       end
     end
   end

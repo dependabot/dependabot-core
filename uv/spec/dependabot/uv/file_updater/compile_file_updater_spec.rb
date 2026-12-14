@@ -173,6 +173,73 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
       end
     end
 
+    context "when a compiled consumer uses a constraints file" do
+      let(:dependency_files) { [core_manifest, core_compiled, constraints_file] }
+      let(:updater) do
+        described_class.new(
+          dependency_files: dependency_files,
+          dependencies: [core_update],
+          credentials: credentials
+        )
+      end
+      let(:core_manifest) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/core.in",
+          content: "-c constraints.txt\npydantic-core==2.46.5\n"
+        )
+      end
+      let(:core_compiled) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/core.txt",
+          content: "pydantic-core==2.46.5\n"
+        )
+      end
+      let(:constraints_file) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/constraints.txt",
+          content: "pydantic-core==2.46.5\n"
+        )
+      end
+      let(:core_update) do
+        Dependabot::Dependency.new(
+          name: "pydantic-core",
+          version: "2.50.5",
+          previous_version: "2.46.5",
+          requirements: [
+            { file: "requirements/core.in", requirement: "==2.50.5", groups: [], source: nil },
+            { file: "requirements/constraints.txt", requirement: "==2.50.5", groups: [], source: nil }
+          ],
+          previous_requirements: [
+            { file: "requirements/core.in", requirement: "==2.46.5", groups: [], source: nil },
+            { file: "requirements/constraints.txt", requirement: "==2.46.5", groups: [], source: nil }
+          ],
+          package_manager: "uv"
+        )
+      end
+      let(:compile_attempts) { [] }
+
+      before do
+        language_manager = instance_double(
+          Dependabot::Uv::LanguageVersionManager,
+          install_required_python: nil,
+          python_major_minor: "3.11"
+        )
+        allow(updater).to receive(:language_version_manager).and_return(language_manager)
+        allow(updater).to receive(:run_uv_compile_command) do |_command, **_kwargs|
+          compile_attempts << File.read("requirements/constraints.txt")
+          File.write("requirements/core.txt", "pydantic-core==2.50.5\n")
+        end
+      end
+
+      it "stages the new constraint pin before compiling its consumer" do
+        files = updated_files
+
+        expect(compile_attempts).to eq(["pydantic-core==2.50.5\n"])
+        expect(files.find { |file| file.name == "requirements/constraints.txt" }.content)
+          .to eq("pydantic-core==2.50.5\n")
+      end
+    end
+
     it "updates the requirements.txt" do
       expect(updated_files.count).to eq(1)
       expect(updated_files.first.content).to include("attrs==18.1.0")

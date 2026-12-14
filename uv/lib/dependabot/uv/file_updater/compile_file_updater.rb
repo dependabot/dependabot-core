@@ -282,7 +282,7 @@ module Dependabot
 
         sig { params(file: Dependabot::DependencyFile).returns(T.nilable(String)) }
         def freeze_dependency_requirements(file)
-          return file.content unless file.name.end_with?(".in")
+          return file.content unless file.name.end_with?(".in") || dependency_requirement_file?(file)
 
           dependencies.reduce(T.must(file.content)) do |content, dep|
             old_req = dep.previous_requirements&.find { |r| r.file == file.name }
@@ -298,6 +298,37 @@ module Dependabot
               dependency_file_name: file.name
             ).updated_content
           end
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
+        def dependency_requirement_file?(file)
+          has_updated_requirement = dependencies.any? do |dependency|
+            dependency.previous_requirements&.any? { |requirement| requirement.file == file.name }
+          end
+          return false unless has_updated_requirement
+
+          dependency_files.any? do |manifest|
+            next false unless manifest.name.end_with?(".in")
+
+            T.must(manifest.content).each_line.any? do |line|
+              path = constraint_path_from_line(line)
+              path && normalized_constraint_path(path, manifest) == Pathname.new(file.name).cleanpath.to_s
+            end
+          end
+        end
+
+        sig { params(line: String).returns(T.nilable(String)) }
+        def constraint_path_from_line(line)
+          match = line.match(
+            /^\s*(?:-c|--constraint)(?:\s+|=)(?:"(?<double>[^"]+)"|'(?<single>[^']+)'|(?<plain>[^\s'"]+))/
+          )
+          match && (match[:double] || match[:single] || match[:plain])
+        end
+
+        sig { params(path: String, manifest: Dependabot::DependencyFile).returns(String) }
+        def normalized_constraint_path(path, manifest)
+          path = File.join(File.dirname(manifest.name), path) unless Pathname.new(path).absolute?
+          Pathname.new(path).cleanpath.to_s
         end
 
         sig do

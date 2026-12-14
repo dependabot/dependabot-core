@@ -300,16 +300,16 @@ module Dependabot
       def allowed_by_config?(dep, job, security_companion: false)
         return false if job.ignore_conditions_for(dep).any?(Dependabot::Config::IgnoreCondition::ALL_VERSIONS)
 
-        job.allowed_update?(dep, check_previous_version: true, check_vulnerability: !security_companion)
+        job.allowed_update?(
+          dep,
+          check_previous_version: !dep.previous_version.nil?,
+          check_vulnerability: !security_companion
+        )
       end
 
       sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
       def security_update_companion?(dep, job)
-        dependencies = job.dependencies
-        return false unless job.security_updates_only? && dependencies
-
-        name_normaliser = T.must(job.name_normaliser)
-        dependencies.none? { |name| name_normaliser.call(name) == name_normaliser.call(dep.name) }
+        job.security_updates_only? && job.security_advisories_for(dep).empty?
       end
 
       sig { params(dep_name: String, pattern: String).returns(T::Boolean) }

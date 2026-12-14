@@ -12,6 +12,7 @@ require "dependabot/registry_client"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/package/package_registry_finder"
+require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/update_checker"
 require "dependabot/python/update_checker/latest_version_finder"
 require "dependabot/python/file_parser/python_requirement_parser"
@@ -78,7 +79,8 @@ module Dependabot
           return Excon::Response.new(status: cached[0], body: cached[1]) if cached
 
           host = URI(url).host
-          if optional && host && (cached_error = scope[2][host])
+          failure_key = metadata_failure_key(host, optional:, bypass_registry_error_cache:)
+          if failure_key && (cached_error = scope[2][failure_key])
             raise cached_error
           end
 
@@ -90,8 +92,20 @@ module Dependabot
           scope[1][key] = [response.status, response.body] if [200, 404].include?(response.status)
           response
         rescue Excon::Error::Timeout, Excon::Error::Socket => e
-          scope[2][host] = e if optional && host && cacheable_metadata_error?(e)
+          scope[2][failure_key] = e if failure_key && cacheable_metadata_error?(e)
           raise
+        end
+
+        sig do
+          params(host: T.nilable(String), optional: T::Boolean, bypass_registry_error_cache: T::Boolean)
+            .returns(T.nilable(String))
+        end
+        private_class_method def self.metadata_failure_key(host, optional:, bypass_registry_error_cache:)
+          return unless host
+          return "optional:#{host}" if optional
+          return "candidate:#{host}" if bypass_registry_error_cache
+
+          nil
         end
 
         sig { params(url: String, credentials: T::Array[Dependabot::Credential]).returns(String) }
@@ -200,6 +214,8 @@ module Dependabot
 
         sig { returns(T.nilable(Dependabot::Version)) }
         def latest_resolvable_version
+          return if constraints_dependency_has_compiled_consumer?
+
           candidate = latest_version_finder.latest_version(language_version: language_version_manager.python_version)
           return candidate if candidate.nil?
           return candidate if compatible_with_pinned_pyproject_dependencies?(candidate)
@@ -215,6 +231,8 @@ module Dependabot
 
         sig { returns(T.nilable(Dependabot::Version)) }
         def lowest_resolvable_security_fix_version
+          return if constraints_dependency_has_compiled_consumer?
+
           candidate = latest_version_finder
                       .lowest_security_fix_version(language_version: language_version_manager.python_version)
           return candidate if candidate.nil?
@@ -227,6 +245,7 @@ module Dependabot
         def resolvable_versions_with_full_unlock
           group = @dependency_group
           return nil unless group && constraints_dependency?
+          return nil if constraints_dependency_has_compiled_consumer?
 
           candidate = full_unlock_candidate
           return nil unless candidate && group_candidate_allowed?(dependency, candidate)
@@ -254,6 +273,8 @@ module Dependabot
           ).returns(T.nilable(Dependabot::Version))
         end
         def latest_group_candidate(resolvers:, versions:)
+          return nil if constraints_dependency_has_compiled_consumer?
+
           requirements = resolvers.flat_map do |name, resolver|
             entries = resolver.candidate_metadata_requirements(T.must(versions[name]))
             return nil unless entries
@@ -262,10 +283,8 @@ module Dependabot
           end
 
           releases = latest_version_finder.eligible_releases(language_version: language_version_manager.python_version)
-          releases&.map(&:version)&.select do |version|
-            group_candidate_allowed?(dependency, version) &&
-              requirements_allow_version?(requirements, version)
-          end&.max
+          candidate_versions = releases&.map(&:version)
+          latest_compatible_group_candidate(candidate_versions, requirements, versions)
         end
 
         sig { params(candidate: Dependabot::Version).returns(T.nilable(T::Array[String])) }
@@ -316,6 +335,21 @@ module Dependabot
         end
 
         private
+
+        sig do
+          params(
+            candidate_versions: T.nilable(T::Array[Dependabot::Version]),
+            requirements: T::Array[String],
+            versions: T::Hash[String, Dependabot::Version]
+          ).returns(T.nilable(Dependabot::Version))
+        end
+        def latest_compatible_group_candidate(candidate_versions, requirements, versions)
+          candidate_versions&.sort&.reverse&.find do |version|
+            group_candidate_allowed?(dependency, version) &&
+              requirements_allow_version?(requirements, version) &&
+              candidate_compatible_with_selected_versions?(version, versions)
+          end
+        end
 
         sig { void }
         def initialize_caches
@@ -476,6 +510,24 @@ module Dependabot
         end
 
         sig do
+          params(
+            candidate: Dependabot::Version,
+            versions: T::Hash[String, Dependabot::Version]
+          ).returns(T::Boolean)
+        end
+        def candidate_compatible_with_selected_versions?(candidate, versions)
+          requirements = candidate_metadata_requirements(candidate)
+          return false unless requirements
+
+          versions.all? do |name, version|
+            peer_requirements = requirements.filter_map do |entry|
+              parse_target_requirement(entry, target_name: name)
+            end
+            requirements_allow_version?(peer_requirements, version)
+          end
+        end
+
+        sig do
           params(candidate: Dependabot::Version, pinned_dependencies: T::Array[[String, String]])
             .returns(T.nilable(T::Array[[String, String]]))
         end
@@ -554,6 +606,38 @@ module Dependabot
         def constraints_dependency?
           normalized_requirement_files.any? do |raw_file, normalized_file|
             constraints_file_path?(raw_file: raw_file, normalized_file: normalized_file)
+          end
+        end
+
+        sig { returns(T::Boolean) }
+        def constraints_dependency_has_compiled_consumer?
+          return false unless constraints_dependency?
+
+          constraint_paths = normalized_requirement_files.filter_map do |raw_file, normalized_file|
+            normalized_file if constraints_file_path?(raw_file: raw_file, normalized_file: normalized_file)
+          end
+          manifests = dependency_files.select { |file| file.name.end_with?(".in") }
+          matcher = PipCompileFileMatcher.new(manifests)
+
+          dependency_files.any? do |file|
+            next false unless file.name.end_with?(".txt")
+            next false unless matcher.lockfile_for_pip_compile_file?(file)
+
+            manifest = matcher.manifest_for_pip_compile_lockfile(file)
+            next false unless manifest
+
+            manifest_references_constraint?(manifest, constraint_paths)
+          end
+        end
+
+        sig do
+          params(manifest: Dependabot::DependencyFile, constraint_paths: T::Array[String])
+            .returns(T::Boolean)
+        end
+        def manifest_references_constraint?(manifest, constraint_paths)
+          T.must(manifest.content).each_line.any? do |line|
+            path = constraint_path_from_line(line)
+            path && constraint_paths.include?(resolve_constraint_path(path: path, declaring_file: manifest))
           end
         end
 

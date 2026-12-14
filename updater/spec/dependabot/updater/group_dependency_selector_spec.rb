@@ -252,7 +252,13 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
       end
 
       it "retains permitted non-vulnerable security companions" do
-        allow(job).to receive_messages(security_updates_only?: true, dependencies: ["rails"])
+        allow(job).to receive_messages(
+          security_updates_only?: true,
+          dependencies: %w(rails redis-client)
+        )
+        allow(job).to receive(:security_advisories_for) do |dep|
+          dep.name == "rails" ? [Object.new] : []
+        end
         allow(job).to receive(:allowed_update?) do |dep, check_vulnerability: true, **|
           dep.name == "rails" || (!check_vulnerability && dep.name == "redis-client")
         end
@@ -265,6 +271,33 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
         selector.filter_to_group!(dependency_change)
 
         expect(dependency_change.updated_dependencies.map(&:name)).to contain_exactly("rails", "redis-client")
+      end
+
+      it "checks current versions before resolution and previous versions after an update" do
+        current_dependency = create_dependency("rails", "7.0.1")
+        updated_dependency = create_dependency("rails", "7.0.1", previous_version: "7.0.0")
+        allow(job).to receive_messages(
+          security_updates_only?: true,
+          dependencies: ["rails"],
+          ignore_conditions_for: [],
+          security_advisories_for: [Object.new],
+          allowed_update?: true
+        )
+        allow(dependency_group).to receive(:contains?).and_return(true)
+        allow(selector).to receive(:dependency_belongs_to_more_specific_group?).and_return(false)
+
+        expect(selector.eligible_for_group?(current_dependency, job: job, directory: "/api")).to be(true)
+        expect(selector.eligible_for_group?(updated_dependency, job: job, directory: "/api")).to be(true)
+        expect(job).to have_received(:allowed_update?).with(
+          current_dependency,
+          check_previous_version: false,
+          check_vulnerability: true
+        )
+        expect(job).to have_received(:allowed_update?).with(
+          updated_dependency,
+          check_previous_version: true,
+          check_vulnerability: true
+        )
       end
 
       it "preserves file diffs" do
