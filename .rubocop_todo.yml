@@ -239,7 +239,7 @@ Style/HashSlice:
 Style/SafeNavigationChainLength:
   Enabled: false
 
-# Offense count: 251
+# Offense count: 245
 Sorbet/ForbidTUntyped:
   Exclude:
     - "bun/lib/dependabot/bun.rb"
@@ -251,7 +251,6 @@ Sorbet/ForbidTUntyped:
     - "bun/lib/dependabot/bun/registry_parser.rb"
     - "bun/lib/dependabot/bun/update_checker.rb"
     - "bun/lib/dependabot/bun/update_checker/latest_version_finder.rb"
-    - "bun/lib/dependabot/bun/update_checker/library_detector.rb"
     - "bundler/lib/dependabot/bundler/file_updater/lockfile_updater.rb"
     - "bundler/lib/dependabot/bundler/file_updater/requirement_replacer.rb"
     - "bundler/lib/dependabot/bundler/file_updater/ruby_requirement_setter.rb"
@@ -296,8 +295,6 @@ Sorbet/ForbidTUntyped:
     - "npm_and_yarn/lib/dependabot/npm_and_yarn/registry_helper.rb"
     - "npm_and_yarn/lib/dependabot/npm_and_yarn/update_checker.rb"
     - "npm_and_yarn/lib/dependabot/npm_and_yarn/update_checker/latest_version_finder.rb"
-    - "npm_and_yarn/lib/dependabot/npm_and_yarn/update_checker/library_detector.rb"
-    - "opentofu/lib/dependabot/opentofu/registry_client.rb"
     - "python/lib/dependabot/python/dependency_grapher.rb"
     - "python/lib/dependabot/python/file_fetcher.rb"
     - "python/lib/dependabot/python/file_parser.rb"

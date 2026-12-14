@@ -25,6 +25,38 @@ module Dependabot
     class UpdateChecker < Dependabot::UpdateCheckers::Base # rubocop:disable Metrics/ClassLength
       extend T::Sig
 
+      class OciTagScanResult < T::Struct
+        const :version, T.nilable(Gem::Version)
+      end
+
+      class OciTagVersion < T::Struct
+        const :release_segments, T::Array[Integer]
+        const :prerelease, T.nilable(T::Array[T.any(Integer, String)])
+      end
+
+      MAX_OCI_TAGS_TO_CHECK = 150
+      OCI_MANIFEST_MEDIA_TYPES = %w(
+        application/vnd.oci.image.manifest.v1+json
+        application/vnd.docker.distribution.manifest.v2+json
+      ).freeze
+      OCI_TAG_VERSION = /
+        \A
+        v?
+        (?<release>\d+(?:\.\d+)*)
+        (?:-?(?<prerelease>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?
+        (?:\+[^+]+)?
+        \z
+        \z
+      /x
+      OCI_VERSION_REQUIREMENT = /
+        \A
+        (?<operator>>=|>|~>|<=|<|!=|=|\^|~)?
+        \s*
+        (?<version>v?\d+(?:\.\d+)*(?:\.(?:[xX*](?:\.[xX*])*)|-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)
+        \z
+      /x
+      OCI_VERSION_LOWER_BOUND_OPERATORS = %w(>= > ~> = ^ ~).freeze
+
       require_relative "update_checker/latest_version_resolver"
       require_relative "update_checker/requirements_updater"
 
@@ -71,12 +103,15 @@ module Dependabot
       def updated_chart_requirement(req)
         current_constraint = chart_constraint_for(req)
         synthetic = Dependabot::DependencyRequirement.create(req.merge(requirement: current_constraint))
+        latest = T.must(latest_version).to_s
+        return synthetic unless chart_version_is_newer_for_constraint?(latest, current_constraint) &&
+                                chart_constraint_allows_prerelease?(latest, current_constraint)
 
         T.must(
           RequirementsUpdater.new(
             requirements: [synthetic],
             update_strategy: resolved_update_strategy,
-            latest_resolvable_version: T.must(latest_version).to_s
+            latest_resolvable_version: latest
           ).updated_requirements.first
         )
       end
@@ -112,11 +147,106 @@ module Dependabot
       # gate out a release that a lower one still needs updated to.
       sig { returns(Dependabot::Version) }
       def chart_anchor_version
+        T.must(chart_constraints.map { |constraint| anchor_for_constraint(constraint) }.min)
+      end
+
+      sig { returns(T::Array[String]) }
+      def chart_constraints
         constraints = dependency.requirements
                                 .select { |r| r.metadata_symbol("type") == :helm_chart }
                                 .map { |r| chart_constraint_for(r) }
-        constraints = [dependency.version.to_s] if constraints.empty?
-        T.must(constraints.map { |c| anchor_for_constraint(c) }.min)
+        constraints.empty? ? [dependency.version.to_s] : constraints
+      end
+
+      sig { returns(String) }
+      def chart_semver_anchor
+        anchors = chart_constraints.map { |constraint| chart_constraint_lower_bound(constraint) }
+        anchors.min { |left, right| compare_oci_tag_versions(left, right) } || "0"
+      end
+
+      sig { params(constraint: String).returns(String) }
+      def chart_constraint_lower_bound(constraint)
+        branches = constraint.gsub(/\+[^,\s|]+/, "").split(Helm::Requirement::OR_SEPARATOR)
+        floors = branches.map { |branch| branch_effective_lower_bound(branch) }
+        return "0" if floors.empty? || floors.any?(&:nil?)
+
+        T.must(floors.min { |left, right| compare_oci_tag_versions(T.must(left), T.must(right)) })
+      end
+
+      sig { params(branch: String).returns(T.nilable(String)) }
+      def branch_effective_lower_bound(branch)
+        versions = constraint_versions(branch)
+        return versions.max { |left, right| compare_oci_tag_versions(left, right) } unless versions.empty?
+
+        parsed_requirement = Helm::Requirement.requirements_array(branch).first
+        parsed_requirement && branch_lower_bound(parsed_requirement)&.to_s
+      end
+
+      sig { params(branch: String).returns(T::Array[String]) }
+      def constraint_versions(branch)
+        lower_bound = branch.split(/\s+-\s+/, 2).first
+        terms = T.must(lower_bound).split(Helm::Requirement::AND_SEPARATOR)
+        terms.flat_map { |term| term.split(",") }.filter_map do |term|
+          match = term.strip.match(OCI_VERSION_REQUIREMENT)
+          next unless match
+
+          operator = match[:operator]
+          next unless operator.nil? || OCI_VERSION_LOWER_BOUND_OPERATORS.include?(operator)
+
+          version = T.must(match[:version])
+          next version unless version.match?(/\Av?\d+(?:\.\d+)*\.[xX*](?:\.[xX*])*\z/)
+
+          wildcard_oci_lower_bound(operator, version)
+        end
+      end
+
+      sig { params(operator: T.nilable(String), version: String).returns(String) }
+      def wildcard_oci_lower_bound(operator, version)
+        parts = version.delete_prefix("v").split(".").take_while { |part| part.match?(/\A\d+\z/) }.map(&:to_i)
+        parts[-1] = T.must(parts[-1]) + 1 if operator == ">"
+        (parts + [0, 0, 0]).first(3).join(".")
+      end
+
+      sig { params(version: String).returns(T::Boolean) }
+      def chart_version_is_newer?(version)
+        compare_oci_tag_versions(version, chart_semver_anchor).positive?
+      end
+
+      sig { params(version: String, constraint: String).returns(T::Boolean) }
+      def chart_version_is_newer_for_constraint?(version, constraint)
+        compare_oci_tag_versions(version, chart_constraint_lower_bound(constraint)).positive?
+      end
+
+      sig { params(version: String, constraint: String).returns(T::Boolean) }
+      def chart_constraint_allows_prerelease?(version, constraint)
+        candidate = parse_oci_tag_version(version)
+        return true unless candidate.prerelease
+
+        has_prerelease_constraints = chart_constraints.any? do |chart_constraint|
+          chart_constraint_prerelease_versions(chart_constraint).any?
+        end
+        return true unless has_prerelease_constraints
+
+        chart_constraint_prerelease_versions(constraint).any? do |anchor_version|
+          anchor = parse_oci_tag_version(anchor_version)
+          same_oci_release_segments?(anchor.release_segments, candidate.release_segments)
+        end
+      end
+
+      sig { params(left: T::Array[Integer], right: T::Array[Integer]).returns(T::Boolean) }
+      def same_oci_release_segments?(left, right)
+        [left.length, right.length].max.times.all? do |index|
+          left.fetch(index, 0) == right.fetch(index, 0)
+        end
+      end
+
+      sig { params(constraint: String).returns(T::Array[String]) }
+      def chart_constraint_prerelease_versions(constraint)
+        branches = constraint.gsub(/\+[^,\s|]+/, "").split(Helm::Requirement::OR_SEPARATOR)
+        versions = branches.flat_map { |branch| constraint_versions(branch) }
+        versions.select do |version|
+          parse_oci_tag_version(version).prerelease
+        end
       end
 
       # Anchors a single constraint on a concrete version. Single/lenient forms
@@ -303,12 +433,18 @@ module Dependabot
 
       sig { params(requirements_to_unlock: T.nilable(Symbol)).returns(T::Boolean) }
       def version_can_update?(requirements_to_unlock:)
-        return false unless latest_version
+        latest = latest_version
+        return false unless latest
         # Non-chart deps (docker images) keep the base behavior — including its
         # nilable current_version handling.
         return super unless dependency_type == :helm_chart
 
-        return false unless version_class.new(latest_version.to_s) > T.must(current_version)
+        newer = if latest.is_a?(ImageTag)
+                  chart_version_is_newer?(T.must(latest.to_s))
+                else
+                  version_class.new(latest.to_s) > T.must(current_version)
+                end
+        return false unless newer
 
         # For a chart dependency, an "update" means the authored Chart.yaml
         # constraint actually changes. The RequirementsUpdater deliberately
@@ -398,8 +534,7 @@ module Dependabot
         releases = fetch_releases_with_helm_cli(chart_name, repo_name, repo_url)
         return releases if releases
 
-        tag = fetch_latest_oci_tag(chart_name, repo_url) if repo_url&.start_with?("oci://")
-        return tag if tag
+        return fetch_oci_chart_version(chart_name, repo_url) if repo_url&.start_with?("oci://")
 
         from_index = fetch_releases_from_index(chart_name, repo_url)
         return from_index if from_index
@@ -413,26 +548,228 @@ module Dependabot
       end
 
       sig { params(chart_name: String, repo_url: String).returns(T.nilable(Gem::Version)) }
+      def fetch_oci_chart_version(chart_name, repo_url)
+        oci_result = fetch_latest_oci_tag(chart_name, repo_url)
+        return oci_result.version if oci_result.version
+
+        raise Dependabot::AllVersionsIgnored if raise_on_ignored && all_newer_ignored?
+
+        nil
+      end
+
+      sig { params(chart_name: String, repo_url: String).returns(OciTagScanResult) }
       def fetch_latest_oci_tag(chart_name, repo_url)
         tags = fetch_oci_tags(chart_name, repo_url)
-        return nil unless tags && !tags.empty?
+        return OciTagScanResult.new(version: nil) unless tags && !tags.empty?
 
-        valid_tags = filter_valid_versions(tags)
-        if cooldown_enabled?
-          # Filter out versions that are in cooldown period
-          repo_url = repo_url.gsub("oci://", "")
-          repo_url = repo_url + "/" + chart_name
-          tags_with_release_date = fetch_tags_with_release_date_using_oci(valid_tags, repo_url)
-          valid_tags = latest_version_resolver.filter_versions_in_cooldown_period_using_oci(
-            valid_tags,
-            tags_with_release_date
-          )
+        oci_repo = "#{repo_url.delete_prefix('oci://').chomp('/')}/#{chart_name}"
+        newer_tags = tags.select do |tag|
+          tag.match?(OCI_TAG_VERSION) && chart_version_is_newer?(tag)
         end
-        return nil if valid_tags.empty?
+        prioritized_tags = prioritize_unignored_oci_tags(sort_versions_descending(newer_tags))
+        candidate_tags = prioritized_tags.take(MAX_OCI_TAGS_TO_CHECK)
+        return OciTagScanResult.new(version: nil) if candidate_tags.empty?
 
-        highest_tag = valid_tags.map { |v| version_class.new(v) }.max
-        Dependabot.logger.info("Highest valid OCI tag for #{chart_name} is #{highest_tag}")
-        highest_tag
+        resolve_latest_oci_chart_tag(oci_repo, candidate_tags)
+      end
+
+      sig { params(oci_repo: String, candidate_tags: T::Array[String]).returns(OciTagScanResult) }
+      def resolve_latest_oci_chart_tag(oci_repo, candidate_tags)
+        chart_tags = []
+        manifest_fetch_error = T.let(nil, T.nilable(StandardError))
+        candidate_tags.each do |tag|
+          chart_tag = verified_oci_chart_tag(oci_repo, tag, chart_tags)
+          if chart_tag.is_a?(StandardError)
+            Dependabot.logger.error("Error fetching OCI manifest for tag #{tag}: #{chart_tag.message}")
+            manifest_fetch_error ||= chart_tag
+          elsif chart_tag
+            Dependabot.logger.info("Highest valid OCI tag for #{oci_repo} is #{chart_tag}")
+            return OciTagScanResult.new(version: ImageTag.new(chart_tag))
+          end
+        end
+
+        raise manifest_fetch_error if manifest_fetch_error && chart_tags.empty?
+
+        if chart_tags.empty?
+          Dependabot.logger.debug("No Helm chart found among the #{MAX_OCI_TAGS_TO_CHECK} newest OCI tags")
+          return OciTagScanResult.new(version: nil)
+        end
+
+        valid_chart_tags = filter_valid_oci_chart_versions(chart_tags)
+        return OciTagScanResult.new(version: nil) if valid_chart_tags.empty?
+
+        OciTagScanResult.new(version: nil)
+      end
+
+      sig do
+        params(oci_repo: String, tag: String, chart_tags: T::Array[String])
+          .returns(T.nilable(T.any(String, StandardError)))
+      end
+      def verified_oci_chart_tag(oci_repo, tag, chart_tags)
+        manifest = fetch_oci_manifest_or_error(oci_repo, tag)
+        return manifest if manifest.is_a?(StandardError)
+
+        parsed_manifest = JSON.parse(manifest)
+        return nil unless parsed_manifest.is_a?(Hash) && helm_chart_manifest?(parsed_manifest)
+
+        chart_tags << tag
+        valid_chart_tags = filter_valid_oci_chart_versions(chart_tags)
+        return nil unless valid_chart_tags.include?(tag)
+        return nil if chart_in_cooldown?(parsed_manifest)
+
+        tag
+      rescue JSON::ParserError
+        nil
+      end
+
+      sig { params(oci_repo: String, tag: String).returns(T.any(String, StandardError)) }
+      def fetch_oci_manifest_or_error(oci_repo, tag)
+        fetch_oci_manifest(oci_repo, tag)
+      rescue StandardError => e
+        e
+      end
+
+      sig { params(parsed: T::Hash[String, Object]).returns(T::Boolean) }
+      def helm_chart_manifest?(parsed)
+        return false if parsed.key?("schemaVersion") && parsed["schemaVersion"] != 2
+        return false if parsed["manifests"].is_a?(Array)
+        return false if parsed["blobs"].is_a?(Array)
+
+        manifest_media_type = parsed["mediaType"]
+        return false if manifest_media_type && !OCI_MANIFEST_MEDIA_TYPES.include?(manifest_media_type)
+
+        config = parsed["config"]
+        return false unless config.is_a?(Hash)
+
+        config["mediaType"] == "application/vnd.cncf.helm.config.v1+json"
+      end
+
+      sig { params(parsed: T::Hash[String, Object]).returns(T::Boolean) }
+      def chart_in_cooldown?(parsed)
+        return false unless cooldown_enabled?
+
+        annotations = parsed["annotations"]
+        return false unless annotations.is_a?(Hash)
+
+        release_date = annotations["org.opencontainers.image.created"]
+        return false unless release_date.is_a?(String)
+
+        latest_version_resolver.check_if_version_in_cooldown_period?(release_date)
+      end
+
+      sig { params(versions: T::Array[String]).returns(T::Array[String]) }
+      def sort_versions_descending(versions)
+        sorted = versions.each_with_index.sort do |(left, left_index), (right, right_index)|
+          comparison = compare_oci_tag_versions(left, right)
+          comparison.zero? ? right_index <=> left_index : comparison
+        end
+        sorted.reverse.map { |version, _index| version }
+      end
+
+      sig { params(left: String, right: String).returns(Integer) }
+      def compare_oci_tag_versions(left, right)
+        compare_oci_tag_versions_parsed(parse_oci_tag_version(left), parse_oci_tag_version(right))
+      end
+
+      sig { params(left: OciTagVersion, right: OciTagVersion).returns(Integer) }
+      def compare_oci_tag_versions_parsed(left, right)
+        [left.release_segments.length, right.release_segments.length].max.times do |index|
+          left_segment = left.release_segments[index] || 0
+          right_segment = right.release_segments[index] || 0
+          return left_segment <=> right_segment unless left_segment == right_segment
+        end
+
+        compare_oci_prereleases(left.prerelease, right.prerelease)
+      end
+
+      sig do
+        params(
+          left: T.nilable(T::Array[T.any(Integer, String)]),
+          right: T.nilable(T::Array[T.any(Integer, String)])
+        ).returns(Integer)
+      end
+      def compare_oci_prereleases(left, right)
+        return 0 if left.nil? && right.nil?
+        return 1 if left.nil?
+        return -1 if right.nil?
+
+        left_identifiers = left
+        right_identifiers = right
+        [left_identifiers.length, right_identifiers.length].min.times do |index|
+          comparison = compare_oci_prerelease_identifiers(
+            T.must(left_identifiers[index]),
+            T.must(right_identifiers[index])
+          )
+          return comparison unless comparison.zero?
+        end
+
+        left_identifiers.length <=> right_identifiers.length
+      end
+
+      sig { params(left: T.any(Integer, String), right: T.any(Integer, String)).returns(Integer) }
+      def compare_oci_prerelease_identifiers(left, right)
+        return left <=> right if left.is_a?(Integer) && right.is_a?(Integer)
+        return -1 if left.is_a?(Integer)
+        return 1 if right.is_a?(Integer)
+
+        T.must(left <=> right)
+      end
+
+      sig { params(tag: String).returns(OciTagVersion) }
+      def parse_oci_tag_version(tag)
+        match = tag.match(OCI_TAG_VERSION)
+        return parse_numeric_oci_tag(match) if match
+
+        parse_fallback_oci_tag(tag)
+      end
+
+      sig { params(match: MatchData).returns(OciTagVersion) }
+      def parse_numeric_oci_tag(match)
+        prerelease = match[:prerelease]&.split(".")&.map do |identifier|
+          identifier.match?(/\A\d+\z/) ? identifier.to_i : identifier
+        end
+        OciTagVersion.new(
+          release_segments: T.must(match[:release]).split(".").map(&:to_i),
+          prerelease: prerelease
+        )
+      end
+
+      sig { params(tag: String).returns(OciTagVersion) }
+      def parse_fallback_oci_tag(tag)
+        release_segments = T.let([], T::Array[Integer])
+        prerelease = T.let([], T::Array[T.any(Integer, String)])
+        oci_tag_sort_version(tag).segments.each do |segment|
+          identifier = segment.to_s
+          if prerelease.empty? && identifier.match?(/\A\d+\z/)
+            release_segments << identifier.to_i
+          else
+            prerelease << (identifier.match?(/\A\d+\z/) ? identifier.to_i : identifier)
+          end
+        end
+        OciTagVersion.new(
+          release_segments: release_segments,
+          prerelease: prerelease.empty? ? nil : prerelease
+        )
+      end
+
+      sig { params(tag: String).returns(Gem::Version) }
+      def oci_tag_sort_version(tag)
+        version = tag.sub(/\A[vV]/, "").split("+", 2).first
+        Gem::Version.new(T.must(version))
+      rescue ArgumentError
+        normalized_version = version_class.new(tag).to_s.split("+", 2).first
+        Gem::Version.new(T.must(normalized_version))
+      end
+
+      # Use ignore conditions to prioritize the bounded manifest probes, not to
+      # discard tags. They only count as ignored after a manifest confirms they
+      # are charts; image tags must not affect ignore accounting.
+      sig { params(tags: T::Array[String]).returns(T::Array[String]) }
+      def prioritize_unignored_oci_tags(tags)
+        unignored, ignored = tags.partition do |tag|
+          helm_ignore_requirements.none? { |requirement| requirement.satisfied_by?(version_class.new(tag)) }
+        end
+        unignored + ignored
       end
 
       sig { params(chart_name: String, repo_url: String).returns(T.nilable(T::Array[String])) }
@@ -450,6 +787,24 @@ module Dependabot
           version_class.correct?(tag)
         end
         release_tags.map { |tag| tag.tr("_", "+") }
+      end
+
+      sig { params(repo_url: String, tag: String).returns(String) }
+      def fetch_oci_manifest(repo_url, tag)
+        @oci_manifest_responses ||= T.let({}, T.nilable(T::Hash[String, T.any(String, StandardError)]))
+        cache = @oci_manifest_responses
+        oci_tag = tag.tr("+", "_")
+        cache_key = "#{repo_url}:#{oci_tag}"
+        cached_response = cache[cache_key]
+        raise cached_response if cached_response.is_a?(StandardError)
+        return cached_response if cached_response.is_a?(String)
+
+        begin
+          cache[cache_key] = Helpers.fetch_tags_with_release_date_using_oci(repo_url, oci_tag)
+        rescue StandardError => e
+          cache[cache_key] = e
+          raise
+        end
       end
 
       sig { params(repo_url: T.nilable(String)).returns(T.nilable(String)) }
@@ -493,6 +848,17 @@ module Dependabot
       sig { params(all_versions: T::Array[String]).returns(T::Array[String]) }
       def filter_valid_versions(all_versions)
         newer = all_versions.reject { |version| version_class.new(version) <= current_version }
+        filtered = newer.reject do |version|
+          helm_ignore_requirements.any? { |r| r.satisfied_by?(version_class.new(version)) }
+        end
+
+        record_ignore_outcome(newer: newer.any?, surviving: filtered.any?)
+        filtered
+      end
+
+      sig { params(all_versions: T::Array[String]).returns(T::Array[String]) }
+      def filter_valid_oci_chart_versions(all_versions)
+        newer = all_versions.select { |version| chart_version_is_newer?(version) }
         filtered = newer.reject do |version|
           helm_ignore_requirements.any? { |r| r.satisfied_by?(version_class.new(version)) }
         end
@@ -551,7 +917,7 @@ module Dependabot
           # This is necessary because some tags may contain "+" which is not valid in OCI tags.
 
           temp_tag = tag.tr("+", "_")
-          response = Helpers.fetch_tags_with_release_date_using_oci(repo_url, temp_tag)
+          response = fetch_oci_manifest(repo_url, temp_tag)
 
           begin
             parsed_response = JSON.parse(response)

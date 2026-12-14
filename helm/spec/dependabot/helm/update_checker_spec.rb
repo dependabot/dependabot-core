@@ -308,6 +308,8 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
           .and_return(
             "1.0.119807+c2277fddd003556d4982b86ef4e77fc84a41ed79\n1.0.124446+3123f85bdf6d8309d3d601938564a996f5cad238"
           )
+        allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+          .and_return({ config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json)
       end
 
       let(:credentials) { [] }
@@ -341,6 +343,814 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
           expect(checker.latest_version).to eq(
             Dependabot::Helm::Version.new("1.1.0")
           )
+        end
+      end
+    end
+
+    context "when an OCI chart has a date-style tag alongside semantic versions" do
+      let(:credentials) { [] }
+      let(:dependency_name) { "karpenter" }
+      let(:version) { "1.8.1" }
+      let(:repo_url) { "oci://public.ecr.aws/karpenter" }
+      let(:source) { { tag: version, registry: repo_url } }
+      let(:chart_manifest) do
+        {
+          config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+          annotations: { "org.opencontainers.image.created" => "2020-01-01T00:00:00Z" }
+        }.to_json
+      end
+      let(:image_manifest) do
+        {
+          config: { mediaType: "application/vnd.docker.container.image.v1+json" },
+          annotations: { "org.opencontainers.image.created" => "2020-01-01T00:00:00Z" }
+        }.to_json
+      end
+
+      before do
+        allow(checker).to receive(:fetch_releases_with_helm_cli).and_return(nil)
+        allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+          .with("public.ecr.aws/karpenter/karpenter")
+          .and_return("1.8.1\n1.8.3\n20221219")
+        allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+          .with("public.ecr.aws/karpenter/karpenter", "20221219").and_return(image_manifest)
+        allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+          .with("public.ecr.aws/karpenter/karpenter", "1.8.3").and_return(chart_manifest)
+      end
+
+      it "skips the non-chart image and selects the latest chart version" do
+        expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
+      end
+
+      context "when a wildcard lower bound is stronger than a numeric bound" do
+        let(:version) { ">=2.0.0 >=3.x" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter").and_return("2.5.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "2.5.0").and_return(chart_manifest)
+        end
+
+        it "does not propose a chart below the effective lower bound" do
+          expect(checker.can_update?(requirements_to_unlock: :none)).to be(false)
+        end
+      end
+
+      context "when merged chart requirements include a multi-component wildcard" do
+        let(:dependency) do
+          requirements = ["1.0.0", ">=2.0.0 >=3.x.x"].map do |requirement|
+            {
+              requirement: nil,
+              groups: [],
+              file: file_name,
+              source: { tag: requirement, registry: repo_url },
+              metadata: dependency_type
+            }
+          end
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "1.0.0",
+            requirements: requirements,
+            package_manager: "helm"
+          )
+        end
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter").and_return("2.5.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "2.5.0").and_return(chart_manifest)
+        end
+
+        it "preserves the stronger wildcard-derived floor" do
+          expect(checker.updated_requirements.last.requirement).to eq(">=2.0.0 >=3.x.x")
+        end
+      end
+
+      context "when a prerelease identifier contains x" do
+        let(:version) { "1.9.0-exp.1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-exp.2\n1.9.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything).and_return(chart_manifest)
+        end
+
+        it "does not interpret the prerelease identifier as a wildcard" do
+          expect(latest_version.to_s).to eq("1.9.0")
+        end
+      end
+
+      context "when OCI tags include a version alias with a prefix" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("release-1.9.0\nv1.8.3")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything).and_return(chart_manifest)
+        end
+
+        it "ignores the prefixed alias and preserves the v-prefixed chart tag" do
+          expect(latest_version.to_s).to eq("v1.8.3")
+          expect(Dependabot::Helm::Helpers)
+            .not_to have_received(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "release-1.9.0")
+        end
+      end
+
+      context "when an OCI tag uses an uppercase v prefix" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter").and_return("V1.9.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "V1.9.0").and_return(chart_manifest)
+        end
+
+        it "does not select a tag that cannot be written as a Helm constraint" do
+          expect(latest_version).to be_nil
+        end
+      end
+
+      context "when a candidate manifest is malformed" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "20221219").and_return("not json")
+        end
+
+        it "continues scanning for a valid chart manifest" do
+          expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
+        end
+      end
+
+      context "when the newer prerelease tag is a chart and the stable tag is an image" do
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.1\n1.9.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.1").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0")
+            .and_return(image_manifest)
+        end
+
+        it "preserves the prerelease version from the chart tag" do
+          expect(latest_version.to_s).to eq("1.9.0-beta.1")
+        end
+
+        it "writes the prerelease version into the chart requirement" do
+          expect(checker.updated_requirements.first[:requirement]).to eq("1.9.0-beta.1")
+        end
+      end
+
+      context "when both stable and prerelease tags are charts" do
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.1\n1.9.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.1").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0").and_return(chart_manifest)
+        end
+
+        it "prefers the stable chart over the prerelease" do
+          expect(latest_version.to_s).to eq("1.9.0")
+        end
+      end
+
+      context "when upgrading an installed prerelease chart" do
+        let(:version) { "1.9.0-beta.1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.2\n1.9.0")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.2").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0").and_return(chart_manifest)
+        end
+
+        it "selects the final release over the installed prerelease" do
+          expect(latest_version.to_s).to eq("1.9.0")
+        end
+
+        it "reports the final release as an update" do
+          expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+        end
+
+        context "when only a later prerelease exists" do
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.9.0-beta.2")
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.2").and_return(chart_manifest)
+          end
+
+          it "selects and reports the later prerelease as an update" do
+            expect(latest_version.to_s).to eq("1.9.0-beta.2")
+            expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+          end
+        end
+      end
+
+      context "when upgrading an installed numeric prerelease chart" do
+        let(:version) { "1.9.0-1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything).and_return(chart_manifest)
+        end
+
+        context "when the final release exists" do
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.9.0-2\n1.9.0")
+          end
+
+          it "selects the final release over the installed prerelease" do
+            expect(latest_version.to_s).to eq("1.9.0")
+          end
+        end
+
+        context "when only a later prerelease exists" do
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.9.0-2")
+          end
+
+          it "selects the later prerelease" do
+            expect(latest_version.to_s).to eq("1.9.0-2")
+          end
+        end
+      end
+
+      context "when a stable lower bound is stronger than a prerelease bound" do
+        let(:version) { ">=1.9.0 >=1.9.0-beta.1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.2")
+        end
+
+        it "does not use the weaker prerelease bound as the installed version" do
+          expect(Dependabot::Helm::Helpers).not_to receive(:fetch_tags_with_release_date_using_oci)
+
+          expect(latest_version).to be_nil
+        end
+      end
+
+      context "when merged requirements include stable and prerelease pins" do
+        let(:dependency) do
+          constraints = ["1.9.0", "1.9.0-beta.1"]
+          requirements = constraints.map.with_index do |constraint, index|
+            {
+              requirement: nil,
+              groups: [],
+              file: index.zero? ? "Chart.yaml" : "sub/Chart.yaml",
+              source: { tag: constraint, registry: repo_url },
+              metadata: dependency_type
+            }
+          end
+
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "1.9.0-beta.1",
+            requirements: requirements,
+            package_manager: "helm"
+          )
+        end
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.2")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.2").and_return(chart_manifest)
+        end
+
+        context "when the prerelease pin omits trailing release zeros" do
+          let(:dependency) do
+            constraints = ["1.9.0", "1.9-beta.1"]
+            requirements = constraints.map.with_index do |constraint, index|
+              {
+                requirement: nil,
+                groups: [],
+                file: index.zero? ? "Chart.yaml" : "sub/Chart.yaml",
+                source: { tag: constraint, registry: repo_url },
+                metadata: dependency_type
+              }
+            end
+
+            Dependabot::Dependency.new(
+              name: dependency_name,
+              version: "1.9-beta.1",
+              requirements: requirements,
+              package_manager: "helm"
+            )
+          end
+
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.9.0-beta.2")
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.2").and_return(chart_manifest)
+          end
+
+          it "updates the prerelease occurrence and preserves the stable pin" do
+            updated = checker.updated_requirements
+
+            expect(updated.map { |req| [req.source_string("tag"), req[:requirement]] })
+              .to contain_exactly(["1.9.0", "1.9.0"], ["1.9-beta.1", "1.9.0-beta.2"])
+          end
+        end
+
+        it "updates only the prerelease pin" do
+          expect(latest_version.to_s).to eq("1.9.0-beta.2")
+
+          updated = checker.updated_requirements
+          expect(updated.map { |req| [req.source_string("tag"), req[:requirement]] })
+            .to contain_exactly(["1.9.0", "1.9.0"], ["1.9.0-beta.1", "1.9.0-beta.2"])
+        end
+      end
+
+      context "when a later prerelease is newer than a merged stable pin" do
+        let(:dependency) do
+          requirements = ["1.9.0", "1.10.0-beta.1"].map do |constraint|
+            {
+              requirement: nil,
+              groups: [],
+              file: "Chart.yaml",
+              source: { tag: constraint, registry: repo_url },
+              metadata: dependency_type
+            }
+          end
+
+          Dependabot::Dependency.new(
+            name: dependency_name,
+            version: "1.9.0",
+            requirements: requirements,
+            package_manager: "helm"
+          )
+        end
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.10.0-beta.2")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.10.0-beta.2").and_return(chart_manifest)
+        end
+
+        it "does not replace the stable occurrence with a prerelease from another release" do
+          updated = checker.updated_requirements
+
+          expect(updated.map { |req| [req.source_string("tag"), req[:requirement]] })
+            .to contain_exactly(["1.9.0", "1.9.0"], ["1.10.0-beta.1", "1.10.0-beta.2"])
+        end
+      end
+
+      context "when an exclusion contains a prerelease below a stable floor" do
+        let(:version) { ">=1.9.0 !=1.9.0-beta.1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.2")
+        end
+
+        it "does not treat the excluded prerelease as the installed version" do
+          expect(Dependabot::Helm::Helpers).not_to receive(:fetch_tags_with_release_date_using_oci)
+
+          expect(latest_version).to be_nil
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .once
+        end
+      end
+
+      context "when the installed stable chart has version-like build metadata" do
+        let(:version) { "1.9.0+1.9.0-beta.1" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta.2")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta.2").and_return(chart_manifest)
+        end
+
+        it "does not treat build metadata as an installed prerelease" do
+          expect(latest_version).to be_nil
+        end
+      end
+
+      context "when a numeric prerelease follows an installed stable chart" do
+        let(:version) { "1.9.0" }
+        let(:chart_manifest) do
+          { config: { mediaType: "application/vnd.cncf.helm.config.v1+json" } }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-1")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-1").and_return(chart_manifest)
+        end
+
+        it "does not treat the prerelease as newer than the stable chart" do
+          expect(latest_version).to be_nil
+        end
+      end
+
+      context "when the only chart update is ignored and image tags remain" do
+        let(:ignored_versions) { ["1.8.3"] }
+        let(:raise_on_ignored) { true }
+
+        it "raises AllVersionsIgnored for the chart" do
+          expect { latest_version }.to raise_error(Dependabot::AllVersionsIgnored)
+        end
+      end
+
+      context "when the only OCI chart is in cooldown" do
+        let(:chart_manifest) do
+          {
+            config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+            annotations: { "org.opencontainers.image.created" => (Time.now + 1).utc.iso8601 }
+          }.to_json
+        end
+
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.8.1\n1.8.3")
+          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml")
+            .to_return(status: 200, body: { entries: { karpenter: [{ version: "2.0.0" }] } }.to_yaml)
+        end
+
+        it "does not bypass cooldown by falling back to the index" do
+          cooldown_checker = described_class.new(
+            dependency: dependency,
+            dependency_files: [],
+            credentials: credentials,
+            update_cooldown: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 5)
+          )
+          allow(cooldown_checker).to receive(:fetch_releases_with_helm_cli).and_return(nil)
+          expect(cooldown_checker).not_to receive(:fetch_releases_from_index)
+
+          expect(cooldown_checker.latest_version).to be_nil
+        end
+      end
+
+      context "when candidate tags are prereleases" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.8.3-beta.1\n1.8.3-beta.2")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3-beta.1").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3-beta.2").and_return(chart_manifest)
+        end
+
+        it "selects the highest prerelease version" do
+          expect(latest_version.to_s).to eq("1.8.3-beta.2")
+
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3-beta.2")
+        end
+      end
+
+      context "when prerelease tags contain numeric-looking identifiers" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta2\n1.9.0-beta10")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything).and_return(chart_manifest)
+        end
+
+        it "uses Helm prerelease ordering and returns the original tag" do
+          expect(latest_version.to_s).to eq("1.9.0-beta2")
+        end
+      end
+
+      context "when semantic and lenient tags are mixed" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.9.0-beta2\n1.9.0.0-beta3\nv1.9.0-beta10")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0-beta2").and_return(chart_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.9.0.0-beta3").and_return(image_manifest)
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "v1.9.0-beta10").and_return(chart_manifest)
+        end
+
+        it "uses a consistent ordering across tag formats" do
+          expect(latest_version.to_s).to eq("1.9.0-beta2")
+        end
+      end
+
+      context "when ignored tags would otherwise fill the scan limit" do
+        let(:ignored_versions) { [">= 2.0.0"] }
+
+        before do
+          tags = (1..20).map { |number| "2.0.#{number}" }
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return((tags + ["1.8.3"]).join("\n"))
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything).and_return(chart_manifest)
+        end
+
+        it "checks non-ignored tags before using remaining probes for ignored tags" do
+          expect(latest_version.to_s).to eq("1.8.3")
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3").once
+        end
+      end
+
+      context "when the highest tag is a manifest list" do
+        let(:image_manifest) { { schemaVersion: 2, manifests: [] }.to_json }
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
+      end
+
+      context "when the highest tag is an artifact manifest" do
+        let(:image_manifest) { { mediaType: "application/vnd.oci.artifact.manifest.v1+json", blobs: [] }.to_json }
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
+      end
+
+      context "when the highest tag has an unknown manifest media type" do
+        let(:image_manifest) do
+          {
+            schemaVersion: 2,
+            mediaType: "application/example.unknown",
+            config: { mediaType: "application/vnd.cncf.helm.config.v1+json" }
+          }.to_json
+        end
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
+      end
+
+      context "when the highest tag has an unsupported manifest schema version" do
+        let(:image_manifest) do
+          {
+            schemaVersion: 1,
+            config: { mediaType: "application/vnd.cncf.helm.config.v1+json" }
+          }.to_json
+        end
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3")) }
+      end
+
+      context "when the date-style tag is a chart" do
+        let(:image_manifest) { chart_manifest }
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("20221219")) }
+      end
+
+      context "when cooldown is enabled" do
+        let(:checker) do
+          described_class.new(
+            dependency: dependency,
+            dependency_files: [],
+            credentials: credentials,
+            update_cooldown: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 5)
+          )
+        end
+
+        it "checks the chart manifests at the same repository path" do
+          expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_tags_with_release_date_using_oci).exactly(2).times
+        end
+
+        context "when the newest tags are in cooldown" do
+          before do
+            tags = (1..21).map { |number| "1.9.#{number}" }
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return(tags.join("\n"))
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci) do |_repo, tag|
+              created_at = tag == "1.9.1" ? (Time.now.utc - (60 * 24 * 60 * 60)) : (Time.now.utc + (24 * 60 * 60))
+              {
+                config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+                annotations: { "org.opencontainers.image.created" => created_at.iso8601 }
+              }.to_json
+            end
+          end
+
+          it "continues scanning until it finds a chart outside cooldown" do
+            expect(latest_version).to eq(Dependabot::Helm::Version.new("1.9.1"))
+          end
+        end
+
+        context "when a non-chart image has no release date" do
+          let(:image_manifest) do
+            { config: { mediaType: "application/vnd.docker.container.image.v1+json" } }.to_json
+          end
+          let(:chart_manifest) do
+            {
+              config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+              annotations: { "org.opencontainers.image.created" => (Time.now + 1).utc.iso8601 }
+            }.to_json
+          end
+
+          before do
+            stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml").to_return(status: 404)
+          end
+
+          it "does not allow the non-chart tag to bypass cooldown for charts" do
+            expect(latest_version).to be_nil
+          end
+        end
+
+        context "when a failed tag is followed by a chart in cooldown" do
+          let(:chart_manifest) do
+            {
+              config: { mediaType: "application/vnd.cncf.helm.config.v1+json" },
+              annotations: { "org.opencontainers.image.created" => (Time.now.utc + 1).iso8601 }
+            }.to_json
+          end
+
+          before do
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return("1.8.4\n1.8.3")
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", "1.8.4")
+              .and_raise(
+                Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "fetch failed", error_context: {})
+              )
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", "1.8.3").and_return(chart_manifest)
+            stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml").to_return(status: 404)
+          end
+
+          it "returns no update after verifying the chart candidate is in cooldown" do
+            expect(latest_version).to be_nil
+          end
+        end
+
+        context "when manifest fetches fail for a long tag list" do
+          before do
+            tags = (1..171).map { |number| "1.9.#{number}" }
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+              .with("public.ecr.aws/karpenter/karpenter")
+              .and_return(tags.join("\n"))
+            allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+              .with("public.ecr.aws/karpenter/karpenter", anything)
+              .and_raise(
+                Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "unauthorized", error_context: {})
+              )
+          end
+
+          it "surfaces the fetch error after reaching the scan limit" do
+            expect { latest_version }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
+            expect(Dependabot::Helm::Helpers)
+              .to have_received(:fetch_tags_with_release_date_using_oci).exactly(150).times
+          end
+        end
+      end
+
+      context "when fetching the highest manifest fails" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "20221219")
+            .and_raise(
+              Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "fetch failed", error_context: {})
+            )
+        end
+
+        it "continues scanning for a valid chart manifest" do
+          expect(latest_version).to eq(Dependabot::Helm::Version.new("1.8.3"))
+        end
+      end
+
+      context "when the candidate has build metadata" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .and_return("1.8.1\n1.8.3_build")
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", "1.8.3_build").and_return(chart_manifest)
+        end
+
+        it { is_expected.to eq(Dependabot::Helm::Version.new("1.8.3+build")) }
+      end
+
+      context "when every newer tag is a non-chart artifact" do
+        let(:chart_manifest) { image_manifest }
+        let(:image_manifest) do
+          { config: { mediaType: "application/vnd.docker.container.image.v1+json" } }.to_json
+        end
+
+        before do
+          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml")
+            .to_return(status: 200, body: { entries: { karpenter: [{ version: "2.0.0" }] } }.to_yaml)
+        end
+
+        it "does not use the index after exhausting non-chart OCI tags" do
+          expect(latest_version).to be_nil
+        end
+      end
+
+      context "when OCI tags contain no newer candidate" do
+        before do
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return("1.8.1")
+          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml")
+            .to_return(status: 200, body: { "entries" => { "karpenter" => [{ "version" => "2.0.0" }] } }.to_yaml)
+        end
+
+        it "does not fall back to unverified index versions" do
+          expect(latest_version).to be_nil
+        end
+      end
+
+      context "when the OCI repository has more than 150 candidate tags" do
+        let(:image_manifest) { { config: { mediaType: "application/vnd.docker.container.image.v1+json" } }.to_json }
+        let(:checker) do
+          described_class.new(
+            dependency: dependency,
+            dependency_files: [],
+            credentials: credentials,
+            update_cooldown: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 5)
+          )
+        end
+
+        before do
+          tags = (1..171).map { |number| "1.9.#{number}" }
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_oci_tags)
+            .with("public.ecr.aws/karpenter/karpenter")
+            .and_return(tags.join("\n"))
+          allow(Dependabot::Helm::Helpers).to receive(:fetch_tags_with_release_date_using_oci)
+            .with("public.ecr.aws/karpenter/karpenter", anything)
+            .and_return(image_manifest)
+          allow(Dependabot.logger).to receive(:debug)
+          stub_request(:get, "https://public.ecr.aws/karpenter/index.yaml").to_return(status: 404)
+        end
+
+        it "limits manifest checks to 150 tags" do
+          expect(latest_version).to be_nil
+          expect(Dependabot::Helm::Helpers)
+            .to have_received(:fetch_tags_with_release_date_using_oci).exactly(150).times
+          expect(Dependabot.logger).to have_received(:debug)
+            .with("No Helm chart found among the 150 newest OCI tags")
         end
       end
     end
@@ -442,6 +1252,24 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
 
     before { allow(checker).to receive(:latest_version).and_return(latest) }
 
+    context "when the latest OCI tag has a v prefix" do
+      let(:version) { "v1.8.1" }
+      let(:latest) { Dependabot::Helm::ImageTag.new("v1.9.0") }
+
+      it "does not duplicate the prefix" do
+        expect(checker.updated_requirements.first[:requirement]).to eq("v1.9.0")
+      end
+
+      context "with a caret prerelease requirement" do
+        let(:version) { "^v1.9.0-beta.1" }
+        let(:latest) { Dependabot::Helm::ImageTag.new("v1.9.0-beta.2") }
+
+        it "preserves the operator and a single v prefix" do
+          expect(checker.updated_requirements.first[:requirement]).to eq("^v1.9.0-beta.2")
+        end
+      end
+    end
+
     context "with increase-if-necessary" do
       let(:requirements_update_strategy) do
         Dependabot::RequirementsUpdateStrategy::BumpVersionsIfNecessary
@@ -503,6 +1331,26 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
       it "does not raise and widens the range" do
         expect { checker.can_update?(requirements_to_unlock: :own) }.not_to raise_error
         expect(checker.updated_requirements.first[:requirement]).to eq(">=1.0.0 <3.0.0")
+      end
+    end
+
+    context "with v-prefixed upper bounds" do
+      let(:latest) { Dependabot::Helm::ImageTag.new("v2.5.0") }
+
+      context "when used in a comparator range" do
+        let(:version) { ">=v1.0.0 <v2.0.0" }
+
+        it "widens the upper bound and preserves its prefix" do
+          expect(checker.updated_requirements.first[:requirement]).to eq(">=v1.0.0 <v3.0.0")
+        end
+      end
+
+      context "when used in a hyphen range" do
+        let(:version) { "v1.0.0 - v2.0.0" }
+
+        it "widens the upper bound and preserves its prefix" do
+          expect(checker.updated_requirements.first[:requirement]).to eq("v1.0.0 - v3.0.0")
+        end
       end
     end
 
@@ -715,6 +1563,18 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_chart_version).to eq(Dependabot::Helm::Version.new("20.11.3"))
       end
 
+      context "when the index only has an older prerelease than the current version" do
+        let(:version) { "1.9.0-beta10" }
+        let(:index_content) do
+          { "entries" => { "redis" => [{ "version" => "1.9.0-beta2" }] } }.to_yaml
+        end
+
+        it "does not treat the older prerelease as a stable update" do
+          expect(latest_chart_version).to be_nil
+          expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+        end
+      end
+
       context "when the request returns a string" do
         before do
           stub_request(:get, "#{repo_url}/index.yaml")
@@ -739,20 +1599,16 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
       before do
         allow(checker).to receive(:fetch_latest_oci_tag)
           .with(dependency_name, repo_url)
-          .and_return(nil)
+          .and_return(
+            Dependabot::Helm::UpdateChecker::OciTagScanResult.new(version: nil)
+          )
       end
 
       let(:repo_url) { "oci://charts.bitnami.com/bitnami" }
 
-      it "converts OCI URL to HTTPS when making the request" do
-        expect(Excon).to receive(:get)
-          .with(
-            "#{repo_url.gsub('oci', 'https')}/index.yaml",
-            idempotent: true,
-            middlewares: anything
-          )
-
-        latest_chart_version
+      it "does not fall back to an unverified index version" do
+        expect(Excon).not_to receive(:get)
+        expect(latest_chart_version).to be_nil
       end
     end
 

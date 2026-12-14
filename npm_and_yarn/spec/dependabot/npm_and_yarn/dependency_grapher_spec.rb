@@ -1225,6 +1225,245 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
         expect(scoped_purl).to include("%40scope/package")
       end
     end
+
+    context "when dependency_submission_source_url experiment is toggled" do
+      let(:dependency_files) { project_dependency_files("grapher/npm_with_lockfile") }
+
+      after { Dependabot::Experiments.reset! }
+
+      it "omits source_url metadata by default" do
+        is_number = grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0")
+        expect(is_number.metadata).to eq({})
+      end
+
+      it "includes source_url metadata when the experiment is enabled" do
+        Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+        is_number = grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0")
+        expect(is_number.metadata).to eq(
+          "source_url" => "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"
+        )
+      end
+
+      context "with a yarn lockfile" do
+        let(:dependency_files) { project_dependency_files("grapher/yarn_with_subdeps") }
+
+        it "includes source_url metadata for both direct and transitive dependencies without fragment" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/to-regex-range@5.0.1").metadata).to eq(
+            "source_url" => "https://registry.yarnpkg.com/to-regex-range/-/to-regex-range-5.0.1.tgz"
+          )
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0").metadata).to eq(
+            "source_url" => "https://registry.yarnpkg.com/is-number/-/is-number-7.0.0.tgz"
+          )
+        end
+      end
+
+      context "with a Yarn Berry lockfile and .yarnrc.yml private registry" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"lodash":"^4.17.21","@myorg/pkg":"^1.2.3"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: ".yarnrc.yml",
+              content: <<~YAML
+                npmRegistryServer: "https://artifactory.example.com/npm/"
+                npmScopes:
+                  myorg:
+                    npmRegistryServer: "https://scoped.example.com/npm"
+              YAML
+            ),
+            Dependabot::DependencyFile.new(
+              name: "yarn.lock",
+              content: <<~YAML
+                __metadata:
+                  version: 8
+                  cacheKey: 10c0
+
+                "lodash@npm:^4.17.21":
+                  version: 4.17.21
+                  resolution: "lodash@npm:4.17.21"
+                  checksum: 10c0/abc
+                  languageName: node
+                  linkType: hard
+
+                "@myorg/pkg@npm:^1.2.3":
+                  version: 1.2.3
+                  resolution: "@myorg/pkg@npm:1.2.3"
+                  checksum: 10c0/def
+                  languageName: node
+                  linkType: hard
+              YAML
+            )
+          ]
+        end
+
+        it "builds source_url from .yarnrc.yml when the lockfile omits tarball URLs" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/lodash@4.17.21").metadata).to eq(
+            "source_url" => "https://artifactory.example.com/npm/lodash/-/lodash-4.17.21.tgz"
+          )
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/%40myorg/pkg@1.2.3").metadata).to eq(
+            "source_url" => "https://scoped.example.com/npm/@myorg/pkg/-/pkg-1.2.3.tgz"
+          )
+        end
+      end
+
+      context "with a pnpm lockfile and .npmrc private registry (no tarball in lockfile)" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"lodash":"^4.17.21","@myorg/pkg":"^1.2.3"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: ".npmrc",
+              content: <<~NPMRC
+                registry=https://nexus.example.com/repository/npm-group/
+                @myorg:registry=https://scoped.example.com/npm/
+              NPMRC
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-lock.yaml",
+              content: <<~YAML
+                lockfileVersion: '6.0'
+                dependencies:
+                  lodash:
+                    specifier: ^4.17.21
+                    version: 4.17.21
+                  '@myorg/pkg':
+                    specifier: ^1.2.3
+                    version: 1.2.3
+                packages:
+                  /lodash@4.17.21:
+                    resolution: {integrity: sha512-abc}
+                    dev: false
+                  /@myorg/pkg@1.2.3:
+                    resolution: {integrity: sha512-def}
+                    dev: false
+              YAML
+            )
+          ]
+        end
+
+        it "builds source_url from .npmrc when the lockfile omits tarball URLs" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/lodash@4.17.21").metadata).to eq(
+            "source_url" => "https://nexus.example.com/repository/npm-group/lodash/-/lodash-4.17.21.tgz"
+          )
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/%40myorg/pkg@1.2.3").metadata).to eq(
+            "source_url" => "https://scoped.example.com/npm/@myorg/pkg/-/pkg-1.2.3.tgz"
+          )
+        end
+      end
+
+      context "with a pnpm lockfile containing custom tarball URLs" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-lock.yaml",
+              content: <<~YAML
+                lockfileVersion: '6.0'
+                dependencies:
+                  my-pkg:
+                    specifier: 1.0.0
+                    version: 1.0.0
+                packages:
+                  /my-pkg@1.0.0:
+                    resolution: {integrity: sha512-abc, tarball: https://private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz}
+                    dev: false
+              YAML
+            )
+          ]
+        end
+
+        it "includes source_url metadata from the parsed pnpm lockfile" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/my-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz"
+          )
+        end
+      end
+
+      context "with authenticated URLs in the lockfile" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "package-lock.json",
+              content: JSON.generate(
+                name: "app",
+                lockfileVersion: 3,
+                packages: {
+                  "" => { name: "app", dependencies: { "my-pkg" => "1.0.0" } },
+                  "node_modules/my-pkg" => {
+                    version: "1.0.0",
+                    resolved: "https://user:secret@private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz?token=abc"
+                  }
+                }
+              )
+            )
+          ]
+        end
+
+        it "strips credentials and query parameters from source_url" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/my-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz"
+          )
+        end
+      end
+
+      context "with an npm v2 lockfile where resolved is only in packages" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "package-lock.json",
+              content: JSON.generate(
+                name: "app",
+                lockfileVersion: 2,
+                packages: {
+                  "" => { name: "app", dependencies: { "my-pkg" => "1.0.0" } },
+                  "node_modules/my-pkg" => {
+                    version: "1.0.0",
+                    resolved: "https://registry.npmjs.org/my-pkg/-/my-pkg-1.0.0.tgz"
+                  }
+                },
+                dependencies: {
+                  "my-pkg" => { version: "1.0.0" }
+                }
+              )
+            )
+          ]
+        end
+
+        it "reads source_url from packages" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/my-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://registry.npmjs.org/my-pkg/-/my-pkg-1.0.0.tgz"
+          )
+        end
+      end
+    end
   end
 
   describe "registration" do

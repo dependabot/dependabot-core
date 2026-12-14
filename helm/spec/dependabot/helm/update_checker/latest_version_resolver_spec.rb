@@ -116,6 +116,21 @@ RSpec.describe Dependabot::Helm::LatestVersionResolver do
       end
     end
 
+    context "when a tag has no release date" do
+      sig { returns(T::Array[Dependabot::GitTagWithDetail]) }
+      let(:tags_with_release_date) do
+        [
+          Dependabot::GitTagWithDetail.new(tag: "1.0.0", release_date: nil),
+          Dependabot::GitTagWithDetail.new(tag: "2.0.0", release_date: recent_date)
+        ]
+      end
+
+      it "continues checking the other tags" do
+        result = resolver.filter_versions_in_cooldown_period_using_oci(tags.dup, tags_with_release_date)
+        expect(result).to eq(["1.0.0", "1.1.0", "2.1.0", "3.0.0"])
+      end
+    end
+
     context "when select_tags_which_in_cooldown_using_oci returns nil" do
       before do
         allow(resolver).to receive(:select_tags_which_in_cooldown_using_oci)
