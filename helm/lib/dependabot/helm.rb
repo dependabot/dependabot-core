@@ -41,11 +41,21 @@ module Dependabot
         source_urls = package_details_fetcher.fetch_chart_source_urls_from_index(index_url, dependency.name, version)
 
         source_urls.each do |url|
-          source = Dependabot::Source.from_url(url)
+          source = public_github_source(url)
           return source if source
         end
 
         nil
+      end
+
+      sig { params(url: String).returns(T.nilable(Dependabot::Source)) }
+      def public_github_source(url)
+        source = Dependabot::Source.from_url(url)
+        return unless source
+        return unless source.provider == "github" && source.hostname == "github.com"
+        return unless public_repository?(source)
+
+        source
       end
 
       sig { override.returns(T::Boolean) }

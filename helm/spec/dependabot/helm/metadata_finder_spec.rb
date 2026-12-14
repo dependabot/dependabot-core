@@ -113,6 +113,28 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
       .to include("Release notes for 0.181.0", "Release notes for 0.182.0")
   end
 
+  context "when a non-GitHub source precedes a GitHub source" do
+    let(:index_body) do
+      {
+        "entries" => {
+          "opentelemetry-collector" => [
+            {
+              "version" => chart_version,
+              "sources" => ["https://gitlab.com/open-telemetry/opentelemetry-helm-charts"],
+              "home" => "https://github.com/open-telemetry/opentelemetry-helm-charts"
+            }
+          ]
+        }
+      }.to_yaml
+    end
+
+    it "continues until it finds the GitHub source and its release notes" do
+      expect(finder.source_url)
+        .to eq("https://github.com/open-telemetry/opentelemetry-helm-charts")
+      expect(finder.releases_text).to include("Release notes for 0.182.0")
+    end
+  end
+
   context "when the index prefixes the version with v" do
     let(:chart_version) { "1.5.0" }
     let(:previous_chart_version) { "1.4.0" }
@@ -154,6 +176,19 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
   end
 
   context "when the index source is a private GitHub repository" do
+    let(:index_body) do
+      {
+        "entries" => {
+          "opentelemetry-collector" => [
+            {
+              "version" => chart_version,
+              "sources" => ["https://github.com/open-telemetry/opentelemetry-helm-charts"]
+            }
+          ]
+        }
+      }.to_yaml
+    end
+
     before do
       stub_request(:get, "https://api.github.com/repos/open-telemetry/opentelemetry-helm-charts")
         .to_return(
