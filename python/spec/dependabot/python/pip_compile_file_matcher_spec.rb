@@ -32,7 +32,7 @@ RSpec.describe Dependabot::Python::PipCompileFileMatcher do
       end
     end
 
-    context "when lockfile has no matching .in basename" do
+    context "when lockfile has an explicit compilation header" do
       let(:other_manifest) do
         Dependabot::DependencyFile.new(
           name: "base.in",
@@ -41,7 +41,7 @@ RSpec.describe Dependabot::Python::PipCompileFileMatcher do
         )
       end
 
-      let(:requirements_in_files) { [other_manifest] }
+      let(:requirements_in_files) { [requirements_in_file, other_manifest] }
 
       let(:lockfile) do
         Dependabot::DependencyFile.new(
@@ -55,7 +55,7 @@ RSpec.describe Dependabot::Python::PipCompileFileMatcher do
         )
       end
 
-      it "falls back to the first available manifest" do
+      it "uses the input in the compilation header even when the output matches another input's basename" do
         expect(matcher.manifest_for_pip_compile_lockfile(lockfile)).to eq(other_manifest)
       end
     end
@@ -72,6 +72,22 @@ RSpec.describe Dependabot::Python::PipCompileFileMatcher do
       it "returns nil" do
         expect(matcher.manifest_for_pip_compile_lockfile(lockfile)).to be_nil
       end
+    end
+  end
+
+  describe "#manifests_for_pip_compile_lockfile" do
+    let(:other_manifest) { Dependabot::DependencyFile.new(name: "test.in", content: "django==1.2.4\n") }
+    let(:requirements_in_files) { [requirements_in_file, other_manifest] }
+
+    it "considers all inputs when a custom output's producer cannot be identified" do
+      lockfile = Dependabot::DependencyFile.new(
+        name: "custom.txt",
+        content: "#    pip-compile --output-file custom.txt missing.in\nrequests==2.32.5\n"
+      )
+
+      expect(matcher.manifests_for_pip_compile_lockfile(lockfile)).to contain_exactly(
+        requirements_in_file, other_manifest
+      )
     end
   end
 end

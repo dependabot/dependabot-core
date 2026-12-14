@@ -11,11 +11,13 @@ individual update conflicts with a peer pin, Dependabot attempts an atomic updat
 of the coupled group members, respecting ignored versions, cooldowns and the
 group's update types. Incompatible individual updates remain blocked.
 
-Unavailable metadata for a constraints-only peer is logged and skipped so an
-unrelated registry failure does not block other updates, including security
-fixes. Exact pins declared in `pyproject.toml` retain their stricter metadata
-policy. Successful metadata responses and unsupported endpoints are cached
-across resolvers within the same credential scope; transient failures are not.
+An isolated metadata failure for a constraints-only peer is logged and skipped.
+After repeated transport failures on the same host, Dependabot stops probing
+that host for optional peer metadata and skips updates it can no longer verify.
+This does not affect release discovery. Exact pins declared in `pyproject.toml`
+retain their stricter metadata policy. Successful metadata, unsupported
+endpoints, and persistent transport failures are shared across resolvers
+within the same credential scope.
 
 ### Updating supported Python version
 

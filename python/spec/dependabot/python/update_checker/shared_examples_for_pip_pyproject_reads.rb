@@ -122,6 +122,22 @@ RSpec.shared_examples "a pip resolver reading pyproject constraints" do
       expect(other_resolver.latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
     end
 
+    context "when optional metadata repeatedly times out on the same host" do
+      let(:requirements_file) do
+        pins = Array.new(150) { |i| "peer-#{i}==1.0" }
+        Dependabot::DependencyFile.new(name: "constraints.txt", content: (pins << "django==1.2.4").join("\n"))
+      end
+
+      it "bounds peer requests across resolvers without letting an unchecked update through" do
+        peer_metadata = stub_request(:get, %r{https://pypi.org/pypi/peer-\d+/1\.0/json/}).to_timeout
+
+        expect(resolver.latest_resolvable_version).to be_nil
+        expect(other_resolver.lowest_resolvable_security_fix_version).to be_nil
+        expect(Dependabot::RegistryClient.get(url: pypi_url).status).to eq(200)
+        expect(peer_metadata).to have_been_requested.times(3)
+      end
+    end
+
     it "shares successful metadata across resolver instances" do
       expect(resolver.latest_resolvable_version).to be_nil
       expect(other_resolver.latest_resolvable_version).to be_nil
@@ -352,6 +368,29 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
 
     it "keeps the incompatible individual update blocked" do
       expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+    end
+  end
+
+  context "when a compiled requirements file consumes only the coupled peer pin" do
+    let(:dependency_files) do
+      super() + [
+        Dependabot::DependencyFile.new(
+          name: "requirements.in", content: "-c constraints.txt\npydantic-core\n"
+        ),
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: "pydantic-core==2.46.5\n")
+      ]
+    end
+
+    if package_manager == "uv"
+      it "includes the peer pin in the atomic update" do
+        expect(checker.can_update?(requirements_to_unlock: :all)).to be(true)
+        expect(checker.updated_dependencies(requirements_to_unlock: :all).to_h { |dep| [dep.name, dep.version] })
+          .to eq("pydantic" => "2.14.4", "pydantic-core" => "2.50.5")
+      end
+    else
+      it "rejects the atomic update rather than leaving a stale compiled pin" do
+        expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+      end
     end
   end
 

@@ -298,9 +298,17 @@ RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
         security_updates_only?: true,
         updating_a_pull_request?: false,
         dependencies: %w(dummy-pkg-a dummy-git-dependency),
-        allowed_update?: true,
-        security_advisories_for: [{}]
+        allowed_update?: true
       )
+      allow(job).to receive(:security_advisories_for) do |dep|
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dep.name,
+            package_manager: dep.package_manager,
+            vulnerable_versions: ["< 2.0.0"]
+          )
+        ]
+      end
       allow(stub_update_checker).to receive_messages(
         can_update?: false,
         lowest_resolvable_security_fix_version: nil

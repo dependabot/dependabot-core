@@ -28,11 +28,17 @@ module Dependabot
       class PipVersionResolver
         extend T::Sig
 
+        OPTIONAL_METADATA_FAILURE_LIMIT = 3
+
+        class OptionalMetadataBudgetExceeded < Dependabot::DependabotError; end
+        private_constant :OptionalMetadataBudgetExceeded
+
         MetadataCache = T.type_alias { T::Hash[String, [Integer, String]] }
         MetadataFailureCache = T.type_alias do
           T::Hash[String, T.any(Excon::Error::Timeout, Excon::Error::Socket)]
         end
-        MetadataCacheScope = T.type_alias { [WeakRef, MetadataCache, MetadataFailureCache] }
+        OptionalMetadataFailures = T.type_alias { T::Hash[String, Integer] }
+        MetadataCacheScope = T.type_alias { [WeakRef, MetadataCache, MetadataFailureCache, OptionalMetadataFailures] }
         @metadata_caches = T.let({}, T::Hash[Integer, MetadataCacheScope])
         @metadata_cache_mutex = T.let(Mutex.new, Thread::Mutex)
 
@@ -79,21 +85,44 @@ module Dependabot
           return Excon::Response.new(status: cached[0], body: cached[1]) if cached
 
           host = URI(url).host
-          failure_key = metadata_failure_key(url: url, host: host, optional:, bypass_registry_error_cache:)
+          optional_host = optional ? host : nil
+          check_optional_metadata_budget!(scope, optional_host)
+          failure_key = metadata_failure_key(url:, host:, optional:, bypass_registry_error_cache:)
           if failure_key && (cached_error = scope[2][failure_key])
             raise cached_error
           end
 
-          response = fetch_metadata_response(
-            url: url,
-            optional: optional,
-            bypass_registry_error_cache: bypass_registry_error_cache
-          )
-          scope[1][key] = [response.status, response.body] if [200, 404].include?(response.status)
-          response
-        rescue Excon::Error::Timeout, Excon::Error::Socket => e
-          scope[2][failure_key] = e if failure_key && cacheable_metadata_error?(e)
-          raise
+          begin
+            response = fetch_metadata_response(url:, optional:, bypass_registry_error_cache:)
+            scope[1][key] = [response.status, response.body] if [200, 404].include?(response.status)
+            response
+          rescue Excon::Error::Timeout, Excon::Error::Socket => e
+            record_metadata_failure(scope, failure_key, optional_host, e)
+            raise
+          end
+        end
+
+        sig do
+          params(
+            scope: MetadataCacheScope,
+            failure_key: T.nilable(String),
+            optional_host: T.nilable(String),
+            error: T.any(Excon::Error::Timeout, Excon::Error::Socket)
+          ).void
+        end
+        private_class_method def self.record_metadata_failure(scope, failure_key, optional_host, error)
+          scope[2][failure_key] = error if failure_key && cacheable_metadata_error?(error)
+          return unless optional_host
+
+          scope[3][optional_host] = scope[3].fetch(optional_host, 0) + 1
+          check_optional_metadata_budget!(scope, optional_host)
+        end
+
+        sig { params(scope: MetadataCacheScope, host: T.nilable(String)).void }
+        private_class_method def self.check_optional_metadata_budget!(scope, host)
+          return unless host && scope[3].fetch(host, 0) >= OPTIONAL_METADATA_FAILURE_LIMIT
+
+          raise OptionalMetadataBudgetExceeded, "Python peer metadata failure limit reached for #{host}"
         end
 
         sig do
@@ -123,14 +152,14 @@ module Dependabot
 
         sig { params(credentials: T::Array[Dependabot::Credential]).returns(MetadataCacheScope) }
         private_class_method def self.metadata_cache_scope(credentials)
-          @metadata_caches.delete_if do |_, (scope, _, _)|
-            !T.cast(scope.weakref_alive?, T.nilable(T::Boolean))
+          @metadata_caches.delete_if do |_, scope|
+            !T.cast(scope[0].weakref_alive?, T.nilable(T::Boolean))
           end
           scope_id = credentials.object_id
           scope = @metadata_caches[scope_id]
           return scope if scope && T.cast(scope[0].__getobj__, T::Array[Dependabot::Credential]).equal?(credentials)
 
-          scope = [WeakRef.new(credentials), {}, {}]
+          scope = [WeakRef.new(credentials), {}, {}, {}]
           @metadata_caches[scope_id] = scope
           scope
         end
@@ -448,6 +477,9 @@ module Dependabot
 
             requirements_allow_version?(requirements, candidate)
           end
+        rescue OptionalMetadataBudgetExceeded => e
+          Dependabot.logger.warn(e.message)
+          nil
         end
 
         sig { returns(Dependabot::Dependency) }
@@ -561,6 +593,7 @@ module Dependabot
             ignored_versions: @grouped_dependency_ignored_versions.fetch(group_peer_identity(peer), []),
             security_advisories: @grouped_dependency_security_advisories.fetch(group_peer_identity(peer), []),
             update_cooldown: @update_cooldown,
+            regenerates_compiled_requirements: @regenerates_compiled_requirements,
             dependency_group: @dependency_group,
             grouped_dependency_ignored_versions: @grouped_dependency_ignored_versions,
             grouped_dependency_security_advisories: @grouped_dependency_security_advisories,
@@ -641,13 +674,10 @@ module Dependabot
           ).returns(T::Boolean)
         end
         def compiled_consumer_references_constraints?(file, matcher, constraint_paths)
-          return false unless file.name.end_with?(".txt")
-          return false unless matcher.lockfile_for_pip_compile_file?(file)
+          manifests = matcher.manifests_for_pip_compile_lockfile(file)
+          return false if manifests.empty? || !compiled_file_includes_dependency?(file)
 
-          manifest = matcher.manifest_for_pip_compile_lockfile(file)
-          return false unless manifest && compiled_file_includes_dependency?(file)
-
-          manifest_references_constraint?(manifest, constraint_paths)
+          manifests.any? { |manifest| manifest_references_constraint?(manifest, constraint_paths) }
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
@@ -880,6 +910,7 @@ module Dependabot
         def dependency_metadata_response(name:, version:, optional: false, bypass_registry_error_cache: false)
           had_transport_error = T.let(false, T::Boolean)
           saw_not_found = T.let(false, T::Boolean)
+          budget_error = T.let(nil, T.nilable(OptionalMetadataBudgetExceeded))
 
           registry_json_urls.each do |registry_url|
             url = "#{registry_url}#{name}/#{version}/json/"
@@ -899,11 +930,15 @@ module Dependabot
                 "Unexpected python dependency metadata response #{response.status} for #{name}@#{version}"
               )
             end
+          rescue OptionalMetadataBudgetExceeded => e
+            budget_error = e
           rescue Excon::Error::Timeout, Excon::Error::Socket, URI::InvalidURIError
             had_transport_error = true
             Dependabot.logger.warn("Failed to fetch python dependency metadata for #{name}@#{version}")
             next
           end
+
+          raise budget_error if budget_error
 
           [nil, saw_not_found && !had_transport_error]
         end

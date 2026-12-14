@@ -1,6 +1,9 @@
 # typed: strong
 # frozen_string_literal: true
 
+require "pathname"
+require "shellwords"
+
 module Dependabot
   module Python
     class PipCompileFileMatcher
@@ -13,21 +16,29 @@ module Dependabot
 
       sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
       def lockfile_for_pip_compile_file?(file)
-        return false unless requirements_in_files.any?
+        return false unless requirements_in_files.any? && file.name.end_with?(".txt")
 
-        name = file.name
-        return false unless name.end_with?(".txt")
-
-        return true if file.content&.match?(output_file_regex(name))
-
-        !!manifest_for_lockfile_name(name)
+        !!(manifest_for_lockfile_name(file.name) || compile_header(file))
       end
 
       sig { params(file: Dependabot::DependencyFile).returns(T.nilable(Dependabot::DependencyFile)) }
       def manifest_for_pip_compile_lockfile(file)
-        return nil unless lockfile_for_pip_compile_file?(file)
+        manifests = manifests_for_pip_compile_lockfile(file)
+        named_manifest = manifest_for_lockfile_name(file.name)
+        return named_manifest if named_manifest && manifests.include?(named_manifest)
 
-        manifest_for_lockfile_name(file.name) || requirements_in_files.first
+        manifests.first
+      end
+
+      sig { params(file: Dependabot::DependencyFile).returns(T::Array[Dependabot::DependencyFile]) }
+      def manifests_for_pip_compile_lockfile(file)
+        return [] unless requirements_in_files.any? && file.name.end_with?(".txt")
+
+        header = compile_header(file)
+        return [manifest_for_lockfile_name(file.name)].compact unless header
+
+        manifests = manifests_from_header(header, File.dirname(file.name))
+        manifests.empty? ? requirements_in_files : manifests
       end
 
       private
@@ -35,9 +46,21 @@ module Dependabot
       sig { returns(T::Array[DependencyFile]) }
       attr_reader :requirements_in_files
 
-      sig { params(filename: T.any(String, Symbol)).returns(String) }
-      def output_file_regex(filename)
-        "--output-file[=\s]+#{Regexp.escape(filename)}(?:\s|$)"
+      sig { params(file: Dependabot::DependencyFile).returns(T.nilable(String)) }
+      def compile_header(file)
+        filename = Regexp.union(file.name, File.basename(file.name))
+        output_option = %r{--output-file[= \t]+["']?(?:\./)?#{filename}["']?(?=[ \t\r\n]|\z)}
+        file.content&.match(/^[ \t]*\#[^\r\n]*#{output_option}[^\r\n]*/)&.to_s
+      end
+
+      sig { params(header: String, directory: String).returns(T::Array[Dependabot::DependencyFile]) }
+      def manifests_from_header(header, directory)
+        input_paths = Shellwords.split(header).grep(/\.in\z/).flat_map do |path|
+          [path, File.join(directory, path)].map { |input| Pathname.new(input).cleanpath.to_s }
+        end
+        requirements_in_files.select { |file| input_paths.include?(file.name) }
+      rescue ArgumentError
+        []
       end
 
       sig { params(lockfile_name: String).returns(T.nilable(Dependabot::DependencyFile)) }
