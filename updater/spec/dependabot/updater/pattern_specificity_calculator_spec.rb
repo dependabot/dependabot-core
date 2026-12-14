@@ -79,6 +79,20 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
       end
     end
 
+    it "retains an earlier patternless group's refreshed dependency against a later wildcard" do
+      original = create_dependency("docker-compose", "1.0.0")
+      current_group = Dependabot::DependencyGroup.new(name: "first", rules: {})
+      wildcard_group = Dependabot::DependencyGroup.new(name: "later", rules: { "patterns" => ["*"] })
+      current_group.dependencies << original
+      checker = proc { |group, dep, _dir| group.contains?(dep) }
+
+      expect(
+        calculator.dependency_belongs_to_more_specific_group?(
+          wildcard_group, dependency, [current_group, wildcard_group], checker, directory
+        )
+      ).to be true
+    end
+
     context "when current group has universal wildcard pattern" do
       it "returns true when dependency belongs to more specific pattern group" do
         result = calculator.dependency_belongs_to_more_specific_group?(
@@ -574,7 +588,8 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
     instance_double(
       Dependabot::Dependency,
       name: name,
-      version: version
+      version: version,
+      directory: "/api"
     )
   end
 end

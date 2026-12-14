@@ -223,6 +223,36 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
       )
     end
 
+    context "when a name subgroup does not allow the update type" do
+      let(:updated_dep) { create_dependency("example", "2.0.0") }
+      let(:original_dep) { create_dependency("example", "1.0.0") }
+      let(:major_group) do
+        Dependabot::DependencyGroup.new(name: "major", rules: { "patterns" => ["*"], "update-types" => ["major"] })
+      end
+      let(:subgroup) do
+        Dependabot::DependencyGroup.new(
+          name: "per-dependency/example",
+          rules: { "group-by" => "dependency-name", "patterns" => ["example"], "update-types" => %w(minor patch) }
+        )
+      end
+      let(:snapshot) do
+        instance_double(Dependabot::DependencySnapshot, ecosystem: "bundler", groups: [major_group, subgroup])
+      end
+      let(:change) { instance_double(Dependabot::DependencyChange, job: job, updated_dependencies: [updated_dep]) }
+
+      it "keeps a major update in its group" do
+        major_group.dependencies << original_dep
+        subgroup.dependencies << original_dep
+        allow(job).to receive_messages(ignore_conditions_for: [], allowed_update?: true)
+        selector = described_class.new(group: major_group, dependency_snapshot: snapshot)
+        allow(selector).to receive(:update_type_for_dependency).and_return("major")
+
+        selector.filter_to_group!(change)
+
+        expect(change.updated_dependencies).to eq([updated_dep])
+      end
+    end
+
     context "when a patternless group follows a matching pattern group" do
       let(:aws_dep) { create_dependency("@aws-sdk/client-dynamodb", "3.1000.0") }
       let(:other_dep) { create_dependency("@apollo/client", "4.0.0") }

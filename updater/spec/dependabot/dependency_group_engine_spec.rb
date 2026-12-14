@@ -251,6 +251,42 @@ RSpec.describe Dependabot::DependencyGroupEngine do
         expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies).to eq([aws_dependency])
       end
     end
+
+    context "when an earlier pattern group loses to a major-only group" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "all", "rules" => { "patterns" => ["*"] } },
+          { "name" => "minor-and-patch", "rules" => { "update-types" => %w(minor patch) } },
+          { "name" => "major", "rules" => { "patterns" => ["@aws-sdk/client-dynamodb"],
+                                            "update-types" => ["major"] } }
+        ]
+      end
+
+      it "keeps the dependency in the catch-all for minor and patch updates" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+        expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies).to eq([aws_dependency])
+        expect(dependency_group_engine.find_group(name: "major").dependencies).to eq([aws_dependency])
+      end
+    end
+
+    context "when an earlier wildcard loses to a patternless group" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "first", "rules" => {} },
+          { "name" => "all", "rules" => { "patterns" => ["*"] } },
+          { "name" => "last", "rules" => { "update-types" => %w(minor patch) } }
+        ]
+      end
+
+      it "does not defer to a wildcard that does not own the dependency" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+        expect(dependency_group_engine.find_group(name: "first").dependencies).to eq([aws_dependency])
+        expect(dependency_group_engine.find_group(name: "all").dependencies).to be_empty
+        expect(dependency_group_engine.find_group(name: "last").dependencies).to eq([aws_dependency])
+      end
+    end
   end
 
   context "when a dependency-name group creates dynamic subgroups" do
@@ -276,6 +312,73 @@ RSpec.describe Dependabot::DependencyGroupEngine do
       expect(dependency_group_engine.find_group(name: "all-dependencies").dependencies).to be_empty
       expect(dependency_group_engine.find_group(name: "per-dependency/@aws-sdk/client-dynamodb").dependencies)
         .to eq([aws_dependency])
+    end
+
+    context "with a major-only group and a minor-and-patch name group" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "per-dependency",
+            "rules" => { "group-by" => "dependency-name", "update-types" => %w(minor patch) } },
+          { "name" => "major", "rules" => { "patterns" => ["*"], "update-types" => ["major"] } }
+        ]
+      end
+
+      it "preserves the dependency in both groups for their distinct update types" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+        expect(dependency_group_engine.find_group(name: "major").dependencies).to eq([aws_dependency])
+        expect(dependency_group_engine.find_group(name: "per-dependency/@aws-sdk/client-dynamodb").dependencies)
+          .to eq([aws_dependency])
+      end
+    end
+
+    context "with competing dependency-name groups" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "specific", "rules" => { "group-by" => "dependency-name", "patterns" => ["@aws-sdk/*"] } },
+          { "name" => "generic", "rules" => { "group-by" => "dependency-name", "patterns" => ["*"] } }
+        ]
+      end
+
+      it "assigns the dependency to the more specific parent's subgroup" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+        expect(dependency_group_engine.find_group(name: "specific/@aws-sdk/client-dynamodb").dependencies)
+          .to eq([aws_dependency])
+        generic = dependency_group_engine.find_group(name: "generic/@aws-sdk/client-dynamodb")
+        expect(generic.nil? || generic.dependencies.empty?).to be true
+      end
+
+      context "when the more specific parent is listed later" do
+        let(:dependency_groups_config) { super().reverse }
+
+        it "still assigns the dependency to the more specific parent's subgroup" do
+          dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+          expect(dependency_group_engine.find_group(name: "specific/@aws-sdk/client-dynamodb").dependencies)
+            .to eq([aws_dependency])
+          generic = dependency_group_engine.find_group(name: "generic/@aws-sdk/client-dynamodb")
+          expect(generic.nil? || generic.dependencies.empty?).to be true
+        end
+      end
+
+      context "when the parents have equal specificity" do
+        let(:dependency_groups_config) do
+          [
+            { "name" => "first", "rules" => { "group-by" => "dependency-name", "patterns" => ["*"] } },
+            { "name" => "second", "rules" => { "group-by" => "dependency-name", "patterns" => ["*"] } }
+          ]
+        end
+
+        it "assigns the dependency to the first parent's subgroup" do
+          dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+          expect(dependency_group_engine.find_group(name: "first/@aws-sdk/client-dynamodb").dependencies)
+            .to eq([aws_dependency])
+          second = dependency_group_engine.find_group(name: "second/@aws-sdk/client-dynamodb")
+          expect(second.nil? || second.dependencies.empty?).to be true
+        end
+      end
     end
   end
 
