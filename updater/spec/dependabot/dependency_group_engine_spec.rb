@@ -141,12 +141,28 @@ RSpec.describe Dependabot::DependencyGroupEngine do
     context "when the patternless group comes first" do
       let(:dependency_groups_config) { super().reverse }
 
-      it "keeps the dependency in the first group" do
+      it "keeps the dependency available for both groups' update types" do
         dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency, other_dependency])
 
         expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies)
           .to eq([aws_dependency, other_dependency])
-        expect(dependency_group_engine.find_group(name: "aws").dependencies).to be_empty
+        expect(dependency_group_engine.find_group(name: "aws").dependencies).to eq([aws_dependency])
+      end
+
+      context "when the earlier patternless group accepts every update type" do
+        let(:dependency_groups_config) do
+          [
+            { "name" => "all", "rules" => {} },
+            { "name" => "aws", "rules" => { "patterns" => ["@aws-sdk/*"] } }
+          ]
+        end
+
+        it "keeps the dependency only in the first group" do
+          dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+          expect(dependency_group_engine.find_group(name: "all").dependencies).to eq([aws_dependency])
+          expect(dependency_group_engine.find_group(name: "aws").dependencies).to be_empty
+        end
       end
     end
 
@@ -252,6 +268,49 @@ RSpec.describe Dependabot::DependencyGroupEngine do
       end
     end
 
+    context "when an earlier patternless group only covers some of a later pattern group's update types" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "minor-and-patch", "rules" => { "update-types" => %w(minor patch) } },
+          { "name" => "aws", "rules" => { "patterns" => ["@aws-sdk/*"] } }
+        ]
+      end
+
+      it "keeps the dependency available to the later pattern group" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+        expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies).to eq([aws_dependency])
+        expect(dependency_group_engine.find_group(name: "aws").dependencies).to eq([aws_dependency])
+      end
+    end
+
+    context "when a later exact pattern beats an earlier wildcard through a catch-all" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "prefix", "rules" => { "patterns" => ["foo*"] } },
+          { "name" => "catch-all", "rules" => {} },
+          { "name" => "exact", "rules" => { "patterns" => ["foo-bar"] } }
+        ]
+      end
+      let(:foo_dependency) do
+        Dependabot::Dependency.new(
+          name: "foo-bar",
+          version: "1.0.0",
+          package_manager: "bundler",
+          requirements: [],
+          directory: "/"
+        )
+      end
+
+      it "assigns the dependency to the most specific matching group" do
+        dependency_group_engine.assign_to_groups!(dependencies: [foo_dependency])
+
+        expect(dependency_group_engine.find_group(name: "prefix").dependencies).to be_empty
+        expect(dependency_group_engine.find_group(name: "catch-all").dependencies).to be_empty
+        expect(dependency_group_engine.find_group(name: "exact").dependencies).to eq([foo_dependency])
+      end
+    end
+
     context "when an earlier pattern group loses to a major-only group" do
       let(:dependency_groups_config) do
         [
@@ -262,10 +321,11 @@ RSpec.describe Dependabot::DependencyGroupEngine do
         ]
       end
 
-      it "keeps the dependency in the catch-all for minor and patch updates" do
+      it "assigns the dependency to the most specific compatible pattern groups" do
         dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
 
-        expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies).to eq([aws_dependency])
+        expect(dependency_group_engine.find_group(name: "all").dependencies).to eq([aws_dependency])
+        expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies).to be_empty
         expect(dependency_group_engine.find_group(name: "major").dependencies).to eq([aws_dependency])
       end
     end
@@ -377,6 +437,26 @@ RSpec.describe Dependabot::DependencyGroupEngine do
             .to eq([aws_dependency])
           second = dependency_group_engine.find_group(name: "second/@aws-sdk/client-dynamodb")
           expect(second.nil? || second.dependencies.empty?).to be true
+        end
+      end
+
+      context "when only the generic parent covers the specific parent's update types" do
+        let(:dependency_groups_config) do
+          [
+            { "name" => "specific",
+              "rules" => { "group-by" => "dependency-name", "patterns" => ["@aws-sdk/*"],
+                           "update-types" => ["minor"] } },
+            { "name" => "generic", "rules" => { "group-by" => "dependency-name", "patterns" => ["*"] } }
+          ]
+        end
+
+        it "keeps the dependency in both subgroups for their eligible update types" do
+          dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+          expect(dependency_group_engine.find_group(name: "specific/@aws-sdk/client-dynamodb").dependencies)
+            .to eq([aws_dependency])
+          generic = dependency_group_engine.find_group(name: "generic/@aws-sdk/client-dynamodb")
+          expect(generic&.dependencies).to eq([aws_dependency])
         end
       end
     end

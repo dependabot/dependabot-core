@@ -3,6 +3,7 @@
 
 require "sorbet-runtime"
 require "wildcard_matcher"
+require "dependabot/dependency_group"
 
 module Dependabot
   class Updater
@@ -26,8 +27,8 @@ module Dependabot
     class PatternSpecificityCalculator
       extend T::Sig
 
-      EXPLICIT_MEMBER_SCORE = 1000
       EXACT_MATCH_SCORE = 1000
+      EXPLICIT_MEMBER_SCORE = EXACT_MATCH_SCORE
       NO_WILDCARDS_SCORE = 500
       NO_PATTERNS_SCORE = 0
       WILDCARD_BASE_SCORE = 100
@@ -35,6 +36,21 @@ module Dependabot
       UNIVERSAL_WILDCARD_SCORE = 1
       MINIMUM_SCORE = 1
       LENGTH_BONUS_THRESHOLD = 5
+      UPDATE_TYPES = %w(major minor patch).freeze
+
+      class OwnershipContext < T::Struct
+        const :current_owner, Dependabot::DependencyGroup
+        const :dependency, Dependabot::Dependency
+        const :groups, T::Array[Dependabot::DependencyGroup]
+        const :contains_checker,
+              T.proc.params(
+                group: Dependabot::DependencyGroup,
+                dep: Dependabot::Dependency,
+                directory: T.nilable(String)
+              ).returns(T::Boolean)
+        const :directory, T.nilable(String)
+        const :applies_to, T.nilable(String)
+      end
 
       sig do
         params(
@@ -91,194 +107,135 @@ module Dependabot
         applies_to: nil,
         update_type: nil
       )
-        if current_group.patterns.nil?
-          context = { applies_to: applies_to, update_type: update_type, directory: directory,
-                      contains_checker: contains_checker }
-          return find_earlier_pattern_group(current_group, dep, groups, context)&.name
+        return nil unless groups.include?(current_group)
+        return nil if excluded_by_group?(current_group, dep.name)
+
+        current_owner = parent_group_for(current_group, dep, groups)
+        return nil if explicitly_assigned_current_group?(
+          current_group, current_owner, dep, applies_to, update_type
+        )
+
+        update_types = update_type ? [update_type] : supported_update_types(current_owner)
+        context = OwnershipContext.new(
+          current_owner: current_owner,
+          dependency: dep,
+          groups: groups,
+          contains_checker: contains_checker,
+          directory: directory,
+          applies_to: applies_to
+        )
+        competing_group = T.let(nil, T.nilable(Dependabot::DependencyGroup))
+
+        update_types.each do |type|
+          owners = owners_for_update_type(context, type)
+          return nil if owners.include?(current_owner)
+
+          competing_group ||= owners.first
         end
 
-        return nil unless can_check_specificity?(current_group, dep)
-
-        earlier_owner = find_earlier_patternless_owner(
-          current_group, dep, groups, applies_to, update_type
-        )
-        return earlier_owner.name if earlier_owner
-
-        current_group_specificity = calculate_group_specificity_for_dependency(current_group, dep)
-        return nil if current_group_specificity >= EXPLICIT_MEMBER_SCORE
-
-        context = { applies_to: applies_to, update_type: update_type, directory: directory,
-                    contains_checker: contains_checker }
-        find_highest_specificity_group(current_group, dep, groups, context, current_group_specificity)&.name
+        competing_group&.name
       end
 
       private
 
       sig do
         params(
-          current_group: Dependabot::DependencyGroup,
+          context: OwnershipContext,
+          update_type: String
+        ).returns(T::Array[Dependabot::DependencyGroup])
+      end
+      def owners_for_update_type(context, update_type)
+        candidates = context.groups.select do |group|
+          next false unless group_matches_owner_context?(group, context, update_type)
+
+          ownership_score(group, context).positive? || patternless_owner_candidate?(group, context)
+        end
+        pattern_groups, patternless_groups = candidates.partition { |group| ownership_score(group, context).positive? }
+
+        return patternless_groups if candidates.first == patternless_groups.first
+
+        most_specific_group = pattern_groups.max_by { |group| ownership_score(group, context) }
+        most_specific_group ? [most_specific_group] : []
+      end
+
+      sig { params(group: Dependabot::DependencyGroup, context: OwnershipContext, update_type: String).returns(T::Boolean) }
+      def group_matches_owner_context?(group, context, update_type)
+        parent_group_for(group, context.dependency, context.groups) == group &&
+          !excluded_by_group?(group, context.dependency.name) &&
+          applies_to_allowed?(group, context.applies_to) &&
+          update_type_allowed?(group, update_type) &&
+          context.contains_checker.call(group, context.dependency, context.directory)
+      end
+
+      sig { params(group: Dependabot::DependencyGroup, context: OwnershipContext).returns(T::Boolean) }
+      def patternless_owner_candidate?(group, context)
+        group == context.current_owner ||
+          group.group_by_dependency_name? ||
+          group.dependencies.any? do |member|
+            member.name == context.dependency.name &&
+              File.expand_path(member.directory || context.directory || "/") ==
+                File.expand_path(context.dependency.directory || context.directory || "/")
+          end
+      end
+
+      sig { params(group: Dependabot::DependencyGroup, context: OwnershipContext).returns(Integer) }
+      def ownership_score(group, context)
+        score = pattern_score(group, context.dependency)
+        return score if score.positive?
+
+        if context.current_owner.patterns&.any? == true && group.dependencies.include?(context.dependency)
+          return EXPLICIT_MEMBER_SCORE
+        end
+
+        0
+      end
+
+      sig do
+        params(
+          group: Dependabot::DependencyGroup
+        ).returns(T::Array[String])
+      end
+      def supported_update_types(group)
+        types = group.update_types
+        return UPDATE_TYPES unless types
+
+        types.select { |type| UPDATE_TYPES.include?(type) }
+      end
+
+      sig do
+        params(
+          group: Dependabot::DependencyGroup,
           dep: Dependabot::Dependency,
-          groups: T::Array[Dependabot::DependencyGroup],
+          groups: T::Array[Dependabot::DependencyGroup]
+        ).returns(Dependabot::DependencyGroup)
+      end
+      def parent_group_for(group, dep, groups)
+        return group unless group.group_by_dependency_name?
+
+        groups.find do |candidate|
+          candidate != group &&
+            candidate.group_by_dependency_name? &&
+            group.name == Dependabot::DependencyGroup.subgroup_name(
+              parent_name: candidate.name,
+              dependency_name: dep.name
+            )
+        end || group
+      end
+
+      sig do
+        params(
+          current_group: Dependabot::DependencyGroup,
+          current_owner: Dependabot::DependencyGroup,
+          dep: Dependabot::Dependency,
           applies_to: T.nilable(String),
           update_type: T.nilable(String)
-        ).returns(T.nilable(Dependabot::DependencyGroup))
-      end
-      def find_earlier_patternless_owner(current_group, dep, groups, applies_to, update_type)
-        return nil unless groups.include?(current_group)
-
-        groups.take_while { |group| group != current_group }.find do |group|
-          next false unless group.patterns.nil?
-          next false unless applies_to_allowed?(group, applies_to)
-          next false unless update_type_allowed?(group, update_type)
-          next false unless update_type || update_types_cover_group?(group, current_group)
-
-          assigned_dependency?(group, dep)
-        end
-      end
-
-      sig { params(group: Dependabot::DependencyGroup, dep: Dependabot::Dependency).returns(T::Boolean) }
-      def assigned_dependency?(group, dep)
-        group.contains?(dep) &&
-          group.dependencies.any? { |member| member.name == dep.name && member.directory == dep.directory }
-      end
-
-      sig do
-        params(
-          current_group: Dependabot::DependencyGroup,
-          dep: Dependabot::Dependency,
-          groups: T::Array[Dependabot::DependencyGroup],
-          context: T::Hash[Symbol, Object]
-        ).returns(T.nilable(Dependabot::DependencyGroup))
-      end
-      def find_earlier_pattern_group(current_group, dep, groups, context)
-        return nil if excluded_by_group?(current_group, dep.name)
-        return nil unless groups.include?(current_group)
-
-        groups.take_while { |group| group != current_group }.find do |group|
-          next false unless pattern_score(group, dep).positive?
-          next false unless group_matches_context?(group, dep, context)
-          next false unless context[:update_type] || update_types_cover_group?(group, current_group)
-
-          pattern_group_owns_dependency?(group, dep, groups, context)
-        end
-      end
-
-      sig do
-        params(
-          group: Dependabot::DependencyGroup,
-          dep: Dependabot::Dependency,
-          groups: T::Array[Dependabot::DependencyGroup],
-          context: T::Hash[Symbol, Object]
         ).returns(T::Boolean)
       end
-      def pattern_group_owns_dependency?(group, dep, groups, context)
-        applies_to = T.cast(context[:applies_to], T.nilable(String))
-        update_type = T.cast(context[:update_type], T.nilable(String))
-        return false if find_earlier_patternless_owner(group, dep, groups, applies_to, update_type)
-
-        score = pattern_score(group, dep)
-        groups.none? do |other|
-          next false if other == group
-          next false unless update_types_overlap?(group, other)
-          next false unless group_matches_context?(other, dep, context.merge(update_type: nil))
-
-          pattern_score(other, dep) > score
-        end
-      end
-
-      sig do
-        params(first: Dependabot::DependencyGroup, second: Dependabot::DependencyGroup).returns(T::Boolean)
-      end
-      def update_types_overlap?(first, second)
-        first_types = first.update_types
-        second_types = second.update_types
-        return true unless first_types && second_types
-
-        first_types.intersect?(second_types)
-      end
-
-      sig do
-        params(
-          earlier_group: Dependabot::DependencyGroup,
-          current_group: Dependabot::DependencyGroup
-        ).returns(T::Boolean)
-      end
-      def update_types_cover_group?(earlier_group, current_group)
-        current_update_types = current_group.update_types
-        earlier_update_types = earlier_group.update_types
-        return earlier_update_types.nil? if current_update_types.nil?
-        return true if earlier_update_types.nil?
-
-        (current_update_types - earlier_update_types).empty?
-      end
-      public :update_types_cover_group?
-
-      sig { params(group: Dependabot::DependencyGroup, dep: Dependabot::Dependency).returns(T::Boolean) }
-      def can_check_specificity?(group, dep)
-        patterns = group.patterns
-        return false unless patterns&.any?
-
-        !excluded_by_group?(group, dep.name)
-      end
-
-      sig do
-        params(
-          current_group: Dependabot::DependencyGroup,
-          dep: Dependabot::Dependency,
-          groups: T::Array[Dependabot::DependencyGroup],
-          context: T::Hash[Symbol, Object],
-          current_specificity: Integer
-        ).returns(T.nilable(Dependabot::DependencyGroup))
-      end
-      def find_highest_specificity_group(current_group, dep, groups, context, current_specificity)
-        most_specific_group = T.let(nil, T.nilable(Dependabot::DependencyGroup))
-        highest_specificity = current_specificity
-
-        groups.each do |other_group|
-          next if other_group == current_group
-          next unless group_matches_context?(other_group, dep, context)
-
-          other_group_specificity = calculate_group_specificity_for_dependency(other_group, dep)
-          if other_group_specificity > highest_specificity
-            highest_specificity = other_group_specificity
-            most_specific_group = other_group
-          end
-        end
-
-        most_specific_group
-      end
-
-      sig do
-        params(
-          group: Dependabot::DependencyGroup,
-          dep: Dependabot::Dependency,
-          context: T::Hash[Symbol, Object]
-        ).returns(T::Boolean)
-      end
-      def group_matches_context?(group, dep, context)
-        update_type = T.cast(context[:update_type], T.nilable(String))
-        applies_to = T.cast(context[:applies_to], T.nilable(String))
-
-        return false unless update_type_allowed?(group, update_type)
-        return false unless applies_to_allowed?(group, applies_to)
-
-        contains_checker = T.cast(
-          context[:contains_checker],
-          T.proc.params(
-            group: Dependabot::DependencyGroup,
-            dep: Dependabot::Dependency,
-            directory: T.nilable(String)
-          ).returns(T::Boolean)
-        )
-        directory = T.cast(context[:directory], T.nilable(String))
-        contains_checker.call(group, dep, directory)
-      end
-
-      sig { params(group: Dependabot::DependencyGroup, dep: Dependabot::Dependency).returns(Integer) }
-      def calculate_group_specificity_for_dependency(group, dep)
-        return EXPLICIT_MEMBER_SCORE if group.dependencies.include?(dep)
-
-        pattern_score(group, dep)
+      def explicitly_assigned_current_group?(current_group, current_owner, dep, applies_to, update_type)
+        current_owner == current_group &&
+          current_group.dependencies.include?(dep) &&
+          applies_to_allowed?(current_owner, applies_to) &&
+          update_type_allowed?(current_owner, update_type)
       end
 
       sig { params(group: Dependabot::DependencyGroup, dep: Dependabot::Dependency).returns(Integer) }

@@ -20,6 +20,7 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
       patterns: rules.key?("patterns") ? Array(rules["patterns"]) : nil,
       exclude_patterns: rules.key?("exclude-patterns") ? Array(rules["exclude-patterns"]) : nil,
       update_types: rules.key?("update-types") ? Array(rules["update-types"]) : nil,
+      group_by_dependency_name?: rules["group-by"] == "dependency-name",
       **attrs
     )
   end
@@ -578,6 +579,122 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
         )
 
         expect(result).to be false
+      end
+    end
+
+    context "when a patternless group's parsed and refreshed dependencies have different directories" do
+      let(:parsed_dependency) do
+        Dependabot::Dependency.new(
+          name: "docker-compose",
+          version: "1.0.0",
+          package_manager: "bundler",
+          requirements: []
+        )
+      end
+      let(:refreshed_dependency) do
+        Dependabot::Dependency.new(
+          name: "docker-compose",
+          version: "2.0.0",
+          package_manager: "bundler",
+          requirements: [],
+          directory: "/api"
+        )
+      end
+      let(:patternless_group) do
+        Dependabot::DependencyGroup.new(
+          name: "minor-and-patch",
+          rules: { "update-types" => %w(minor patch) }
+        )
+      end
+      let(:wildcard_group) do
+        Dependabot::DependencyGroup.new(name: "all", rules: { "patterns" => ["*"] })
+      end
+      let(:contains_checker) { proc { |group, dep, _directory| group.contains?(dep) } }
+
+      it "recognizes the earlier group as the dependency's owner" do
+        patternless_group.dependencies << parsed_dependency
+
+        result = calculator.dependency_belongs_to_more_specific_group?(
+          wildcard_group,
+          refreshed_dependency,
+          [patternless_group, wildcard_group],
+          contains_checker,
+          "/api",
+          update_type: "minor"
+        )
+
+        expect(result).to be true
+      end
+    end
+
+    context "when a generated name subgroup overlaps a patternless group" do
+      let(:parsed_dependency) do
+        Dependabot::Dependency.new(
+          name: "example",
+          version: "1.0.0",
+          package_manager: "bundler",
+          requirements: [],
+          directory: "/api"
+        )
+      end
+      let(:updated_dependency) do
+        Dependabot::Dependency.new(
+          name: "example",
+          version: "2.0.0",
+          package_manager: "bundler",
+          requirements: [],
+          directory: "/api"
+        )
+      end
+      let(:parent_group) do
+        Dependabot::DependencyGroup.new(
+          name: "per-dependency",
+          rules: { "group-by" => "dependency-name", "patterns" => ["*"], "update-types" => ["minor"] }
+        )
+      end
+      let(:catch_all_group) do
+        Dependabot::DependencyGroup.new(
+          name: "minor-and-patch",
+          rules: { "update-types" => %w(minor patch) }
+        )
+      end
+      let(:subgroup) do
+        Dependabot::DependencyGroup.new(
+          name: "per-dependency/example",
+          rules: {
+            "group-by" => "dependency-name",
+            "patterns" => ["example"],
+            "update-types" => ["minor"]
+          }
+        )
+      end
+      let(:groups) { [parent_group, catch_all_group, subgroup] }
+      let(:contains_checker) { proc { |group, dep, _directory| group.contains?(dep) } }
+
+      it "keeps minor updates in the generated subgroup instead of the catch-all" do
+        catch_all_group.dependencies << parsed_dependency
+        subgroup.dependencies << parsed_dependency
+
+        expect(
+          calculator.dependency_belongs_to_more_specific_group?(
+            catch_all_group,
+            updated_dependency,
+            groups,
+            contains_checker,
+            "/api",
+            update_type: "minor"
+          )
+        ).to be true
+        expect(
+          calculator.dependency_belongs_to_more_specific_group?(
+            subgroup,
+            updated_dependency,
+            groups,
+            contains_checker,
+            "/api",
+            update_type: "minor"
+          )
+        ).to be false
       end
     end
   end

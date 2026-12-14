@@ -519,7 +519,7 @@ module Dependabot
         unless semver_rules_allow_grouping?(group, dependency, checker)
           record_skipped_dependency(dependency.name, "update-types-rejected")
           note_semver_rejected(dependency, checker, group)
-          mark_handled_for_group_by_name(dependency, group, "semver rules reject grouping")
+          mark_handled_for_group_by_name(dependency, group, "semver rules reject grouping", checker:)
           return []
         end
 
@@ -576,15 +576,46 @@ module Dependabot
         [] # return an empty set
       end
 
-      sig { params(dependency: Dependabot::Dependency, group: Dependabot::DependencyGroup, reason: String).void }
-      def mark_handled_for_group_by_name(dependency, group, reason)
+      sig do
+        params(
+          dependency: Dependabot::Dependency,
+          group: Dependabot::DependencyGroup,
+          reason: String,
+          checker: T.nilable(Dependabot::UpdateCheckers::Base)
+        ).void
+      end
+      def mark_handled_for_group_by_name(dependency, group, reason, checker: nil)
         return unless group.group_by_dependency_name?
+        return if checker && another_group_accepts_update?(dependency, group, checker)
 
         Dependabot.logger.info(
           "Marking #{dependency.name} as handled (#{reason}) " \
           "within group-by-name group '#{group.name}'"
         )
         dependency_snapshot.add_handled_dependencies(dependency.name)
+      end
+
+      sig do
+        params(
+          dependency: Dependabot::Dependency,
+          group: Dependabot::DependencyGroup,
+          checker: Dependabot::UpdateCheckers::Base
+        ).returns(T::Boolean)
+      end
+      def another_group_accepts_update?(dependency, group, checker)
+        dependency_snapshot.groups.any? do |candidate|
+          next false if candidate == group
+          next false unless candidate.dependencies.any? { |member| same_dependency_directory?(member, dependency) }
+
+          semver_rules_allow_grouping?(candidate, dependency, checker)
+        end
+      end
+
+      sig { params(member: Dependabot::Dependency, dependency: Dependabot::Dependency).returns(T::Boolean) }
+      def same_dependency_directory?(member, dependency)
+        member.name == dependency.name &&
+          File.expand_path(member.directory || job.source.directory || "/") ==
+            File.expand_path(dependency.directory || job.source.directory || "/")
       end
 
       sig { params(dependency: Dependabot::Dependency).void }

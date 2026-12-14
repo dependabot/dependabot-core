@@ -41,6 +41,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       all_dependencies: all_dependencies,
       dependency_files: dependency_files,
       handled_dependencies: [],
+      groups: [],
       notices: []
     ).tap do |snapshot|
       allow(snapshot).to receive(:add_handled_dependencies)
@@ -986,6 +987,35 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       it "returns an empty array" do
         result = test_instance.compile_updates_for(dependency, dependency_files, group)
         expect(result).to eq([])
+      end
+
+      context "when another group accepts the dependency's update type" do
+        let(:later_group) do
+          Dependabot::DependencyGroup.new(
+            name: "major",
+            rules: {
+              "patterns" => ["dep1"],
+              "group-by" => "dependency-name",
+              "update-types" => ["major"]
+            }
+          )
+        end
+
+        before do
+          group.dependencies << dependency
+          later_group.dependencies << dependency
+          allow(dependency).to receive(:directory).and_return("/")
+          allow(dependency_snapshot).to receive(:groups).and_return([group, later_group])
+          allow(test_instance).to receive(:semver_rules_allow_grouping?) do |candidate_group, _dependency, _checker|
+            candidate_group == later_group
+          end
+        end
+
+        it "does not mark the dependency handled before the compatible group processes it" do
+          test_instance.compile_updates_for(dependency, dependency_files, group)
+
+          expect(dependency_snapshot).not_to have_received(:add_handled_dependencies)
+        end
       end
     end
 

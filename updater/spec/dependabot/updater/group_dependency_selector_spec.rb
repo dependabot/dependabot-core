@@ -21,6 +21,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
       patterns: rules.key?("patterns") ? Array(rules["patterns"]) : nil,
       exclude_patterns: rules.key?("exclude-patterns") ? Array(rules["exclude-patterns"]) : nil,
       update_types: rules.key?("update-types") ? Array(rules["update-types"]) : nil,
+      group_by_dependency_name?: false,
       **attrs
     )
     allow(group).to receive(:respond_to?).and_return(false)
@@ -953,7 +954,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
           instance_double(
             Dependabot::DependencySnapshot,
             ecosystem: "bundler",
-            groups: [generic_group, minor_updates_group, exact_rails_group]
+            groups: [minor_updates_group, generic_group, exact_rails_group]
           )
         end
 
@@ -1003,7 +1004,8 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
 
           eligible_deps, filtered_deps = selector.send(:partition_dependencies, dependency_change)
           expect(filtered_deps.map(&:name)).to include("rails")
-          expect(eligible_deps.map(&:name)).to include("axios", "lodash", "express")
+          expect(filtered_deps.map(&:name)).to include("express")
+          expect(eligible_deps.map(&:name)).to contain_exactly("axios", "lodash")
         end
 
         it "demonstrates complete multi-group routing behavior" do
@@ -1215,8 +1217,8 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
           eligible_deps, filtered_deps = prod_selector.send(:partition_dependencies, dependency_change)
 
           expect(filtered_deps.map(&:name)).to include("express")
-          expect(eligible_deps.map(&:name)).to include("rails")
-          expect(eligible_deps.map(&:name)).not_to include("axios", "jest")
+          expect(filtered_deps.map(&:name)).to include("rails")
+          expect(eligible_deps).to be_empty
         end
 
         it "demonstrates explicit membership (specificity 1000) overrides all patterns" do
@@ -1236,7 +1238,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
           end
 
           expect(results[:express_explicit]).to contain_exactly("express")
-          expect(results[:prod_deps]).to contain_exactly("rails")
+          expect(results[:prod_deps]).to be_empty
           expect(results[:generic]).to contain_exactly("rails", "axios", "jest")
         end
       end
@@ -1247,7 +1249,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
             name: "generic",
             dependencies: [],
             applies_to: "version-updates",
-            rules: { "patterns" => ["*"] }
+            rules: { "patterns" => ["*"], "update-types" => ["major"] }
           )
         end
 
@@ -1310,12 +1312,13 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
             end
           end
 
-          eligible_deps, = generic_selector.send(:partition_dependencies, dependency_change)
+          eligible_deps, filtered_deps = generic_selector.send(:partition_dependencies, dependency_change)
 
-          expect(eligible_deps.map(&:name)).to include("webpack", "react", "vue", "babel")
+          expect(eligible_deps.map(&:name)).to contain_exactly("babel")
+          expect(filtered_deps.map(&:name)).to contain_exactly("webpack", "react", "vue")
         end
 
-        it "demonstrates update-types affects competition but not specificity" do
+        it "routes each update type to the first compatible equal-specificity group" do
           selectors = {
             generic: described_class.new(group: generic_group, dependency_snapshot: snapshot),
             minor_patch: described_class.new(group: minor_patch_only_group, dependency_snapshot: snapshot),
@@ -1336,9 +1339,9 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
             selector.send(:partition_dependencies, dependency_change).first.map(&:name)
           end
 
-          expect(results[:minor_patch]).to include("webpack", "react", "vue")
-          expect(results[:major_only]).to include("babel")
-          expect(results[:generic]).to include("webpack", "react", "vue", "babel")
+          expect(results[:minor_patch]).to contain_exactly("webpack", "react", "vue")
+          expect(results[:major_only]).to be_empty
+          expect(results[:generic]).to contain_exactly("babel")
         end
       end
 
