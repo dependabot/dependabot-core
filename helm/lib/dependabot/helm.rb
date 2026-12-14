@@ -56,8 +56,9 @@ module Dependabot
 
         path = T.must(uri.path)
         uri.path = "#{path}/" unless path.end_with?("/")
-        source_url = T.cast(uri.to_s, String)
-        return unless source_url.match?(Dependabot::Source::GITHUB_SOURCE)
+        source_url = "https://github.com#{uri.path}"
+        source_match = source_url.match(Dependabot::Source::GITHUB_SOURCE)
+        return unless source_match && source_match.begin(0) == 8
 
         source = Dependabot::Source.from_url(source_url)
         return unless source
