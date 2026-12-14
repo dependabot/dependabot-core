@@ -76,32 +76,84 @@ module Dependabot
           Dependabot.logger.info("Fetching fetch_tag_and_release_date_helm_chart_index:: #{index_url}")
           index_url = HELM_CHART_INDEX_URL if index_url.nil? || index_url.empty?
           result_lines = T.let([], T::Array[GitTagWithDetail])
-          begin
-            response = Excon.get(
-              index_url,
-              idempotent: true,
-              middlewares: Excon.defaults[:middlewares] + [Excon::Middleware::RedirectFollower]
-            )
-          rescue Excon::Error => e
-            Dependabot.logger.error("Error fetching Helm index from #{index_url}: #{e.message}")
-            return result_lines
-          end
-          Dependabot.logger.info("Received response from #{index_url} with status #{response.status}")
-          begin
-            parsed_result = YAML.safe_load(response.body)
-          rescue Psych::SyntaxError => e
-            Dependabot.logger.error("Error parsing Helm index: #{e.message}")
-            return result_lines
-          end
-          return result_lines unless parsed_result && parsed_result["entries"] && parsed_result["entries"][chart_name]
+          parsed_result = fetch_helm_chart_index(index_url)
+          chart_entries = parsed_result&.fetch("entries", nil)
+          chart_entries = chart_entries[chart_name] if chart_entries.is_a?(Hash)
+          return result_lines unless chart_entries.is_a?(Array)
 
-          parsed_result["entries"][chart_name].map do |release|
+          chart_entries.each do |release|
+            next unless release.is_a?(Hash)
+
             result_lines << GitTagWithDetail.new(
               tag: release["version"], # Extract the version field
               release_date: release["created"] # Extract the created field
             )
           end
           result_lines
+        end
+
+        sig { params(repo_url: String).returns(String) }
+        def build_index_url(repo_url)
+          repo_url_trimmed = repo_url.strip.chomp("/")
+          normalized_repo_url = repo_url_trimmed.gsub("oci://", "https://")
+          "#{normalized_repo_url}/index.yaml"
+        end
+
+        sig do
+          params(index_url: String, chart_name: String, version: String)
+            .returns(T::Array[String])
+        end
+        def fetch_chart_source_urls_from_index(index_url, chart_name, version)
+          chart = chart_index_entry(index_url, chart_name, version)
+          return [] unless chart.is_a?(Hash)
+
+          source_urls = T.let([], T::Array[String])
+          sources = chart["sources"]
+          sources.each { |source| source_urls << source if source.is_a?(String) } if sources.is_a?(Array)
+          home = chart["home"]
+          source_urls << home if home.is_a?(String)
+          source_urls
+        end
+
+        sig do
+          params(index_url: String, chart_name: String, version: String)
+            .returns(T.nilable(T::Hash[String, Object]))
+        end
+        def chart_index_entry(index_url, chart_name, version)
+          parsed_result = fetch_helm_chart_index(index_url)
+          entries = parsed_result&.fetch("entries", nil)
+          return unless entries.is_a?(Hash)
+
+          chart_entries = entries[chart_name]
+          return unless chart_entries.is_a?(Array)
+
+          chart_entries.find do |entry|
+            entry.is_a?(Hash) && entry["version"] == version
+          end
+        end
+
+        sig { params(index_url: String).returns(T.nilable(T::Hash[String, Object])) }
+        def fetch_helm_chart_index(index_url)
+          Dependabot.logger.info("Fetching Helm chart index from #{index_url}")
+
+          response = Excon.get(
+            index_url,
+            idempotent: true,
+            middlewares: Excon.defaults[:middlewares] + [Excon::Middleware::RedirectFollower]
+          )
+          Dependabot.logger.info("Received response from #{index_url} with status #{response.status}")
+
+          parsed_result = YAML.safe_load(response.body)
+          return parsed_result if parsed_result.is_a?(Hash)
+
+          Dependabot.logger.error("Error parsing Helm index: Expected a Hash")
+          nil
+        rescue Excon::Error => e
+          Dependabot.logger.error("Error fetching Helm index from #{index_url}: #{e.message}")
+          nil
+        rescue StandardError => e
+          Dependabot.logger.error("Error parsing Helm index: #{e.message}")
+          nil
         end
       end
     end

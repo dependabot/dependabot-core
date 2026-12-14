@@ -10,9 +10,49 @@ require "dependabot/helm/file_fetcher"
 require "dependabot/helm/file_parser"
 require "dependabot/helm/file_updater"
 require "dependabot/helm/update_checker"
+require "dependabot/helm/package/package_details_fetcher"
+require "dependabot/metadata_finders/base"
+
+module Dependabot
+  module Helm
+    class MetadataFinder < Dependabot::Docker::MetadataFinder
+      extend T::Sig
+
+      private
+
+      sig { override.returns(T.nilable(Dependabot::Source)) }
+      def look_up_source
+        chart_requirement = dependency.requirements.find do |requirement|
+          requirement.metadata_symbol("type") == :helm_chart
+        end
+        return super unless chart_requirement
+
+        chart_repository = chart_requirement.source_string("registry")
+        return super unless chart_repository&.start_with?("https://")
+
+        version = dependency.version
+        return unless version
+
+        package_details_fetcher = Package::PackageDetailsFetcher.new(
+          dependency: dependency,
+          credentials: credentials
+        )
+        index_url = package_details_fetcher.build_index_url(chart_repository)
+        source_urls = package_details_fetcher.fetch_chart_source_urls_from_index(index_url, dependency.name, version)
+
+        source_urls.each do |url|
+          source = Dependabot::Source.from_url(url)
+          return source if source
+        end
+
+        nil
+      end
+    end
+  end
+end
 
 Dependabot::Utils.register_requirement_class("helm", Dependabot::Docker::Requirement)
-Dependabot::MetadataFinders.register("helm", Dependabot::Docker::MetadataFinder)
+Dependabot::MetadataFinders.register("helm", Dependabot::Helm::MetadataFinder)
 
 require "dependabot/helm/version"
 Dependabot::Utils.register_version_class("helm", Dependabot::Helm::Version)

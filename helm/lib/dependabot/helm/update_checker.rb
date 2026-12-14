@@ -420,10 +420,10 @@ module Dependabot
 
       sig { params(repo_url: String).returns(String) }
       def build_index_url(repo_url)
-        repo_url_trimmed = repo_url.strip.chomp("/")
-        normalized_repo_url = repo_url_trimmed.gsub("oci://", "https://")
-
-        "#{normalized_repo_url}/index.yaml"
+        Package::PackageDetailsFetcher.new(
+          dependency: dependency,
+          credentials: credentials
+        ).build_index_url(repo_url)
       end
 
       sig { override.returns(T::Boolean) }
@@ -821,28 +821,10 @@ module Dependabot
 
       sig { params(index_url: String).returns(T.nilable(T::Hash[String, Object])) }
       def fetch_helm_chart_index(index_url)
-        Dependabot.logger.info("Fetching Helm chart index from #{index_url}")
-
-        response = Excon.get(
-          index_url,
-          idempotent: true,
-          middlewares: Excon.defaults[:middlewares] + [Excon::Middleware::RedirectFollower]
-        )
-
-        Dependabot.logger.info("Received response from #{index_url} with status #{response.status}")
-        parsed_result = YAML.safe_load(response.body)
-
-        unless parsed_result.is_a?(Hash)
-          raise Dependabot::DependencyFileNotParseable, "Expected YAML to parse into a Hash, got String instead"
-        end
-
-        parsed_result
-      rescue Excon::Error => e
-        Dependabot.logger.error("Error fetching Helm index from #{index_url}: #{e.message}")
-        nil
-      rescue StandardError => e
-        Dependabot.logger.error("Error parsing Helm index: #{e.message}")
-        nil
+        Package::PackageDetailsFetcher.new(
+          dependency: dependency,
+          credentials: credentials
+        ).fetch_helm_chart_index(index_url)
       end
 
       sig { params(all_versions: T::Array[String]).returns(T::Array[String]) }
