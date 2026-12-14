@@ -157,7 +157,10 @@ module Dependabot
 
         begin
           tags_with_release_date.each do |git_tag_with_detail|
-            if check_if_version_in_cooldown_period?(T.must(git_tag_with_detail.release_date))
+            release_date = git_tag_with_detail.release_date
+            next unless release_date
+
+            if check_if_version_in_cooldown_period?(release_date)
               fetch_tag_and_release_date_helm_using_oci << git_tag_with_detail.tag
             end
           end
