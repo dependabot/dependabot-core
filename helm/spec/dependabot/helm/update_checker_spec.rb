@@ -1563,6 +1563,48 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         expect(latest_chart_version).to eq(Dependabot::Helm::Version.new("20.11.3"))
       end
 
+      context "when chart releases have creation dates and cooldown is enabled" do
+        let(:repo_url) { "https://charts.example.com" }
+        let(:version) { "1.0.0" }
+        let(:dependency_name) { "example-chart" }
+        let(:source) { { registry: repo_url, tag: version } }
+        let(:timestamp_quotes) { "" }
+        let(:old_created) { (Time.now.utc - (10 * 24 * 60 * 60)).iso8601 }
+        let(:fresh_created) { (Time.now.utc - (24 * 60 * 60)).iso8601 }
+        let(:index_content) do
+          <<~YAML
+            entries:
+              example-chart:
+                - version: 1.0.0
+                  created: #{timestamp_quotes}#{old_created}#{timestamp_quotes}
+                - version: 1.1.0
+                  created: #{timestamp_quotes}#{old_created}#{timestamp_quotes}
+                - version: 1.2.0
+                  created: #{timestamp_quotes}#{fresh_created}#{timestamp_quotes}
+          YAML
+        end
+        let(:checker) do
+          described_class.new(
+            dependency: dependency,
+            dependency_files: [],
+            credentials: [],
+            update_cooldown: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 5)
+          )
+        end
+
+        it "uses the latest version outside the five-day cooldown" do
+          expect(checker.latest_version).to eq(Dependabot::Helm::Version.new("1.1.0"))
+        end
+
+        context "when the timestamps are quoted" do
+          let(:timestamp_quotes) { '"' }
+
+          it "uses the latest version outside the five-day cooldown" do
+            expect(checker.latest_version).to eq(Dependabot::Helm::Version.new("1.1.0"))
+          end
+        end
+      end
+
       context "when the index only has an older prerelease than the current version" do
         let(:version) { "1.9.0-beta10" }
         let(:index_content) do

@@ -87,7 +87,7 @@ module Dependabot
 
             result_lines << GitTagWithDetail.new(
               tag: release["version"], # Extract the version field
-              release_date: release["created"] # Extract the created field
+              release_date: release["created"]&.to_s # Extract the created field
             )
           end
           result_lines
