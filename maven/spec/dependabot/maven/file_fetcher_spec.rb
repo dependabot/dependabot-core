@@ -968,9 +968,70 @@ RSpec.describe Dependabot::Maven::FileFetcher do
           )
           File.write(
             File.join(repo_contents_path, ".mvn/maven.config"),
-            "-B --global-settings\n.mvn/global settings.xml\n"
+            "-B --global-settings\n\".mvn/global settings.xml\"\n"
           )
           File.write(File.join(repo_contents_path, ".mvn/global settings.xml"), "<settings/>")
+        end
+
+        context "when a Maven 3.8 settings value shares its line with another argument" do
+          before do
+            File.write(
+              File.join(repo_contents_path, ".mvn/wrapper/maven-wrapper.properties"),
+              "distributionUrl=https://example.com/apache-maven-3.8.8-bin.zip\n"
+            )
+            File.write(
+              File.join(repo_contents_path, ".mvn/maven.config"),
+              "--global-settings\n.mvn/global-settings.xml -Drevision=1.0.0\n"
+            )
+            File.write(File.join(repo_contents_path, ".mvn/global-settings.xml"), "<settings/>")
+          end
+
+          it "splits the settings value from the following property" do
+            files = fetched_files
+            config = files.find { |file| file.name == ".mvn/maven.config" }
+
+            expect(files.map(&:name)).to include(".mvn/global-settings.xml")
+            expect(config.content.lines.map(&:strip)).to eq(
+              ["--global-settings", ".mvn/global-settings.xml", "-Drevision=1.0.0"]
+            )
+          end
+        end
+
+        context "when Maven config uses single-dash long file options" do
+          before do
+            File.write(
+              File.join(repo_contents_path, ".mvn/wrapper/maven-wrapper.properties"),
+              "distributionUrl=https://example.com/apache-maven-3.8.8-bin.zip\n"
+            )
+            File.write(
+              File.join(repo_contents_path, ".mvn/maven.config"),
+              [
+                "-settings",
+                ".mvn/user-settings.xml",
+                "-file",
+                ".mvn/alternate-pom.xml",
+                "-toolchains",
+                ".mvn/toolchains.xml",
+                "-global-toolchains",
+                ".mvn/global-toolchains.xml",
+                "-log-file",
+                "logs/maven.log",
+                "-Drevision=1.0.0",
+                ""
+              ].join("\n")
+            )
+          end
+
+          it "removes each unavailable option together with its value" do
+            config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+            removed_arguments = %w(
+              -settings user-settings.xml -file alternate-pom.xml -toolchains toolchains.xml
+              -global-toolchains global-toolchains.xml -log-file logs/maven.log
+            )
+
+            expect(config.content).not_to include(*removed_arguments)
+            expect(config.content).to include("-Drevision=1.0.0")
+          end
         end
 
         it "preserves and fetches the complete settings path on the next line" do
@@ -1291,6 +1352,22 @@ RSpec.describe Dependabot::Maven::FileFetcher do
                 File.join(repo_contents_path, ".mvn/maven.config"),
                 "-q\n--quiet\n-ntp\n--no-transfer-progress\n-B\n-Drevision=1.0.0\n"
               )
+            end
+
+            context "when Maven config includes offline mode" do
+              before do
+                File.write(
+                  File.join(repo_contents_path, ".mvn/maven.config"),
+                  "-o\n--offline\n-Drevision=1.0.0\n"
+                )
+              end
+
+              it "removes offline flags so wrapper generation can download its plugin" do
+                config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+                expect(config.content).not_to include("-o", "--offline")
+                expect(config.content).to include("-Drevision=1.0.0")
+              end
             end
 
             it "removes flags that hide Maven progress" do

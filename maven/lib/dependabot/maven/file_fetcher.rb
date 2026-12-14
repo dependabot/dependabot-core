@@ -27,20 +27,25 @@ module Dependabot
       WRAPPER_JAR_RELATIVE        = ".mvn/wrapper/maven-wrapper.jar"
       WRAPPER_DOWNLOADER_RELATIVE = ".mvn/wrapper/MavenWrapperDownloader.java"
       MAVEN_CONFIG_RELATIVE       = ".mvn/maven.config"
-      GLOBAL_SETTINGS_OPTIONS = %w(--global-settings -gs).freeze
+      GLOBAL_SETTINGS_OPTIONS = %w(--global-settings -global-settings -gs).freeze
       UNMATERIALIZED_CONFIG_OPTIONS = %w(
         --toolchains
+        -toolchains
         -t
         --global-toolchains
+        -global-toolchains
         -gt
         --file
+        -file
         -f
         --settings
+        -settings
         -s
         --log-file
+        -log-file
         -l
       ).freeze
-      PROGRESS_HIDING_OPTIONS = %w(-q --quiet -ntp --no-transfer-progress).freeze
+      CONFIG_OPTIONS_TO_STRIP = %w(-q --quiet -ntp --no-transfer-progress -o --offline).freeze
       MAVEN_FAILURE_OPTIONS = %w(-fae -ff -fn).freeze
 
       WRAPPER_UNIX_SCRIPTS    = %w(mvnw mvnwDebug).freeze
@@ -138,7 +143,7 @@ module Dependabot
             next
           end
 
-          if PROGRESS_HIDING_OPTIONS.include?(argument)
+          if CONFIG_OPTIONS_TO_STRIP.include?(argument)
             index += 1
             next
           end
@@ -188,7 +193,9 @@ module Dependabot
         expecting_value = T.let(false, T::Boolean)
         lines.flat_map do |line|
           tokens = maven_config_tokens(line)
-          arguments = expecting_value && tokens.length > 1 ? [line] : tokens
+          has_option_token = tokens.any? { |token| token.start_with?("-") }
+          preserve_value_line = expecting_value && tokens.length > 1 && !has_option_token
+          arguments = preserve_value_line ? [line] : tokens
           expecting_value = (GLOBAL_SETTINGS_OPTIONS + UNMATERIALIZED_CONFIG_OPTIONS).include?(arguments.last)
           arguments
         end
