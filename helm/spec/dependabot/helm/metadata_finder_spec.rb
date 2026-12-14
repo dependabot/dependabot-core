@@ -113,6 +113,42 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
       .to include("Release notes for 0.181.0", "Release notes for 0.182.0")
   end
 
+  context "when the source URL points to a directory in a GitHub repository" do
+    let(:trailing_slash) { "" }
+    let(:index_body) do
+      {
+        "entries" => {
+          "opentelemetry-collector" => [{
+            "version" => chart_version,
+            "sources" => ["https://github.com/bitnami/charts/tree/main/bitnami/airflow#{trailing_slash}"]
+          }]
+        }
+      }.to_yaml
+    end
+
+    before do
+      stub_request(:get, "https://api.github.com/repos/bitnami/charts")
+        .to_return(status: 200, body: { private: false }.to_json, headers: { "Content-Type" => "application/json" })
+    end
+
+    shared_examples "a complete source directory" do
+      it "preserves the repository, branch and full directory" do
+        source = finder.send(:source)
+        expect(source.repo).to eq("bitnami/charts")
+        expect(source.branch).to eq("main")
+        expect(source.directory).to eq("bitnami/airflow")
+      end
+    end
+
+    it_behaves_like "a complete source directory"
+
+    context "with a trailing slash" do
+      let(:trailing_slash) { "/" }
+
+      it_behaves_like "a complete source directory"
+    end
+  end
+
   context "when a non-GitHub source precedes a GitHub source" do
     let(:index_body) do
       {
