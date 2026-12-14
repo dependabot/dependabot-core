@@ -175,6 +175,74 @@ RSpec.describe Dependabot::Sbt::UpdateChecker do
     end
   end
 
+  context "when the version comes from a val shared by several dependencies" do
+    let(:build_sbt) do
+      Dependabot::DependencyFile.new(
+        name: "build.sbt",
+        content: fixture("buildfiles", "shared_val_build.sbt")
+      )
+    end
+    let(:dependency_name) { "dev.zio:zio_2.13" }
+    let(:dependency_version) { "2.1.0" }
+    let(:dependency_requirements) do
+      [{
+        file: "build.sbt",
+        requirement: "2.1.0",
+        groups: [],
+        source: nil,
+        metadata: { property_name: "zioVersion", property_source: "build.sbt", packaging_type: "cross-versioned" }
+      }]
+    end
+
+    let(:zio_url) { "https://repo.maven.apache.org/maven2/dev/zio" }
+    let(:zio_test_sbt_releases) { fixture("maven_metadata", "zio_test_sbt_2.13.xml") }
+
+    before do
+      {
+        "zio_2.13" => fixture("maven_metadata", "zio_2.13.xml"),
+        "zio-test_2.13" => fixture("maven_metadata", "zio_test_2.13.xml"),
+        "zio-test-sbt_2.13" => zio_test_sbt_releases
+      }.each do |artifact, body|
+        stub_request(:get, "#{zio_url}/#{artifact}/maven-metadata.xml").to_return(status: 200, body: body)
+        stub_request(:get, "#{zio_url}/#{artifact}").to_return(status: 404)
+        stub_request(:head, "#{zio_url}/#{artifact}/2.1.2/#{artifact}-2.1.2.jar").to_return(status: 200)
+      end
+    end
+
+    describe "#latest_resolvable_version" do
+      subject { checker.latest_resolvable_version }
+
+      it { is_expected.to be_nil }
+    end
+
+    describe "#can_update?" do
+      subject { checker.can_update?(requirements_to_unlock: :all) }
+
+      it { is_expected.to be(true) }
+
+      context "when another dependency using the val has no release at the target version" do
+        let(:zio_test_sbt_releases) do
+          fixture("maven_metadata", "zio_test_sbt_2.13.xml").gsub(%r{\s*<version>2\.1\.2</version>}, "")
+        end
+
+        it { is_expected.to be(false) }
+      end
+    end
+
+    describe "#updated_dependencies" do
+      subject(:updated_dependencies) { checker.updated_dependencies(requirements_to_unlock: :all) }
+
+      it "updates every dependency that uses the val" do
+        expect(updated_dependencies.map { |dep| [dep.name, dep.previous_version, dep.version] })
+          .to contain_exactly(
+            ["dev.zio:zio_2.13", "2.1.0", "2.1.2"],
+            ["dev.zio:zio-test_2.13", "2.1.0", "2.1.2"],
+            ["dev.zio:zio-test-sbt_2.13", "2.1.0", "2.1.2"]
+          )
+      end
+    end
+  end
+
   describe "#lowest_security_fix_version" do
     subject { checker.lowest_security_fix_version }
 
