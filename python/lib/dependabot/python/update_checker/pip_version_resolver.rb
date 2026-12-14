@@ -79,7 +79,7 @@ module Dependabot
           return Excon::Response.new(status: cached[0], body: cached[1]) if cached
 
           host = URI(url).host
-          failure_key = metadata_failure_key(host, optional:, bypass_registry_error_cache:)
+          failure_key = metadata_failure_key(url: url, host: host, optional:, bypass_registry_error_cache:)
           if failure_key && (cached_error = scope[2][failure_key])
             raise cached_error
           end
@@ -97,12 +97,17 @@ module Dependabot
         end
 
         sig do
-          params(host: T.nilable(String), optional: T::Boolean, bypass_registry_error_cache: T::Boolean)
+          params(
+            url: String,
+            host: T.nilable(String),
+            optional: T::Boolean,
+            bypass_registry_error_cache: T::Boolean
+          )
             .returns(T.nilable(String))
         end
-        private_class_method def self.metadata_failure_key(host, optional:, bypass_registry_error_cache:)
+        private_class_method def self.metadata_failure_key(url:, host:, optional:, bypass_registry_error_cache:)
           return unless host
-          return "optional:#{host}" if optional
+          return "optional:#{url}" if optional
           return "candidate:#{host}" if bypass_registry_error_cache
 
           nil
@@ -170,6 +175,7 @@ module Dependabot
             security_advisories: T::Array[Dependabot::SecurityAdvisory],
             update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
             raise_on_ignored: T::Boolean,
+            regenerates_compiled_requirements: T::Boolean,
             dependency_group: T.nilable(Dependabot::DependencyGroup),
             grouped_dependency_ignored_versions: T::Hash[[String, String], T::Array[String]],
             grouped_dependency_security_advisories: T::Hash[[String, String], T::Array[Dependabot::SecurityAdvisory]],
@@ -185,6 +191,7 @@ module Dependabot
           security_advisories:,
           update_cooldown: nil,
           raise_on_ignored: false,
+          regenerates_compiled_requirements: false,
           dependency_group: nil,
           grouped_dependency_ignored_versions: {},
           grouped_dependency_security_advisories: {},
@@ -198,6 +205,7 @@ module Dependabot
           @security_advisories = security_advisories
           @update_cooldown = update_cooldown
           @raise_on_ignored = raise_on_ignored
+          @regenerates_compiled_requirements = regenerates_compiled_requirements
           @dependency_group = dependency_group
           @grouped_dependency_ignored_versions = grouped_dependency_ignored_versions
           @grouped_dependency_security_advisories = grouped_dependency_security_advisories
@@ -611,6 +619,7 @@ module Dependabot
 
         sig { returns(T::Boolean) }
         def constraints_dependency_has_compiled_consumer?
+          return false if @regenerates_compiled_requirements
           return false unless constraints_dependency?
 
           constraint_paths = normalized_requirement_files.filter_map do |raw_file, normalized_file|
@@ -620,13 +629,32 @@ module Dependabot
           matcher = PipCompileFileMatcher.new(manifests)
 
           dependency_files.any? do |file|
-            next false unless file.name.end_with?(".txt")
-            next false unless matcher.lockfile_for_pip_compile_file?(file)
+            compiled_consumer_references_constraints?(file, matcher, constraint_paths)
+          end
+        end
 
-            manifest = matcher.manifest_for_pip_compile_lockfile(file)
-            next false unless manifest
+        sig do
+          params(
+            file: Dependabot::DependencyFile,
+            matcher: PipCompileFileMatcher,
+            constraint_paths: T::Array[String]
+          ).returns(T::Boolean)
+        end
+        def compiled_consumer_references_constraints?(file, matcher, constraint_paths)
+          return false unless file.name.end_with?(".txt")
+          return false unless matcher.lockfile_for_pip_compile_file?(file)
 
-            manifest_references_constraint?(manifest, constraint_paths)
+          manifest = matcher.manifest_for_pip_compile_lockfile(file)
+          return false unless manifest && compiled_file_includes_dependency?(file)
+
+          manifest_references_constraint?(manifest, constraint_paths)
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
+        def compiled_file_includes_dependency?(file)
+          T.must(file.content).each_line.any? do |line|
+            match = line.match(RequirementParser::INSTALL_REQ_WITH_REQUIREMENT)
+            match && NameNormaliser.normalise(T.must(match[:name])) == NameNormaliser.normalise(dependency.name)
           end
         end
 

@@ -101,6 +101,7 @@ module Dependabot
 
             dependency_files.filter_map do |file|
               next unless file.name.end_with?(".txt")
+              next unless pip_compile_output?(file)
 
               updated_content = File.read(file.name)
 
@@ -634,6 +635,11 @@ module Dependabot
             .find { |f| f.name == filename.gsub(/\.in$/, ".txt") }
 
           compiled_file
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
+        def pip_compile_output?(file)
+          compile_files.any? { |manifest| compiled_file_for_filename(manifest.name) == file }
         end
 
         sig { params(filename: T.any(String, Symbol)).returns(String) }

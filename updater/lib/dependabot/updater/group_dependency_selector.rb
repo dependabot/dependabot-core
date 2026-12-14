@@ -309,7 +309,12 @@ module Dependabot
 
       sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
       def security_update_companion?(dep, job)
-        job.security_updates_only? && job.security_advisories_for(dep).empty?
+        return false unless job.security_updates_only?
+
+        installed_version = dep.previous_version || dep.version
+        return false unless installed_version
+
+        job.security_advisories_for(dep).none? { |advisory| advisory.affects_version?(installed_version) }
       end
 
       sig { params(dep_name: String, pattern: String).returns(T::Boolean) }

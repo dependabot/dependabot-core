@@ -73,9 +73,16 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
   end
 
   describe ".fetch_metadata" do
-    it "fast-fails optional requests to a host after a transport failure" do
+    it "fast-fails repeated optional requests without suppressing other packages" do
       error = Excon::Error::Timeout.new("unreachable")
-      expect(Excon).to receive(:get).once.and_raise(error)
+      response = Excon::Response.new(status: 200, body: "{}")
+      requests = []
+      allow(Excon).to receive(:get) do |url, **_kwargs|
+        requests << url
+        raise error if url.include?("package-a")
+
+        response
+      end
 
       expect do
         described_class.fetch_metadata(
@@ -88,10 +95,22 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       expect do
         described_class.fetch_metadata(
           credentials: credentials,
-          url: "https://metadata.example/package-b/1.0/json/",
+          url: "https://metadata.example/package-a/1.0/json/",
           optional: true
         )
       end.to raise_error(Excon::Error::Timeout)
+
+      expect(
+        described_class.fetch_metadata(
+          credentials: credentials,
+          url: "https://metadata.example/package-b/1.0/json/",
+          optional: true
+        )
+      ).to eq(response)
+      expect(requests).to contain_exactly(
+        "https://metadata.example/package-a/1.0/json/",
+        "https://metadata.example/package-b/1.0/json/"
+      )
     end
   end
 
@@ -219,6 +238,58 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       it "rejects a full unlock that would leave the compiled consumer unchanged" do
         expect(resolver.resolvable_versions_with_full_unlock).to be_nil
       end
+
+      context "when the dependency is not in the compiled consumer" do
+        let(:compiled_requirements) do
+          Dependabot::DependencyFile.new(
+            name: "requirements/test.txt",
+            content: "another-package==1.0.0\n"
+          )
+        end
+
+        it "allows the full unlock" do
+          allow(resolver).to receive_messages(
+            full_unlock_candidate: sdk_candidate,
+            conflicting_group_pins: []
+          )
+
+          expect(resolver.resolvable_versions_with_full_unlock).to eq("sdk" => sdk_candidate)
+        end
+      end
+
+      context "when UV can regenerate the compiled consumer" do
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: "sdk",
+            version: "1.0.0",
+            requirements: [{
+              file: "requirements/constraints.txt", requirement: "==1.0.0", groups: [], source: nil
+            }],
+            package_manager: "uv"
+          )
+        end
+        let(:resolver) do
+          described_class.new(
+            dependency: dependency,
+            dependency_files: dependency_files,
+            credentials: credentials,
+            ignored_versions: [],
+            security_advisories: security_advisories,
+            dependency_group: dependency_group,
+            grouped_dependencies: [dependency, peer],
+            regenerates_compiled_requirements: true
+          )
+        end
+
+        it "allows the full unlock" do
+          allow(resolver).to receive_messages(
+            full_unlock_candidate: sdk_candidate,
+            conflicting_group_pins: []
+          )
+
+          expect(resolver.resolvable_versions_with_full_unlock).to eq("sdk" => sdk_candidate)
+        end
+      end
     end
   end
 
@@ -253,6 +324,17 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
       it "rejects an update that would leave the compiled consumer unchanged" do
         expect(latest_resolvable_version).to be_nil
+      end
+
+      context "when the dependency is not in the compiled consumer" do
+        let(:compiled_requirements) do
+          Dependabot::DependencyFile.new(
+            name: "requirements/test.txt",
+            content: "another-package==1.0.0\n"
+          )
+        end
+
+        it { is_expected.to eq(Gem::Version.new("3.2.4")) }
       end
     end
 

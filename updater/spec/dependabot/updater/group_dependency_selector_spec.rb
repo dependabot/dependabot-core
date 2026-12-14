@@ -252,12 +252,13 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
       end
 
       it "retains permitted non-vulnerable security companions" do
+        vulnerable_advisory = double(affects_version?: true)
         allow(job).to receive_messages(
           security_updates_only?: true,
           dependencies: %w(rails redis-client)
         )
         allow(job).to receive(:security_advisories_for) do |dep|
-          dep.name == "rails" ? [Object.new] : []
+          dep.name == "rails" ? [vulnerable_advisory] : []
         end
         allow(job).to receive(:allowed_update?) do |dep, check_vulnerability: true, **|
           dep.name == "rails" || (!check_vulnerability && dep.name == "redis-client")
@@ -273,14 +274,38 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
         expect(dependency_change.updated_dependencies.map(&:name)).to contain_exactly("rails", "redis-client")
       end
 
+      it "treats a peer with only historical advisories as a security companion" do
+        dependency = create_dependency("redis-client", "2.0.0")
+        advisory = double
+        allow(advisory).to receive(:affects_version?) { |version| version == "1.0.0" }
+        allow(job).to receive_messages(
+          security_updates_only?: true,
+          ignore_conditions_for: [],
+          security_advisories_for: [advisory]
+        )
+        allow(job).to receive(:allowed_update?) do |_dep, check_vulnerability:, **|
+          !check_vulnerability
+        end
+        allow(dependency_group).to receive(:contains?).and_return(true)
+        allow(selector).to receive(:dependency_belongs_to_more_specific_group?).and_return(false)
+
+        expect(selector.eligible_for_group?(dependency, job: job, directory: "/api")).to be(true)
+        expect(job).to have_received(:allowed_update?).with(
+          dependency,
+          check_previous_version: false,
+          check_vulnerability: false
+        )
+      end
+
       it "checks current versions before resolution and previous versions after an update" do
         current_dependency = create_dependency("rails", "7.0.1")
         updated_dependency = create_dependency("rails", "7.0.1", previous_version: "7.0.0")
+        vulnerable_advisory = double(affects_version?: true)
         allow(job).to receive_messages(
           security_updates_only?: true,
           dependencies: ["rails"],
           ignore_conditions_for: [],
-          security_advisories_for: [Object.new],
+          security_advisories_for: [vulnerable_advisory],
           allowed_update?: true
         )
         allow(dependency_group).to receive(:contains?).and_return(true)

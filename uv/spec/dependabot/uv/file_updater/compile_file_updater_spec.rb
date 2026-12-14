@@ -185,7 +185,7 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
       let(:core_manifest) do
         Dependabot::DependencyFile.new(
           name: "requirements/core.in",
-          content: "-c constraints.txt\npydantic-core==2.46.5\n"
+          content: "-c constraints.txt\npydantic-core>=2.46.5,<3.0\n"
         )
       end
       let(:core_compiled) do
@@ -197,7 +197,7 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
       let(:constraints_file) do
         Dependabot::DependencyFile.new(
           name: "requirements/constraints.txt",
-          content: "pydantic-core==2.46.5\n"
+          content: "pydantic-core>=2.46.5,<3.0\n"
         )
       end
       let(:core_update) do
@@ -206,12 +206,12 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
           version: "2.50.5",
           previous_version: "2.46.5",
           requirements: [
-            { file: "requirements/core.in", requirement: "==2.50.5", groups: [], source: nil },
-            { file: "requirements/constraints.txt", requirement: "==2.50.5", groups: [], source: nil }
+            { file: "requirements/core.in", requirement: ">=2.50.5,<3.0", groups: [], source: nil },
+            { file: "requirements/constraints.txt", requirement: ">=2.50.5,<3.0", groups: [], source: nil }
           ],
           previous_requirements: [
-            { file: "requirements/core.in", requirement: "==2.46.5", groups: [], source: nil },
-            { file: "requirements/constraints.txt", requirement: "==2.46.5", groups: [], source: nil }
+            { file: "requirements/core.in", requirement: ">=2.46.5,<3.0", groups: [], source: nil },
+            { file: "requirements/constraints.txt", requirement: ">=2.46.5,<3.0", groups: [], source: nil }
           ],
           package_manager: "uv"
         )
@@ -236,7 +236,7 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
 
         expect(compile_attempts).to eq(["pydantic-core==2.50.5\n"])
         expect(files.find { |file| file.name == "requirements/constraints.txt" }.content)
-          .to eq("pydantic-core==2.50.5\n")
+          .to eq("pydantic-core>=2.50.5,<3.0\n")
       end
     end
 
