@@ -13,6 +13,7 @@ require "dependabot/update_checkers/base"
 require "dependabot/update_checkers"
 require "dependabot/experiments"
 require "dependabot/service"
+require "dependabot/python/version"
 
 RSpec.describe Dependabot::Updater::GroupUpdateCreation do
   # Create a test class that includes the module to test it

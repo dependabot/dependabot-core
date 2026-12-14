@@ -371,6 +371,31 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
     end
   end
 
+  context "when the peer pin is in an included constraints file" do
+    let(:lead_index) { 1 }
+    let(:group) { nil }
+    let(:dependency_files) do
+      [
+        Dependabot::DependencyFile.new(
+          name: "constraints.txt",
+          content: "-c nested/peer-constraints.txt\npydantic-core==2.46.5\n"
+        ),
+        Dependabot::DependencyFile.new(
+          name: "nested/peer-constraints.txt",
+          content: "-c ../shared/pins.txt\n"
+        ),
+        Dependabot::DependencyFile.new(
+          name: "shared/pins.txt",
+          content: "-c ../constraints.txt\npydantic==2.13.5\n"
+        )
+      ]
+    end
+
+    it "blocks a peer update that violates the included package's exact requirement" do
+      expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+    end
+  end
+
   context "when a compiled requirements file consumes only the coupled peer pin" do
     let(:dependency_files) do
       super() + [

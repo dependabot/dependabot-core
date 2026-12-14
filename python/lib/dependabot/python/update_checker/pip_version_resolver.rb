@@ -738,16 +738,41 @@ module Dependabot
         sig { returns(T::Array[[String, String]]) }
         def pinned_constraints_file_dependencies
           constraint_paths = normalized_requirement_files.filter_map do |raw_file, normalized_file|
-            normalized_file if constraints_file_path?(raw_file: raw_file, normalized_file: normalized_file)
+            normalized_file if constraints_file_path?(raw_file:, normalized_file:)
+          end
+          constraint_files_from_paths(constraint_paths).flat_map do |file|
+            pinned_dependencies_from_constraint_file(file)
+          end
+        end
+
+        sig { params(paths: T::Array[String]).returns(T::Array[Dependabot::DependencyFile]) }
+        def constraint_files_from_paths(paths)
+          pending_paths = T.let(paths.uniq, T::Array[String])
+          visited_paths = T.let({}, T::Hash[String, T::Boolean])
+          constraint_files = T.let([], T::Array[Dependabot::DependencyFile])
+
+          until pending_paths.empty?
+            path = T.must(pending_paths.shift)
+            next if visited_paths[path]
+
+            visited_paths[path] = true
+            file = dependency_files.find { |candidate| normalize_path(candidate.name) == path }
+            next unless file
+
+            constraint_files << file
+            pending_paths.concat(requirement_constraints_from_file(file))
           end
 
-          dependency_files.select { |file| constraint_paths.include?(normalize_path(file.name)) }.flat_map do |file|
-            # Keep full-line comments' newlines so they end any pending continuation.
-            content = file.content.to_s.gsub(/^[ \t]*#[^\r\n]*/, "").gsub(/\\(?:\r?\n|\z)/, "")
-            content.each_line.filter_map do |line|
-              entry = constraints_line_entry(line)
-              exact_pin_from(entry) if entry
-            end
+          constraint_files
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(T::Array[[String, String]]) }
+        def pinned_dependencies_from_constraint_file(file)
+          # Keep full-line comments' newlines so they end any pending continuation.
+          content = file.content.to_s.gsub(/^[ \t]*#[^\r\n]*/, "").gsub(/\\(?:\r?\n|\z)/, "")
+          content.each_line.filter_map do |line|
+            entry = constraints_line_entry(line)
+            exact_pin_from(entry) if entry
           end
         end
 
