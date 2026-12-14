@@ -291,8 +291,8 @@ module Dependabot
         original_constraints = original_dependency&.match(/^\s*constraints\s*=\s*"([^"]*)"/)&.captures&.first
 
         base_dir = T.must(dependency_files.first).directory
-        platforms = architecture_type.map { |arch| "-platform=#{arch}" }.join(" ")
         SharedHelpers.in_a_temporary_repo_directory(base_dir, repo_contents_path) do
+          platforms = architecture_type.map { |arch| "-platform=#{arch}" }.join(" ")
           # Determine the provider using the original manifest files
           # Update the provider requirements in case the previous requirement doesn't allow the new version
           updated_manifest_files.each { |f| File.write(f.name, f.content) }
@@ -373,6 +373,7 @@ module Dependabot
       end
       def provider_source_matches?(provider, provider_source)
         source = provider.source || "hashicorp/#{provider.name}"
+        source = "hashicorp/#{source}" if source.count("/").zero?
         source = "registry.terraform.io/#{source}" if source.count("/") == 1
         source.casecmp(provider_source)&.zero? || false
       end
@@ -383,26 +384,53 @@ module Dependabot
       end
       def lock_provider(content, provider_source, platforms, local_name)
         override_file = T.let(nil, T.nilable(File))
-        if local_name
-          override_contents = "terraform {\n  required_providers {\n    #{local_name} = { " \
-                              "source = #{provider_source.dump}, " \
-                              "version = #{('= ' + T.must(dependency.version)).dump} }\n  }\n}\n"
-          override_file = Tempfile.create(["zzzz_dependabot_", "_override.tf"], ".")
-          override_file.write(override_contents)
-          override_file.close
+        lockfile_content = T.let(nil, T.nilable(String))
+        has_user_overrides = Dir.glob(["override.tf", "*_override.tf", "override.tf.json", "*_override.tf.json"]).any?
+        begin
+          if local_name
+            override_contents = "terraform {\n  required_providers {\n    #{local_name} = { " \
+                                "source = #{provider_source.dump}, " \
+                                "version = #{('= ' + T.must(dependency.version)).dump} }\n  }\n}\n"
+            override_file = Tempfile.create(["zzzz_dependabot_", "_override.tf"], ".")
+            override_file.write(override_contents)
+            override_file.close
+          end
+          File.write(".terraform.lock.hcl", content)
+          SharedHelpers.run_shell_command(
+            "terraform providers lock #{platforms} #{provider_source}",
+            fingerprint: "terraform providers lock <platforms> <provider_source>",
+            env: terraform_env
+          )
+          lockfile_content = File.read(".terraform.lock.hcl")
+        ensure
+          if override_file
+            override_file.close unless override_file.closed?
+            File.unlink(override_file.path)
+          end
         end
-        File.write(".terraform.lock.hcl", content)
+
+        verify_locked_provider_version(provider_source, platforms, lockfile_content) if local_name && has_user_overrides
+
+        lockfile_content
+      end
+
+      sig { params(provider_source: String, platforms: String, lockfile_content: String).void }
+      def verify_locked_provider_version(provider_source, platforms, lockfile_content)
+        File.write(".terraform.lock.hcl", lockfile_content)
         SharedHelpers.run_shell_command(
           "terraform providers lock #{platforms} #{provider_source}",
           fingerprint: "terraform providers lock <platforms> <provider_source>",
           env: terraform_env
         )
-        File.read(".terraform.lock.hcl")
-      ensure
-        if override_file
-          override_file.close unless override_file.closed?
-          File.unlink(override_file.path)
-        end
+        verified_entry = T.cast(
+          File.read(".terraform.lock.hcl").scan(lockfile_declaration_regex(provider_source)).first,
+          T.nilable(String)
+        )
+        verified_version = verified_entry&.match(/^\s*version\s*=\s*"([^"]+)"/)&.captures&.first
+        return if verified_version == dependency.version
+
+        raise Dependabot::DependencyFileNotResolvable,
+              "Terraform locked #{provider_source} to #{verified_version}, expected #{dependency.version}"
       end
 
       sig { void }

@@ -1011,7 +1011,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               'source = "registry.terraform.io/hashicorp/aws"', 'version = "= 3.42.0"'
             )
           end
-          version = pinned ? "3.42.0" : "3.45.0"
+          version = simulated_provider_version(command, final_lock_attempts, pinned)
           constraints = ">= 3.37.0, < 3.46.0"
           constraints += ", 3.42.0" if pinned
           File.write(
@@ -1021,6 +1021,17 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               .sub('constraints = ">= 3.37.0, < 3.46.0"', %(constraints = "#{constraints}"))
           )
           ""
+        end
+
+        def simulated_provider_version(command, final_lock_attempts, pinned)
+          return "3.42.0" if pinned
+          return "3.45.0" if command.include?("-no-color") || final_lock_attempts <= 1 || user_override_has_version?
+
+          "3.42.0"
+        end
+
+        def user_override_has_version?
+          Dir.glob("*override.tf").any? { |path| File.read(path).match?(/version\s*=/) }
         end
 
         before { stub_provider_lock }
@@ -1122,17 +1133,24 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             original_lockfile.sub!(/^  constraints = ">= 3\.37\.0, < 3\.46\.0"\n/, "") if remove_constraints
             File.write(File.join(repo_contents_path, user_override_name), user_override_content) if user_override_name
 
+            lock_attempts = 0
             allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
                                                                                                  **kwargs|
               if command.start_with?("terraform providers lock")
                 if command.include?("-no-color")
                   File.write(".terraform.lock.hcl", original_lockfile)
                 else
+                  lock_attempts += 1
                   declarations = Dir.glob("*override.tf").filter_map do |path|
                     File.read(path).match(/#{Regexp.escape(provider_local_name)}\s*=\s*\{[^}]*version\s*=\s*"([^"]+)"/m)
                   end
                   selected = declarations.last&.captures&.first
-                  version = selected == "= 3.42.0" ? "3.42.0" : "3.45.0"
+                  user_override_version = if user_override_name
+                                            File.read(user_override_name)
+                                                .match(/version\s*=\s*"([^"]+)"/)&.captures&.first
+                                          end
+                  verified_lock = lock_attempts > 1 && user_override_version.nil?
+                  version = selected == "= 3.42.0" || verified_lock ? "3.42.0" : "3.45.0"
                   constraints = selected || ">= 3.37.0, < 3.46.0"
                   lockfile_content = original_lockfile.sub('version     = "3.37.0"', %(version     = "#{version}"))
                   lockfile_content.sub!(/^  constraints = ".*"\n/, "")
@@ -1302,10 +1320,9 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               HCL
             end
 
-            it "does not silently lock the later override's version" do
-              lock = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }.content
-
-              expect(lock).to include('version     = "3.42.0"')
+            it "raises when the selected version conflicts with the later override" do
+              expect { updated_dependency_files }
+                .to raise_error(Dependabot::DependencyFileNotResolvable)
               expect(File.read(File.join(repo_contents_path, user_override_name))).to eq(user_override_content)
             end
           end
@@ -1332,6 +1349,119 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             end
           end
 
+          context "when a later override excludes the selected version" do
+            let(:user_override_name) { "zzz_override.tf" }
+            let(:user_override_content) do
+              <<~HCL
+                terraform {
+                  required_providers {
+                    aws = {
+                      version = "<= 3.41.0"
+                    }
+                  }
+                }
+              HCL
+            end
+
+            it "raises rather than returning a lockfile that Terraform will reject" do
+              expect { updated_dependency_files }
+                .to raise_error(Dependabot::DependencyFileNotResolvable)
+            end
+          end
+
+          context "when the source contains only a provider name" do
+            let(:generated_override_contents) { [] }
+
+            let(:files) do
+              project_files = super()
+              manifest = project_files.find { |file| file.name == "versions.tf" }.dup
+              manifest.content = <<~HCL
+                terraform {
+                  required_providers {
+                    aws = {
+                      source = "random"
+                      version = ">= 3.37.0, < 3.46.0"
+                    }
+                  }
+                }
+              HCL
+              lockfile = project_files.find { |file| file.name == ".terraform.lock.hcl" }.dup
+              lockfile.content = lockfile.content.match(
+                %r{provider "registry\.terraform\.io/hashicorp/aws" \{.*?^\}}m
+              ).to_s.gsub("registry.terraform.io/hashicorp/aws", "registry.terraform.io/hashicorp/random") + "\n"
+              [manifest, lockfile]
+            end
+
+            let(:dependencies) do
+              dependency = super().first
+              requirement = dependency.requirements.first.merge(
+                source: {
+                  type: "provider",
+                  registry_hostname: "registry.terraform.io",
+                  module_identifier: "hashicorp/random"
+                }
+              )
+              [Dependabot::Dependency.new(
+                **dependency.to_h.transform_keys(&:to_sym),
+                name: "hashicorp/random",
+                requirements: [requirement],
+                previous_requirements: [requirement]
+              )]
+            end
+
+            before do
+              lockfile = files.find { |file| file.name == ".terraform.lock.hcl" }
+              allow(Dependabot::SharedHelpers).to receive(:reset_git_repo)
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                   **kwargs|
+                if command.start_with?("terraform providers lock")
+                  if command.include?("-no-color")
+                    File.write(".terraform.lock.hcl", lockfile.content)
+                  else
+                    generated_override_contents.concat(
+                      generated_override_files.map { |path| File.read(path) }
+                    )
+                    File.write(
+                      ".terraform.lock.hcl",
+                      lockfile.content.sub('version     = "3.37.0"', 'version     = "3.42.0"')
+                    )
+                  end
+                  ""
+                else
+                  original.call(command, **kwargs)
+                end
+              end
+            end
+
+            it "pins the provider using the inferred hashicorp namespace" do
+              lock = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }.content
+              expect(lock).to include('version     = "3.42.0"')
+              expect(generated_override_contents.join).to include(
+                'source = "registry.terraform.io/hashicorp/random"', 'version = "= 3.42.0"'
+              )
+            end
+          end
+
+          context "when architecture lookup has no matching releases" do
+            before do
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                   **kwargs|
+                if command.start_with?("terraform providers lock") && command.include?("-no-color")
+                  raise Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+                    message: "Could not retrieve providers for locking: no available releases match constraints",
+                    error_context: {}
+                  )
+                end
+                original.call(command, **kwargs)
+              end
+            end
+
+            it "converts the helper error to a dependency file error" do
+              expect { updated_dependency_files }
+                .to raise_error(Dependabot::DependencyFileNotResolvable, /no matching constraints found/)
+            end
+          end
+
           context "when the source uses its implicit default" do
             let(:generated_override_contents) { [] }
 
@@ -1340,23 +1470,25 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               manifest.content.sub!('source  = "hashicorp/aws"', "")
               File.write(File.join(repo_contents_path, "versions.tf"), manifest.content)
               allow(Dependabot::SharedHelpers).to receive(:reset_git_repo)
-              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |_original, command,
-                                                                                                   **_kwargs|
-                raise "Unexpected command: #{command}" unless command.start_with?("terraform providers lock")
-
-                if command.include?("-no-color")
-                  File.write(".terraform.lock.hcl", files.find { |file| file.name == ".terraform.lock.hcl" }.content)
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                                   **kwargs|
+                if command.start_with?("terraform providers lock")
+                  if command.include?("-no-color")
+                    File.write(".terraform.lock.hcl", files.find { |file| file.name == ".terraform.lock.hcl" }.content)
+                  else
+                    generated_override_contents.concat(
+                      generated_override_files.map { |path| File.read(path) }
+                    )
+                    lockfile_content = files.find { |file| file.name == ".terraform.lock.hcl" }.content
+                    File.write(
+                      ".terraform.lock.hcl",
+                      lockfile_content.sub('version     = "3.37.0"', 'version     = "3.42.0"')
+                    )
+                  end
+                  ""
                 else
-                  generated_override_contents.concat(
-                    generated_override_files.map { |path| File.read(path) }
-                  )
-                  lockfile_content = files.find { |file| file.name == ".terraform.lock.hcl" }.content
-                  File.write(
-                    ".terraform.lock.hcl",
-                    lockfile_content.sub('version     = "3.37.0"', 'version     = "3.42.0"')
-                  )
+                  original.call(command, **kwargs)
                 end
-                ""
               end
             end
 
