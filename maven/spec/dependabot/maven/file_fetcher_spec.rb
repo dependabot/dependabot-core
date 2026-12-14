@@ -925,6 +925,24 @@ RSpec.describe Dependabot::Maven::FileFetcher do
           File.write(File.join(repo_contents_path, "settings.xml"), "<settings/>")
         end
 
+        context "when the single-dash global settings option has an inline path" do
+          before do
+            File.write(
+              File.join(repo_contents_path, ".mvn/maven.config"),
+              "-global-settings=.mvn/global-settings.xml\n"
+            )
+            File.write(File.join(repo_contents_path, ".mvn/global-settings.xml"), "<settings/>")
+          end
+
+          it "fetches the settings file and keeps the option" do
+            files = fetched_files
+            config = files.find { |file| file.name == ".mvn/maven.config" }
+
+            expect(files.map(&:name)).to include(".mvn/global-settings.xml")
+            expect(config.content).to eq("-global-settings=.mvn/global-settings.xml\n")
+          end
+        end
+
         it "normalizes an inline path to the fetched file" do
           File.write(File.join(repo_contents_path, ".mvn/maven.config"), "--global-settings=config/../settings.xml\n")
           files = fetched_files
@@ -1008,14 +1026,22 @@ RSpec.describe Dependabot::Maven::FileFetcher do
               [
                 "-settings",
                 ".mvn/user-settings.xml",
+                "-fpom.xml",
+                "-ssettings.xml",
+                "-gtglobal.xml",
+                "-tfoo.xml",
                 "-file",
                 ".mvn/alternate-pom.xml",
                 "-toolchains",
                 ".mvn/toolchains.xml",
+                "-T",
+                "2",
                 "-global-toolchains",
                 ".mvn/global-toolchains.xml",
                 "-log-file",
                 "logs/maven.log",
+                "-threads",
+                "2",
                 "-Drevision=1.0.0",
                 ""
               ].join("\n")
@@ -1025,11 +1051,31 @@ RSpec.describe Dependabot::Maven::FileFetcher do
           it "removes each unavailable option together with its value" do
             config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
             removed_arguments = %w(
-              -settings user-settings.xml -file alternate-pom.xml -toolchains toolchains.xml
+              -settings user-settings.xml -fpom.xml -ssettings.xml -gtglobal.xml -tfoo.xml
+              -file alternate-pom.xml -toolchains toolchains.xml
               -global-toolchains global-toolchains.xml -log-file logs/maven.log
             )
 
-            expect(config.content).not_to include(*removed_arguments)
+            removed_arguments.each do |argument|
+              expect(config.content).not_to include(argument)
+            end
+            expect(config.content.lines.map(&:strip)).to include("-threads", "2", "-T", "-Drevision=1.0.0")
+          end
+        end
+
+        context "when file options have attached short-form paths" do
+          before do
+            File.write(
+              File.join(repo_contents_path, ".mvn/maven.config"),
+              "-fpom.xml\n-ssettings.xml\n-gtglobal.xml\n-tfoo.xml\n-gssettings.xml\n-Drevision=1.0.0\n"
+            )
+          end
+
+          it "removes options whose attached targets aren't fetched" do
+            config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+            attached_options = %w(-fpom.xml -ssettings.xml -gtglobal.xml -tfoo.xml -gssettings.xml)
+            attached_options.each { |option| expect(config.content).not_to include(option) }
             expect(config.content).to include("-Drevision=1.0.0")
           end
         end
@@ -1358,15 +1404,31 @@ RSpec.describe Dependabot::Maven::FileFetcher do
               before do
                 File.write(
                   File.join(repo_contents_path, ".mvn/maven.config"),
-                  "-o\n--offline\n-Drevision=1.0.0\n"
+                  "-o\n--offline\n-offline\n-fn\n--fail-never\n-Drevision=1.0.0\n"
                 )
               end
 
-              it "removes offline flags so wrapper generation can download its plugin" do
+              it "removes flags that prevent wrapper generation failures and downloads from being observed" do
                 config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
 
-                expect(config.content).not_to include("-o", "--offline")
+                expect(config.content).not_to include("-o", "--offline", "-offline", "-fn", "--fail-never")
                 expect(config.content).to include("-Drevision=1.0.0")
+              end
+            end
+
+            context "when Maven config includes single-dash long progress options" do
+              before do
+                File.write(
+                  File.join(repo_contents_path, ".mvn/maven.config"),
+                  "-quiet\n-no-transfer-progress\n-threads\n2\n-Drevision=1.0.0\n"
+                )
+              end
+
+              it "strips progress options without consuming unrelated long options" do
+                config = fetched_files.find { |file| file.name == ".mvn/maven.config" }
+
+                expect(config.content).not_to include("-quiet", "-no-transfer-progress")
+                expect(config.content.lines.map(&:strip)).to include("-threads", "2", "-Drevision=1.0.0")
               end
             end
 
@@ -1440,14 +1502,16 @@ RSpec.describe Dependabot::Maven::FileFetcher do
           it "retains valid settings and unrelated flags while removing unavailable file inputs" do
             files = fetched_files
             config = files.find { |file| file.name == ".mvn/maven.config" }.content
+            removed_options = [
+              "--settings", "-s\n", "-s.mvn", "user-settings.xml", "-f.mvn", "-t.mvn", "-gt.mvn",
+              ".mvn/other.xml", "-fn"
+            ]
 
             expect(files.map(&:name)).to include(".mvn/global-settings.xml")
             expect(config.lines.map(&:strip)).to include(
-              "--global-settings", ".mvn/global-settings.xml", "-Dnext=value", "-fae", "-ff", "-fn"
+              "--global-settings", ".mvn/global-settings.xml", "-Dnext=value", "-fae", "-ff"
             )
-            expect(config).not_to include(
-              "--settings", "-s\n", "-s.mvn", "user-settings.xml", "-f.mvn", "-t.mvn", "-gt.mvn", ".mvn/other.xml"
-            )
+            expect(config).not_to include(*removed_options)
             expect(config.scan("--global-settings").length).to eq(1)
           end
         end

@@ -45,9 +45,18 @@ module Dependabot
         -log-file
         -l
       ).freeze
-      CONFIG_OPTIONS_TO_STRIP = %w(-q --quiet -ntp --no-transfer-progress -o --offline).freeze
-      MAVEN_FAILURE_OPTIONS = %w(-fae -ff -fn).freeze
-
+      ATTACHED_FILE_OPTIONS = %w(
+        --toolchains --global-toolchains --file --settings
+        -toolchains -global-toolchains -file -settings
+        -gt -t -f -s
+      ).freeze
+      CONFIG_OPTIONS_TO_STRIP = %w(
+        -q --quiet -quiet
+        -ntp --no-transfer-progress -no-transfer-progress
+        -o --offline -offline
+        -fn --fail-never
+      ).freeze
+      MAVEN_FAILURE_OPTIONS = %w(-fae -ff).freeze
       WRAPPER_UNIX_SCRIPTS    = %w(mvnw mvnwDebug).freeze
       WRAPPER_WINDOWS_SCRIPTS = %w(mvnw.cmd mvnwDebug.cmd).freeze
       WRAPPER_ALL_SCRIPTS     = T.let((WRAPPER_UNIX_SCRIPTS + WRAPPER_WINDOWS_SCRIPTS).freeze, T::Array[String])
@@ -279,17 +288,27 @@ module Dependabot
 
       sig { params(argument: String).returns(T::Boolean) }
       def unmaterialized_config_option?(argument)
-        return false if MAVEN_FAILURE_OPTIONS.include?(argument)
-        return true if argument.start_with?("--log-file=", "-l")
+        return true if argument.start_with?("--log-file=")
 
         UNMATERIALIZED_CONFIG_OPTIONS.any? { |option| argument.start_with?("#{option}=") } ||
-          %w(-f -t -gt -s).any? { |option| argument.start_with?(option) && argument != option }
+          attached_short_file_option?(argument) ||
+          (argument.start_with?("-l") && argument.delete_prefix("-l").include?("/"))
+      end
+
+      sig { params(argument: String).returns(T::Boolean) }
+      def attached_short_file_option?(argument)
+        return false if MAVEN_FAILURE_OPTIONS.include?(argument)
+        return false if argument == "-threads" || argument.start_with?("-threads=")
+
+        ATTACHED_FILE_OPTIONS.any? { |option| argument.start_with?(option) && argument != option }
       end
 
       sig { params(argument: String).returns(T.nilable(String)) }
       def inline_global_settings_path(argument)
         if argument.start_with?("--global-settings=")
           argument.delete_prefix("--global-settings=")
+        elsif argument.start_with?("-global-settings=")
+          argument.delete_prefix("-global-settings=")
         elsif argument.start_with?("-gs=")
           argument.delete_prefix("-gs=")
         elsif argument.start_with?("-gs")
