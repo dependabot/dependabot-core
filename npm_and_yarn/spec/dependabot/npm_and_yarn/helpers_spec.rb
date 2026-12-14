@@ -485,6 +485,30 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "::npm_major_for_node" do
+    it "keeps npm 12 on a compatible Node.js" do
+      expect(described_class.npm_major_for_node(12, "24.15.0")).to eq(12)
+      expect(described_class.npm_major_for_node(12, "22.22.2")).to eq(12)
+    end
+
+    it "falls back to the newest compatible npm major" do
+      expect(described_class.npm_major_for_node(12, "22.9.0")).to eq(11)
+      expect(described_class.npm_major_for_node(12, "20.9.0")).to eq(10)
+    end
+
+    it "never picks a major newer than requested" do
+      expect(described_class.npm_major_for_node(10, "24.15.0")).to eq(10)
+    end
+
+    it "returns nil when no known npm major supports the Node.js version" do
+      expect(described_class.npm_major_for_node(12, "16.20.0")).to be_nil
+    end
+
+    it "keeps the requested major when the Node.js version is unknown" do
+      expect(described_class.npm_major_for_node(12, nil)).to eq(12)
+    end
+  end
+
   describe "::npmrc_configured_setting" do
     let(:npmrc_file) do
       Dependabot::DependencyFile.new(

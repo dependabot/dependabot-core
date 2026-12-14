@@ -138,7 +138,7 @@ module Dependabot
       end
     end
 
-    class PackageManagerHelper
+    class PackageManagerHelper # rubocop:disable Metrics/ClassLength
       extend T::Sig
       extend T::Helpers
 
@@ -477,6 +477,9 @@ module Dependabot
 
       sig { params(name: String, version: T.nilable(String)).void }
       def install(name, version)
+        version = node_compatible_npm_version(name, version)
+        return Helpers.fallback_to_local_version(name, env: corepack_env) if version.nil?
+
         Dependabot.logger.info("Installing \"#{name}@#{version}\"")
 
         begin
@@ -487,6 +490,24 @@ module Dependabot
           recover_from_failed_install(name, version.to_s)
         end
       end
+
+      # An unpinned npm is installed at the newest major, which may not run on the Node.js chosen for the project.
+      # Use the newest npm major that does, or the Node.js bundled npm when none is known to. Exact pins are kept.
+      sig { params(name: String, version: T.nilable(String)).returns(T.nilable(String)) }
+      def node_compatible_npm_version(name, version)
+        return version unless name == NpmPackageManager::NAME
+        return version if @manifest_package_manager&.start_with?("#{NpmPackageManager::NAME}@")
+
+        requested_major = version.to_s.split(".").first.to_i
+        return version unless requested_major.positive?
+
+        major = Helpers.npm_major_for_node(requested_major, Helpers.node_version)
+        return version if major == requested_major
+
+        Dependabot.logger.info("npm #{version} does not support this Node.js version; using #{major || 'local'}")
+        major&.to_s
+      end
+      private :node_compatible_npm_version
 
       # The image only caches npm's latest release plus the latest of each older major, so an exact npm pin
       # usually misses the cache. Stay on the pinned major rather than silently updating with the image's npm.

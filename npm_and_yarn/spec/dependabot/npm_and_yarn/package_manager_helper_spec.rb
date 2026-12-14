@@ -80,6 +80,42 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
       end
     end
 
+    context "when an unpinned npm defaults to a major the project's Node.js cannot run" do
+      let(:package_json) { { "engines" => { "npm" => ">=9.3.1" } } }
+
+      before do
+        allow(helper).to receive(:package_manager).and_return(
+          Dependabot::NpmAndYarn::NpmPackageManager.new(detected_version: "12")
+        )
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_install)
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:node_version).and_return(node_version)
+      end
+
+      after { Dependabot::NpmAndYarn::Helpers.npm_version_selector = nil }
+
+      context "with Node.js 20.9.0" do
+        let(:node_version) { "20.9.0" }
+
+        it "does not install npm 12" do
+          helper.setup("npm")
+          expect(Dependabot::NpmAndYarn::Helpers).not_to have_received(:package_manager_install)
+            .with("npm", "12", env: nil)
+          expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+            .with("npm", "10", env: nil)
+        end
+      end
+
+      context "with Node.js 24.15.0" do
+        let(:node_version) { "24.15.0" }
+
+        it "still installs npm 12" do
+          helper.setup("npm")
+          expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+            .with("npm", "12", env: nil)
+        end
+      end
+    end
+
     context "when unpinned repository uses npm-shrinkwrap.json" do
       let(:lockfiles) { { npm: shrinkwrap_lockfile } }
       let(:package_json) { {} }

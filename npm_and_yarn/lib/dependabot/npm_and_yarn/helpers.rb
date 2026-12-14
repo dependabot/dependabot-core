@@ -11,6 +11,8 @@ require "dependabot/npm_and_yarn/pnpm_error_message"
 require "dependabot/npm_and_yarn/registry_helper"
 require "dependabot/npm_and_yarn/subprocess_error_context"
 require "dependabot/npm_and_yarn/node_version_manager"
+require "dependabot/npm_and_yarn/requirement"
+require "dependabot/npm_and_yarn/version"
 require "dependabot/experiments"
 require "dependabot/package/release_cooldown_options"
 require "dependabot/package/npm_package_json"
@@ -124,6 +126,16 @@ module Dependabot
       NPM_V8 = 8
       NPM_V6 = 6
       NPM_DEFAULT_VERSION = NPM_V12
+
+      # Node.js ranges each npm major supports, newest first.
+      NPM_NODE_REQUIREMENTS = T.let(
+        {
+          NPM_V12 => ["^22.22.2", "^24.15.0", ">= 26.0.0"],
+          NPM_V11 => ["^20.17.0", ">= 22.9.0"],
+          NPM_V10 => ["^18.17.0", ">= 20.5.0"]
+        }.freeze,
+        T::Hash[Integer, T::Array[String]]
+      )
 
       # Minimum npm version that supports the `--min-release-age` CLI flag.
       NPM_MINIMUM_RELEASE_AGE_VERSION = "11.10.0"
@@ -358,6 +370,24 @@ module Dependabot
         value.match?(/\A\d+\z/) ? value.to_i : Float::INFINITY
       end
       private_class_method :yaml_release_age
+
+      # The newest npm major, no newer than the requested one, that can run on the given Node.js version.
+      # Returns the requested major when the Node.js version is unknown or the major has no known requirement.
+      sig { params(requested_major: Integer, node_version: T.nilable(String)).returns(T.nilable(Integer)) }
+      def self.npm_major_for_node(requested_major, node_version)
+        return requested_major if node_version.to_s.strip.empty?
+
+        node = Version.new(node_version)
+        NPM_NODE_REQUIREMENTS.each do |major, ranges|
+          next if major > requested_major
+
+          return major if ranges.any? { |range| Requirement.new(range).satisfied_by?(node) }
+        end
+
+        nil
+      rescue ArgumentError
+        requested_major
+      end
 
       sig { params(lockfile: T.nilable(DependencyFile)).returns(Integer) }
       def self.npm_version_numeric(lockfile)
