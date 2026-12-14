@@ -13,7 +13,6 @@ require "dependabot/update_checkers/base"
 require "dependabot/update_checkers"
 require "dependabot/experiments"
 require "dependabot/service"
-require "dependabot/python/version"
 
 RSpec.describe Dependabot::Updater::GroupUpdateCreation do
   # Create a test class that includes the module to test it
@@ -250,6 +249,8 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
 
     it "keeps same-named peers' policies distinct and includes permitted security peers" do
+      allow(Dependabot::Utils).to receive(:version_class_for_package_manager)
+        .with("pip").and_return(Dependabot::Version)
       allow(job).to receive_messages(
         package_manager: "pip",
         security_updates_only?: true,
