@@ -178,6 +178,27 @@ RSpec.describe Dependabot::Updater::UpdateTypeHelper do
       expect(helper.classify_semver_update(prev_version, curr_version)).to eq("patch")
     end
 
+    it "returns 'patch' when only the fourth segment changes" do
+      prev_version = DummyPackageManager::Version.new("3.6.1.20261024")
+      curr_version = DummyPackageManager::Version.new("3.6.1.20261122")
+
+      expect(helper.classify_semver_update(prev_version, curr_version)).to eq("patch")
+    end
+
+    it "returns 'patch' when only a later segment changes" do
+      prev_version = DummyPackageManager::Version.new("1.2.3.4.5")
+      curr_version = DummyPackageManager::Version.new("1.2.3.4.6")
+
+      expect(helper.classify_semver_update(prev_version, curr_version)).to eq("patch")
+    end
+
+    it "returns nil when the fourth segment decreases" do
+      prev_version = DummyPackageManager::Version.new("3.6.1.20261122")
+      curr_version = DummyPackageManager::Version.new("3.6.1.20261024")
+
+      expect(helper.classify_semver_update(prev_version, curr_version)).to be_nil
+    end
+
     it "handles versions with 'v' prefix correctly" do
       prev_version = DummyPackageManager::Version.new("v1.0.0")
       curr_version = DummyPackageManager::Version.new("v2.0.0")
