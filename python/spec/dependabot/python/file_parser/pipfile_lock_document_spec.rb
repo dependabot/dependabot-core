@@ -246,6 +246,34 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
       )
     end
 
+    it "sets the URL-based TLS default when appending a renamed source" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [{ "name" => "legacy", "url" => "https://old.example/simple", "verify_ssl" => false }]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: { "default" => { "package" => { "index" => "renamed" } } },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [{ "name" => "renamed", "url" => "https://new.example/simple" }]
+      )
+
+      expect(result.sources).to eq(
+        [
+          { "name" => "legacy", "url" => "https://old.example/simple", "verify_ssl" => false },
+          { "name" => "renamed", "url" => "https://new.example/simple", "verify_ssl" => true }
+        ]
+      )
+    end
+
     it "uses the URL-based TLS default for an uppercase HTTPS scheme" do
       original_metadata = described_class.new(
         data: {

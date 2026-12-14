@@ -291,7 +291,9 @@ module Dependabot
           return File.write("Pipfile", pipfile_content) if update_pipfile
           return unless pipfile && credentials.any? { |credential| credential["type"] == "python_index" }
 
-          File.write("Pipfile", add_private_sources(T.must(T.must(pipfile).content)))
+          original_content = T.must(T.must(pipfile).content)
+          prepared_content = add_private_sources(original_content)
+          File.write("Pipfile", update_ssl_requirement(prepared_content, original_content))
         end
 
         sig { void }

@@ -183,13 +183,21 @@ module Dependabot
             existing_source = sources.fetch(index)
             updated_source = existing_source.merge(source)
             unless source_urls_match?(existing_source, source, source_document) || source.key?("verify_ssl")
-              url = source["url"]
-              updated_source["verify_ssl"] = url.is_a?(String) && url.match?(%r{\Ahttps://}i)
+              updated_source["verify_ssl"] = default_verify_ssl(source["url"])
             end
             sources[index] = updated_source
           else
-            sources << source
+            sources << if source.key?("verify_ssl")
+                         source
+                       else
+                         source.merge("verify_ssl" => default_verify_ssl(source["url"]))
+                       end
           end
+        end
+
+        sig { params(url: Object).returns(T::Boolean) }
+        def default_verify_ssl(url)
+          url.is_a?(String) && url.match?(%r{\Ahttps://}i)
         end
 
         sig do
