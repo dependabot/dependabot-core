@@ -530,6 +530,42 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
         expect(result).to be false
       end
     end
+
+    context "when a later catch-all group also contains the dependency" do
+      let(:dependency) { create_dependency("@aws-sdk/client-dynamodb", "3.1000.0") }
+      let(:aws_group) do
+        group_double(
+          name: "aws",
+          dependencies: [],
+          rules: { "patterns" => ["@aws-sdk/*"] }
+        )
+      end
+      let(:minor_and_patch_group) do
+        group_double(
+          name: "minor-and-patch-updates",
+          dependencies: [],
+          rules: { "dependency-type" => "production", "update-types" => %w(minor patch) }
+        )
+      end
+      let(:contains_checker) do
+        proc do |group, _dep, _directory|
+          [aws_group, minor_and_patch_group].include?(group)
+        end
+      end
+
+      it "keeps the dependency in the first matching group" do
+        result = calculator.dependency_belongs_to_more_specific_group?(
+          aws_group,
+          dependency,
+          [aws_group, minor_and_patch_group],
+          contains_checker,
+          directory,
+          update_type: "minor"
+        )
+
+        expect(result).to be false
+      end
+    end
   end
 
   private
