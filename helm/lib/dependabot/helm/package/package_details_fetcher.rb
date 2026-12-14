@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "json"
+require "date"
 require "time"
 require "excon"
 require "sorbet-runtime"
@@ -128,7 +129,10 @@ module Dependabot
           return unless chart_entries.is_a?(Array)
 
           chart_entries.find do |entry|
-            entry.is_a?(Hash) && entry["version"] == version
+            entry_version = entry["version"] if entry.is_a?(Hash)
+            entry_version.is_a?(String) &&
+              dependency.version_class.correct?(entry_version) &&
+              dependency.version_class.new(entry_version) == dependency.version_class.new(version)
           end
         end
 
@@ -143,7 +147,7 @@ module Dependabot
           )
           Dependabot.logger.info("Received response from #{index_url} with status #{response.status}")
 
-          parsed_result = YAML.safe_load(response.body)
+          parsed_result = YAML.safe_load(response.body, permitted_classes: [Date, Time])
           return parsed_result if parsed_result.is_a?(Hash)
 
           Dependabot.logger.error("Error parsing Helm index: Expected a Hash")

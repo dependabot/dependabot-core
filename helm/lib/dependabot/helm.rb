@@ -47,6 +47,14 @@ module Dependabot
 
         nil
       end
+
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        dependency.requirements.any? do |requirement|
+          requirement.metadata_symbol("type") == :helm_chart &&
+            requirement.source_string("registry")&.start_with?("https://")
+        end
+      end
     end
   end
 end

@@ -10,31 +10,35 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
   let(:dependency) do
     Dependabot::Dependency.new(
       name: "opentelemetry-collector",
-      version: "0.182.0",
-      previous_version: "0.180.0",
+      version: chart_version,
+      previous_version: previous_chart_version,
       requirements: [{
         file: "Chart.yaml",
-        requirement: "0.182.0",
+        requirement: chart_version,
         groups: [],
         source: {
           registry: "https://open-telemetry.github.io/opentelemetry-helm-charts",
-          tag: "0.182.0"
+          tag: chart_version
         },
         metadata: { type: :helm_chart }
       }],
       previous_requirements: [{
         file: "Chart.yaml",
-        requirement: "0.180.0",
+        requirement: previous_chart_version,
         groups: [],
         source: {
           registry: "https://open-telemetry.github.io/opentelemetry-helm-charts",
-          tag: "0.180.0"
+          tag: previous_chart_version
         },
         metadata: { type: :helm_chart }
       }],
       package_manager: "helm"
     )
   end
+  let(:chart_version) { "0.182.0" }
+  let(:previous_chart_version) { "0.180.0" }
+  let(:index_current_version) { chart_version }
+  let(:index_previous_version) { "0.181.0" }
   let(:finder) do
     metadata_finder = Dependabot::MetadataFinders.for_package_manager("helm")
     metadata_finder.new(dependency: dependency, credentials: [])
@@ -48,12 +52,12 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
       "entries" => {
         "opentelemetry-collector" => [
           {
-            "version" => "0.182.0",
+            "version" => index_current_version,
             "sources" => ["https://github.com/open-telemetry/opentelemetry-helm-charts"],
             "home" => "https://github.com/open-telemetry/helm-chart-home"
           },
           {
-            "version" => "0.181.0",
+            "version" => index_previous_version,
             "sources" => ["https://github.com/open-telemetry/older-chart-source"]
           }
         ]
@@ -72,6 +76,13 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
         middlewares: Excon.defaults[:middlewares] + [Excon::Middleware::RedirectFollower]
       )
       .and_return(Excon::Response.new(status: 200, body: index_body))
+
+    stub_request(:get, "https://api.github.com/repos/open-telemetry/opentelemetry-helm-charts")
+      .to_return(
+        status: 200,
+        body: { private: false }.to_json,
+        headers: { "Content-Type" => "application/json" }
+      )
 
     stub_request(:get, github_releases_url)
       .to_return(
@@ -100,6 +111,62 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
   it "includes the upstream release notes between the current and updated versions" do
     expect(finder.releases_text)
       .to include("Release notes for 0.181.0", "Release notes for 0.182.0")
+  end
+
+  context "when the index prefixes the version with v" do
+    let(:chart_version) { "1.5.0" }
+    let(:previous_chart_version) { "1.4.0" }
+    let(:index_current_version) { "v1.5.0" }
+
+    it "matches the normalized version to the dependency" do
+      expect(finder.source_url)
+        .to eq("https://github.com/open-telemetry/opentelemetry-helm-charts")
+    end
+  end
+
+  context "when the dependency prefixes the version with v" do
+    let(:chart_version) { "v1.5.0" }
+    let(:previous_chart_version) { "v1.4.0" }
+    let(:index_current_version) { "1.5.0" }
+
+    it "matches the normalized dependency version to the index" do
+      expect(finder.source_url)
+        .to eq("https://github.com/open-telemetry/opentelemetry-helm-charts")
+    end
+  end
+
+  context "when the index contains an unquoted timestamp" do
+    let(:index_body) do
+      <<~YAML
+        entries:
+          opentelemetry-collector:
+            - version: 0.182.0
+              created: 2026-12-01T12:30:45Z
+              sources:
+                - https://github.com/open-telemetry/opentelemetry-helm-charts
+      YAML
+    end
+
+    it "still resolves the chart source" do
+      expect(finder.source_url)
+        .to eq("https://github.com/open-telemetry/opentelemetry-helm-charts")
+    end
+  end
+
+  context "when the index source is a private GitHub repository" do
+    before do
+      stub_request(:get, "https://api.github.com/repos/open-telemetry/opentelemetry-helm-charts")
+        .to_return(
+          status: 200,
+          body: { private: true }.to_json,
+          headers: { "Content-Type" => "application/json" }
+        )
+    end
+
+    it "does not fetch or return the repository's release notes" do
+      expect(finder.releases_text).to be_nil
+      expect(a_request(:get, github_releases_url)).not_to have_been_made
+    end
   end
 
   context "when the index entry has no source metadata" do
