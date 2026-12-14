@@ -1615,6 +1615,87 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
       end
     end
 
+    context "when the selected release is older than a floating version ref" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:ignored_versions) { [">= 3"] }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "2.7.0",
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "actions/checkout@v3" },
+            source: {
+              type: "git",
+              url: "https://github.com/actions/checkout",
+              ref: "v3",
+              branch: nil
+            }
+          }, {
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "actions/checkout@ee0669bd1cc54295c223e0bb666b733df41de1c5" },
+            source: {
+              type: "git",
+              url: "https://github.com/actions/checkout",
+              ref: "ee0669bd1cc54295c223e0bb666b733df41de1c5",
+              branch: nil
+            }
+          }]
+        )
+      end
+
+      it "keeps the floating ref instead of downgrading it" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
+      end
+    end
+
+    context "with mixed-precision refs where the selected floating tag is newer" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "2",
+          package_manager: "github_actions",
+          requirements: %w(v2 v3.4.0).map do |ref|
+            {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              metadata: { declaration_string: "actions/checkout@#{ref}" },
+              source: {
+                type: "git",
+                url: "https://github.com/actions/checkout",
+                ref: ref,
+                branch: nil
+              }
+            }
+          end
+        )
+      end
+
+      it "upgrades the more precise ref to the floating tag" do
+        expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(%w(v3 v3))
+      end
+
+      context "when pinning to SHA" do
+        let(:options) { { github_actions_pin_to_sha: true } }
+
+        it "pins the more precise ref to the floating tag's commit" do
+          expect(updated_requirements.last.dig(:source, :ref))
+            .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+        end
+      end
+    end
+
     context "with multiple requirement sources pinned to different SHAs" do
       let(:dependency_name) { "actions/checkout" }
       let(:upload_pack_fixture) { "checkout" }

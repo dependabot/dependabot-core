@@ -168,6 +168,25 @@ RSpec.describe Dependabot::GitSubmodules::Package::PackageDetailsFetcher do
         expect(releases.fetch(1).tag).to eq("95a470a557091cdbdc9f68a178b60bdabncd")
       end
 
+      it "prioritizes a four-part release tag over newer untagged commits" do
+        tagged_sha = "e844e5b26f46bb77479f063029595293aa8f812d"
+        untagged_sha = "33a9ede8d9914299d9262539c576a15bd0a19621"
+        parsed_results = [
+          Dependabot::GitTagWithDetail.new(tag: untagged_sha),
+          Dependabot::GitTagWithDetail.new(tag: tagged_sha)
+        ]
+
+        allow(checker).to receive_messages(
+          build_sha_to_tags: { tagged_sha => ["n13.0.19.0"] },
+          fetch_tags_and_release_date: parsed_results
+        )
+
+        releases = T.must(checker.available_versions)
+
+        expect(releases.find { |release| release.tag == tagged_sha }&.version&.to_s).to eq("13.0.19.0")
+        expect(releases.max_by(&:version)&.tag).to eq(tagged_sha)
+      end
+
       it "ignores tags that aren't valid semver" do
         parsed_results = T.let([], T::Array[Dependabot::GitTagWithDetail])
         parsed_results << Dependabot::GitTagWithDetail.new(
