@@ -84,6 +84,28 @@ module Dependabot
           indexes.uniq
         end
 
+        sig { params(index: String).returns(T.nilable(String)) }
+        def source_url_for_index(index)
+          fields = case @data["_meta"]
+                   when Hash then T.cast(@data["_meta"], PyprojectValueParser::ObjectHash)
+                   end
+          return unless fields
+
+          sources = case fields["sources"]
+                    when Array then T.cast(fields["sources"], T::Array[Object])
+                    end
+          return unless sources
+
+          source_hashes = sources.filter_map do |entry|
+            case entry
+            when Hash then entry
+            end
+          end
+          source = source_hashes.find { |entry| T.cast(entry["name"], Object) == index }
+          url = T.cast(source&.fetch("url", nil), Object)
+          url if url.is_a?(String)
+        end
+
         sig do
           params(
             metadata: PreservedMetadata,
@@ -96,7 +118,7 @@ module Dependabot
           sources = reconciled_sources(
             original_sources: metadata.sources,
             current_sources: current_sources,
-            referenced_indexes: updated_lockfile.dependency_indexes,
+            updated_lockfile: updated_lockfile,
             source_document: source_document
           )
           return metadata if sources == metadata.sources
@@ -130,14 +152,15 @@ module Dependabot
           params(
             original_sources: Object,
             current_sources: T::Array[T::Hash[String, Object]],
-            referenced_indexes: T::Array[String],
+            updated_lockfile: PipfileLockDocument,
             source_document: PipfileDocument
           ).returns(Object)
         end
-        def reconciled_sources(original_sources:, current_sources:, referenced_indexes:, source_document:)
+        def reconciled_sources(original_sources:, current_sources:, updated_lockfile:, source_document:)
           sources = copy_original_sources(original_sources)
           return original_sources unless sources
 
+          referenced_indexes = updated_lockfile.dependency_indexes
           current_source_names = current_sources.filter_map do |source|
             name = source["name"]
             name if name.is_a?(String)
@@ -149,7 +172,73 @@ module Dependabot
 
             replace_source(sources, source, name, protected_source_names, source_document)
           end
+          add_generated_sources(
+            sources: sources,
+            current_sources: current_sources,
+            indexes: referenced_indexes - current_source_names,
+            protected_source_names: protected_source_names,
+            updated_lockfile: updated_lockfile,
+            source_document: source_document
+          )
           sources
+        end
+
+        sig do
+          params(
+            sources: T::Array[T::Hash[String, Object]],
+            current_sources: T::Array[T::Hash[String, Object]],
+            indexes: T::Array[String],
+            protected_source_names: T::Array[String],
+            updated_lockfile: PipfileLockDocument,
+            source_document: PipfileDocument
+          ).void
+        end
+        def add_generated_sources(
+          sources:,
+          current_sources:,
+          indexes:,
+          protected_source_names:,
+          updated_lockfile:,
+          source_document:
+        )
+          indexes.each do |index|
+            url = updated_lockfile.source_url_for_index(index)
+            next unless url
+
+            safe_url = source_url_without_userinfo(url)
+            source = current_sources.find do |current_source|
+              current_url = current_source["url"]
+              current_url.is_a?(String) &&
+                source_document.source_urls_match?(source_url_without_userinfo(current_url), safe_url)
+            end
+            next unless source
+
+            source_url = source["url"]
+            source = source.merge("url" => source_url_without_userinfo(source_url)) if source_url.is_a?(String)
+            replace_source(
+              sources,
+              source.merge("name" => index),
+              index,
+              protected_source_names,
+              source_document
+            )
+          end
+        end
+
+        sig { params(url: String).returns(String) }
+        def source_url_without_userinfo(url)
+          parts = url.split("://", 2)
+          return url unless parts.length == 2
+
+          scheme = parts.fetch(0)
+          remainder = parts.fetch(1)
+          authority = remainder.split(%r{[/?#]}, 2).first
+          return url unless authority
+
+          _userinfo, separator, host = authority.rpartition("@")
+          return url if separator.empty?
+
+          "#{scheme}://#{host}#{remainder.delete_prefix(authority)}"
         end
 
         sig { params(original_sources: Object).returns(T.nilable(T::Array[T::Hash[String, Object]])) }
@@ -183,20 +272,20 @@ module Dependabot
             existing_source = sources.fetch(index)
             updated_source = existing_source.merge(source)
             unless source_urls_match?(existing_source, source, source_document) || source.key?("verify_ssl")
-              updated_source["verify_ssl"] = default_verify_ssl(source["url"])
+              updated_source["verify_ssl"] = default_verify_ssl?(source["url"])
             end
             sources[index] = updated_source
           else
             sources << if source.key?("verify_ssl")
                          source
                        else
-                         source.merge("verify_ssl" => default_verify_ssl(source["url"]))
+                         source.merge("verify_ssl" => default_verify_ssl?(source["url"]))
                        end
           end
         end
 
         sig { params(url: Object).returns(T::Boolean) }
-        def default_verify_ssl(url)
+        def default_verify_ssl?(url)
           url.is_a?(String) && url.match?(%r{\Ahttps://}i)
         end
 
