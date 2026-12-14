@@ -251,6 +251,8 @@ RSpec.describe Dependabot::Sbt::Package::PackageDetailsFetcher do
       }]
     end
     let(:dependency_files) { [build_sbt, build_properties] }
+    let(:sbt_version) { "1.10.7" }
+    let(:artifact_id) { "sbt-scalafmt_2.12_1.0" }
     let(:build_properties) do
       Dependabot::DependencyFile.new(
         name: "project/build.properties",
@@ -268,9 +270,6 @@ RSpec.describe Dependabot::Sbt::Package::PackageDetailsFetcher do
     end
 
     context "with sbt 1.x" do
-      let(:sbt_version) { "1.10.7" }
-      let(:artifact_id) { "sbt-scalafmt_2.12_1.0" }
-
       it "queries the _2.12_1.0 plugin artifact" do
         expect(fetcher.fetch.releases).not_to be_empty
         expect(WebMock).to have_requested(:get, maven_central_metadata_url)
