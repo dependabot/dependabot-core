@@ -61,23 +61,9 @@ module Dependabot
         applies_to: nil,
         update_type: nil
       )
-        patterns = current_group.patterns
-        return false unless patterns&.any?
-
-        return false if excluded_by_group?(current_group, dep.name)
-
-        current_group_specificity = calculate_group_specificity_for_dependency(current_group, dep)
-        return false if current_group_specificity >= EXPLICIT_MEMBER_SCORE
-
-        groups.any? do |other_group|
-          next if other_group == current_group
-          next unless update_type_allowed?(other_group, update_type)
-          next unless applies_to_allowed?(other_group, applies_to)
-          next unless contains_checker.call(other_group, dep, directory)
-
-          other_group_specificity = calculate_group_specificity_for_dependency(other_group, dep)
-          other_group_specificity > current_group_specificity
-        end
+        !find_most_specific_group_name(
+          current_group, dep, groups, contains_checker, directory, applies_to:, update_type:
+        ).nil?
       end
 
       sig do
@@ -105,6 +91,12 @@ module Dependabot
         applies_to: nil,
         update_type: nil
       )
+        if current_group.patterns.nil?
+          context = { applies_to: applies_to, update_type: update_type, directory: directory,
+                      contains_checker: contains_checker }
+          return find_earlier_pattern_group(current_group, dep, groups, context)&.name
+        end
+
         return nil unless can_check_specificity?(current_group, dep)
 
         current_group_specificity = calculate_group_specificity_for_dependency(current_group, dep)
@@ -116,6 +108,25 @@ module Dependabot
       end
 
       private
+
+      sig do
+        params(
+          current_group: Dependabot::DependencyGroup,
+          dep: Dependabot::Dependency,
+          groups: T::Array[Dependabot::DependencyGroup],
+          context: T::Hash[Symbol, Object]
+        ).returns(T.nilable(Dependabot::DependencyGroup))
+      end
+      def find_earlier_pattern_group(current_group, dep, groups, context)
+        return nil if excluded_by_group?(current_group, dep.name)
+        return nil unless groups.include?(current_group)
+
+        groups.take_while { |group| group != current_group }.find do |group|
+          patterns = group.patterns
+          patterns&.any? { |pattern| WildcardMatcher.match?(pattern, dep.name) } &&
+            group_matches_context?(group, dep, context)
+        end
+      end
 
       sig { params(group: Dependabot::DependencyGroup, dep: Dependabot::Dependency).returns(T::Boolean) }
       def can_check_specificity?(group, dep)

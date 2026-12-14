@@ -105,6 +105,138 @@ RSpec.describe Dependabot::DependencyGroupEngine do
     )
   end
 
+  context "with a pattern group followed by a patternless catch-all" do
+    let(:dependency_groups_config) do
+      [
+        { "name" => "aws", "rules" => { "patterns" => ["@aws-sdk/*"] } },
+        { "name" => "minor-and-patch", "rules" => { "update-types" => %w(minor patch) } }
+      ]
+    end
+    let(:aws_dependency) do
+      Dependabot::Dependency.new(
+        name: "@aws-sdk/client-dynamodb",
+        version: "3.1000.0",
+        package_manager: "npm_and_yarn",
+        requirements: [],
+        directory: "/"
+      )
+    end
+    let(:other_dependency) do
+      Dependabot::Dependency.new(
+        name: "@apollo/client",
+        version: "4.0.0",
+        package_manager: "npm_and_yarn",
+        requirements: [],
+        directory: "/"
+      )
+    end
+
+    it "assigns the matching dependency only to the pattern group and other dependencies to the catch-all" do
+      dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency, other_dependency])
+
+      expect(dependency_group_engine.find_group(name: "aws").dependencies).to eq([aws_dependency])
+      expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies).to eq([other_dependency])
+    end
+
+    context "when the patternless group comes first" do
+      let(:dependency_groups_config) { super().reverse }
+
+      it "keeps the dependency in the first group" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency, other_dependency])
+
+        expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies)
+          .to eq([aws_dependency, other_dependency])
+        expect(dependency_group_engine.find_group(name: "aws").dependencies).to be_empty
+      end
+    end
+
+    context "when the earlier pattern group excludes the dependency" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "aws", "rules" => { "patterns" => ["@aws-sdk/*"], "exclude-patterns" => ["*dynamodb"] } },
+          { "name" => "minor-and-patch", "rules" => { "update-types" => %w(minor patch) } }
+        ]
+      end
+
+      it "assigns the dependency to the catch-all" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+        expect(dependency_group_engine.find_group(name: "aws").dependencies).to be_empty
+        expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies).to eq([aws_dependency])
+      end
+    end
+
+    context "when the later group only has exclude-patterns" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "aws", "rules" => { "patterns" => ["@aws-sdk/*"] } },
+          { "name" => "other", "rules" => { "exclude-patterns" => ["@apollo/*"] } }
+        ]
+      end
+
+      it "does not duplicate the matching dependency or group excluded dependencies" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency, other_dependency])
+
+        expect(dependency_group_engine.find_group(name: "aws").dependencies).to eq([aws_dependency])
+        expect(dependency_group_engine.find_group(name: "other").dependencies).to be_empty
+        expect(dependency_group_engine.ungrouped_dependencies).to eq([other_dependency])
+      end
+    end
+
+    context "when both groups have no patterns" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "first", "rules" => { "exclude-patterns" => ["@aws-sdk/*"] } },
+          { "name" => "second", "rules" => { "update-types" => %w(minor patch) } }
+        ]
+      end
+
+      it "preserves matching membership in both groups" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency, other_dependency])
+
+        expect(dependency_group_engine.find_group(name: "first").dependencies).to eq([other_dependency])
+        expect(dependency_group_engine.find_group(name: "second").dependencies)
+          .to eq([aws_dependency, other_dependency])
+      end
+    end
+
+    context "when the later group only has dependency-type" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "aws", "rules" => { "patterns" => ["@aws-sdk/*"] } },
+          { "name" => "production", "rules" => { "dependency-type" => "production" } }
+        ]
+      end
+      let(:job) do
+        instance_double(
+          Dependabot::Job,
+          dependency_groups: group_definitions,
+          source: source,
+          dependencies: dependencies,
+          security_updates_only?: false,
+          package_manager: "npm_and_yarn"
+        )
+      end
+      let(:aws_dependency) do
+        Dependabot::Dependency.new(
+          name: "@aws-sdk/client-dynamodb",
+          version: "3.1000.0",
+          package_manager: "npm_and_yarn",
+          directory: "/",
+          requirements: [{ file: "package.json", requirement: "^3.0.0", groups: ["dependencies"], source: nil }]
+        )
+      end
+
+      it "does not duplicate a matching production dependency" do
+        allow(aws_dependency).to receive(:production?).and_return(true)
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+        expect(dependency_group_engine.find_group(name: "aws").dependencies).to eq([aws_dependency])
+        expect(dependency_group_engine.find_group(name: "production").dependencies).to be_empty
+      end
+    end
+  end
+
   context "when a job has grouped configured, and it's a version update" do
     let(:dependency_groups_config) do
       [
