@@ -1016,6 +1016,53 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
           expect(dependency_snapshot).not_to have_received(:add_handled_dependencies)
         end
+
+        context "when another group has the same dependency in a different directory" do
+          let(:other_directory_dependency) do
+            Dependabot::Dependency.new(
+              name: dependency.name,
+              version: dependency.version,
+              requirements: [],
+              package_manager: "bundler",
+              directory: "/another-directory"
+            )
+          end
+
+          before do
+            allow(dependency).to receive(:directory).and_return("/")
+            later_group.dependencies.replace([other_directory_dependency])
+          end
+
+          it "does not treat the other directory's member as an alternate owner" do
+            test_instance.compile_updates_for(dependency, dependency_files, group)
+
+            expect(dependency_snapshot).to have_received(:add_handled_dependencies).with(dependency.name)
+          end
+        end
+
+        context "when nil directories inherit the job source directory" do
+          let(:source_directory) { "/project" }
+          let(:other_directory_dependency) do
+            Dependabot::Dependency.new(
+              name: dependency.name,
+              version: dependency.version,
+              requirements: [],
+              package_manager: "bundler",
+              directory: source_directory
+            )
+          end
+
+          before do
+            allow(dependency).to receive(:directory).and_return(nil)
+            later_group.dependencies.replace([other_directory_dependency])
+          end
+
+          it "matches a member at the source directory instead of marking the dependency handled" do
+            test_instance.compile_updates_for(dependency, dependency_files, group)
+
+            expect(dependency_snapshot).not_to have_received(:add_handled_dependencies)
+          end
+        end
       end
     end
 

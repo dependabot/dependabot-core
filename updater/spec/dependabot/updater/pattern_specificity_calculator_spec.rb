@@ -742,6 +742,45 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
         expect(owner_name).to eq("exact")
       end
     end
+
+    context "when many subgroups cannot accept the update type" do
+      let(:current_group) do
+        Dependabot::DependencyGroup.new(name: "all", rules: { "patterns" => ["*"] })
+      end
+      let(:irrelevant_subgroups) do
+        Array.new(20) do |index|
+          Dependabot::DependencyGroup.new(
+            name: "per-dependency/target-#{index}",
+            rules: {
+              "group-by" => "dependency-name",
+              "patterns" => ["docker-compose"],
+              "update-types" => ["major"]
+            }
+          )
+        end
+      end
+
+      it "checks update-type compatibility before resolving subgroup parents" do
+        groups = [current_group, *irrelevant_subgroups]
+        contains_checker = proc { |group, dep, _directory| group.contains?(dep) }
+        parent_lookups = 0
+        allow(calculator).to receive(:parent_group_for).and_wrap_original do |original, *args|
+          parent_lookups += 1
+          original.call(*args)
+        end
+
+        calculator.find_most_specific_group_name(
+          current_group,
+          dependency,
+          groups,
+          contains_checker,
+          directory,
+          update_type: "minor"
+        )
+
+        expect(parent_lookups).to eq(2)
+      end
+    end
   end
 
   private

@@ -178,11 +178,11 @@ module Dependabot
 
       sig { params(group: Dependabot::DependencyGroup, context: OwnershipContext, update_type: String).returns(T::Boolean) }
       def group_matches_owner_context?(group, context, update_type)
-        parent_group_for(group, context.dependency, context.groups) == group &&
-          !excluded_by_group?(group, context.dependency.name) &&
+        !excluded_by_group?(group, context.dependency.name) &&
           applies_to_allowed?(group, context.applies_to) &&
           update_type_allowed?(group, update_type) &&
-          context.contains_checker.call(group, context.dependency, context.directory)
+          context.contains_checker.call(group, context.dependency, context.directory) &&
+          parent_group_for(group, context.dependency, context.groups) == group
       end
 
       sig { params(group: Dependabot::DependencyGroup, context: OwnershipContext).returns(T::Boolean) }
