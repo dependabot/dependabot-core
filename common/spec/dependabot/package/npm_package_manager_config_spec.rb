@@ -31,6 +31,33 @@ RSpec.describe Dependabot::Package::NpmPackageManagerConfig do
       )
     end
 
+    context "with devEngines.packageManager" do
+      # Corepack only uses an object with a version
+      {
+        "an object with a version" => [{ "name" => "pnpm", "version" => "10.26.0" }, "pnpm@10.26.0"],
+        "an object without a version" => [{ "name" => "pnpm" }, nil],
+        "an array" => [[{ "name" => "pnpm", "version" => "10.26.0" }], nil],
+        "a string" => ["pnpm@10.26.0", nil],
+        "an object with a non-string name" => [{ "name" => 10, "version" => "10" }, nil]
+      }.each do |shape, (package_manager, selector)|
+        context "when it is #{shape}" do
+          let(:package_json) { { "devEngines" => { "packageManager" => package_manager } } }
+
+          it "reads it as #{selector.inspect}" do
+            expect(config.dev_engines_package_manager).to eq(selector)
+          end
+        end
+      end
+
+      context "when devEngines is not an object" do
+        let(:package_json) { { "devEngines" => "pnpm" } }
+
+        it "reads none" do
+          expect(config.dev_engines_package_manager).to be_nil
+        end
+      end
+    end
+
     context "with missing known fields" do
       let(:package_json) { { "name" => "example" } }
 

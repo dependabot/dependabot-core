@@ -17,6 +17,9 @@ module Dependabot
 
       const :package_manager, T.nilable(String), default: nil
       const :engines, T.nilable(T::Hash[String, String]), default: nil
+      # devEngines.packageManager as `<name>@<version>`, which Corepack runs when packageManager is absent. Corepack
+      # ignores an array, and runs its default for an object without a version, so those are nil.
+      const :dev_engines_package_manager, T.nilable(String), default: nil
 
       sig { params(package_json: T.nilable(Object)).returns(NpmPackageManagerConfig) }
       def self.from_package_json(package_json)
@@ -26,9 +29,26 @@ module Dependabot
 
         new(
           package_manager: optional_string(manifest["packageManager"], "packageManager"),
-          engines: parse_engines(manifest)
+          engines: parse_engines(manifest),
+          dev_engines_package_manager: parse_dev_engines_package_manager(manifest)
         )
       end
+
+      sig { params(manifest: ObjectHash).returns(T.nilable(String)) }
+      def self.parse_dev_engines_package_manager(manifest)
+        dev_engines = manifest["devEngines"]
+        return unless dev_engines.is_a?(Hash)
+
+        descriptor = T.cast(dev_engines["packageManager"], Object)
+        return unless descriptor.is_a?(Hash)
+
+        name = T.cast(descriptor["name"], Object)
+        version = T.cast(descriptor["version"], Object)
+        return unless name.is_a?(String) && version.is_a?(String) && !version.strip.empty?
+
+        "#{name}@#{version}"
+      end
+      private_class_method :parse_dev_engines_package_manager
 
       sig { params(manifest: ObjectHash).returns(T.nilable(T::Hash[String, String])) }
       def self.parse_engines(manifest)
