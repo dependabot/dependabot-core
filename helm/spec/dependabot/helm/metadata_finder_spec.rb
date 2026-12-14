@@ -146,6 +146,43 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
     end
   end
 
+  context "when a prerelease and stable version normalize to the same version" do
+    let(:chart_version) { "1.5.0" }
+    let(:previous_chart_version) { "1.4.0" }
+    let(:index_body) do
+      {
+        "entries" => {
+          "opentelemetry-collector" => [
+            {
+              "version" => "1.5.0-rc.1",
+              "sources" => ["https://github.com/open-telemetry/rc-chart-source"]
+            },
+            {
+              "version" => "1.5.0",
+              "sources" => ["https://github.com/open-telemetry/stable-chart-source"]
+            }
+          ]
+        }
+      }.to_yaml
+    end
+
+    before do
+      %w(rc-chart-source stable-chart-source).each do |repository|
+        stub_request(:get, "https://api.github.com/repos/open-telemetry/#{repository}")
+          .to_return(
+            status: 200,
+            body: { private: false }.to_json,
+            headers: { "Content-Type" => "application/json" }
+          )
+      end
+    end
+
+    it "selects the exact stable version's source" do
+      expect(finder.source_url)
+        .to eq("https://github.com/open-telemetry/stable-chart-source")
+    end
+  end
+
   context "when the dependency prefixes the version with v" do
     let(:chart_version) { "v1.5.0" }
     let(:previous_chart_version) { "v1.4.0" }

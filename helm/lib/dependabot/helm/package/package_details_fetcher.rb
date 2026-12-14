@@ -132,7 +132,7 @@ module Dependabot
             entry_version = entry["version"] if entry.is_a?(Hash)
             entry_version.is_a?(String) &&
               dependency.version_class.correct?(entry_version) &&
-              dependency.version_class.new(entry_version) == dependency.version_class.new(version)
+              entry_version.delete_prefix("v") == version.delete_prefix("v")
           end
         end
 
