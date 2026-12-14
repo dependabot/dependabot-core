@@ -146,6 +146,31 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
     end
   end
 
+  context "when an arbitrary host precedes a GitHub source" do
+    let(:index_body) do
+      {
+        "entries" => {
+          "opentelemetry-collector" => [
+            {
+              "version" => chart_version,
+              "sources" => [
+                "https://docs.example.com/charts/collector",
+                "https://github.com/open-telemetry/opentelemetry-helm-charts"
+              ]
+            }
+          ]
+        }
+      }.to_yaml
+    end
+
+    it "selects GitHub without probing the other host" do
+      expect(finder.source_url)
+        .to eq("https://github.com/open-telemetry/opentelemetry-helm-charts")
+      expect(a_request(:get, %r{https://docs\.example\.com/})).not_to have_been_made
+      expect(Excon).not_to have_received(:get).with("https://docs.example.com/status")
+    end
+  end
+
   context "when a prerelease and stable version normalize to the same version" do
     let(:chart_version) { "1.5.0" }
     let(:previous_chart_version) { "1.4.0" }

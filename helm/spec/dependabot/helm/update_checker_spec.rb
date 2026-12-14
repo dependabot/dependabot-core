@@ -75,6 +75,42 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
 
     it { is_expected.to eq(Dependabot::Helm::Version.new("20.11.3")) }
 
+    context "when cooldown removes every newer Helm CLI release" do
+      let(:version) { "1.0.0" }
+      let(:source) { { registry: repo_url, tag: version } }
+      let(:repo_tags) { [{ "version" => "1.1.0" }, { "version" => "1.0.0" }].to_json }
+      let(:index_content) do
+        <<~YAML
+          entries:
+            redis:
+              - version: 1.1.0
+                created: #{Time.now.utc.iso8601}
+        YAML
+      end
+      let(:checker) do
+        described_class.new(
+          dependency: dependency,
+          dependency_files: [],
+          credentials: [],
+          update_cooldown: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 5)
+        )
+      end
+
+      before do
+        allow(Dependabot::Helm::Helpers).to receive_messages(add_repo: "", update_repo: "")
+        allow(Dependabot::Helm::Helpers).to receive(:search_releases)
+          .with("charts-bitnami-com-bitnami/redis").and_return(repo_tags)
+        stub_request(:get, "https://repo.broadcom.com/bitnami-files/index.yaml")
+          .to_return(status: 200, body: index_content)
+        stub_request(:get, "#{repo_url}/index.yaml")
+          .to_return(status: 200, body: index_content)
+      end
+
+      it "returns no update without raising" do
+        expect(checker.latest_version).to be_nil
+      end
+    end
+
     context "when an ignore condition excludes the latest versions" do
       let(:ignored_versions) { [">= 20.0.0"] }
 

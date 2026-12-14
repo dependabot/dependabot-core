@@ -5,6 +5,7 @@
 # lookup table of package manager names to concrete classes.
 
 require "dependabot/docker"
+require "uri"
 
 require "dependabot/helm/file_fetcher"
 require "dependabot/helm/file_parser"
@@ -50,12 +51,18 @@ module Dependabot
 
       sig { params(url: String).returns(T.nilable(Dependabot::Source)) }
       def public_github_source(url)
+        uri = URI.parse(url)
+        return unless uri.scheme == "https" && uri.host == "github.com"
+
         source = Dependabot::Source.from_url(url)
         return unless source
         return unless source.provider == "github" && source.hostname == "github.com"
         return unless public_repository?(source)
 
         source
+      rescue URI::InvalidURIError => e
+        Dependabot.logger.warn("Invalid Helm chart source URL: #{e.message}")
+        nil
       end
 
       sig { override.returns(T::Boolean) }
