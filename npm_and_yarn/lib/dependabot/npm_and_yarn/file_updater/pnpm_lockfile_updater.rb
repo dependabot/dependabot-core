@@ -820,6 +820,14 @@ module Dependabot
             "`pnpm -v` did not print a version Dependabot could read (#{e.message}), so the cooldown cannot be " \
             "applied to the dependencies pnpm resolves."
           )
+        rescue Dependabot::SharedHelpers::HelperSubprocessFailed => e
+          raise unless e.message.include?("Unsupported package manager specification")
+
+          raise Dependabot::MisconfiguredTooling.new(
+            "pnpm",
+            "Corepack refused to run pnpm because the `packageManager` field in package.json pins a different " \
+            "package manager (#{e.message.strip})."
+          )
         end
 
         # The pnpm `minimumReleaseAge` value (in minutes) to enforce for this
