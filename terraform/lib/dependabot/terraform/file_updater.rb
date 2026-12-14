@@ -306,7 +306,7 @@ module Dependabot
           # which records providers under registry.opentofu.org. There is then nothing in it to update.
           next unless original_dependency
 
-          restore_constraints(updated_dependency, provider_source, original_constraints) if pinned
+          restore_constraints(updated_dependency, provider_source, original_constraints) if local_name
 
           # Terraform will occasionally update h1 hashes without updating the version of the dependency
           # Here we make sure the dependency's version actually changes in the lockfile
@@ -347,7 +347,7 @@ module Dependabot
         end
       end
 
-      sig { params(provider_source: String).returns(String) }
+      sig { params(provider_source: String).returns(T.nilable(String)) }
       def provider_local_name(provider_source)
         helper_root = ENV.fetch("DEPENDABOT_NATIVE_HELPERS_PATH", File.join(__dir__, "../../../helpers/install-dir"))
         helper = File.join(helper_root, "terraform/bin/hcl2json")
@@ -362,9 +362,7 @@ module Dependabot
             provider.name if provider_source_matches?(provider, provider_source)
           end
         end.uniq
-        return T.must(names.first) if names.one?
-
-        raise Dependabot::DependencyFileNotResolvable, "Cannot identify a unique local name for #{provider_source}"
+        names.first if names.one?
       end
 
       sig do
