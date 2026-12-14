@@ -250,10 +250,28 @@ module Dependabot
             )
             subgroup.dependencies.concat(deps)
             @dependency_groups << subgroup
+            existing_subgroup = subgroup
           end
+
+          remove_subgroup_dependencies_from_other_groups(parent_group, existing_subgroup, deps)
         end
 
         parent_group.dependencies.clear
+      end
+    end
+
+    sig do
+      params(
+        parent_group: Dependabot::DependencyGroup,
+        subgroup: Dependabot::DependencyGroup,
+        dependencies: T::Array[Dependabot::Dependency]
+      ).void
+    end
+    def remove_subgroup_dependencies_from_other_groups(parent_group, subgroup, dependencies)
+      @dependency_groups.each do |group|
+        next if group == parent_group || group == subgroup
+
+        group.dependencies.reject! { |dependency| dependencies.include?(dependency) }
       end
     end
   end

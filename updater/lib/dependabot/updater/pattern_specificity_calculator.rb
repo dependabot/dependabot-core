@@ -124,8 +124,24 @@ module Dependabot
         groups.take_while { |group| group != current_group }.find do |group|
           patterns = group.patterns
           patterns&.any? { |pattern| WildcardMatcher.match?(pattern, dep.name) } &&
-            group_matches_context?(group, dep, context)
+            group_matches_context?(group, dep, context) &&
+            (context[:update_type] || update_types_cover_group?(group, current_group))
         end
+      end
+
+      sig do
+        params(
+          earlier_group: Dependabot::DependencyGroup,
+          current_group: Dependabot::DependencyGroup
+        ).returns(T::Boolean)
+      end
+      def update_types_cover_group?(earlier_group, current_group)
+        current_update_types = current_group.update_types
+        earlier_update_types = earlier_group.update_types
+        return earlier_update_types.nil? if current_update_types.nil?
+        return true if earlier_update_types.nil?
+
+        (current_update_types - earlier_update_types).empty?
       end
 
       sig { params(group: Dependabot::DependencyGroup, dep: Dependabot::Dependency).returns(T::Boolean) }

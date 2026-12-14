@@ -235,6 +235,48 @@ RSpec.describe Dependabot::DependencyGroupEngine do
         expect(dependency_group_engine.find_group(name: "production").dependencies).to be_empty
       end
     end
+
+    context "when update-type rules only partially overlap" do
+      let(:dependency_groups_config) do
+        [
+          { "name" => "aws-minor", "rules" => { "patterns" => ["@aws-sdk/*"], "update-types" => ["minor"] } },
+          { "name" => "minor-and-patch", "rules" => { "update-types" => %w(minor patch) } }
+        ]
+      end
+
+      it "keeps the dependency in the catch-all for update types the earlier group does not cover" do
+        dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+        expect(dependency_group_engine.find_group(name: "aws-minor").dependencies).to eq([aws_dependency])
+        expect(dependency_group_engine.find_group(name: "minor-and-patch").dependencies).to eq([aws_dependency])
+      end
+    end
+  end
+
+  context "when a dependency-name group creates dynamic subgroups" do
+    let(:dependency_groups_config) do
+      [
+        { "name" => "per-dependency", "rules" => { "group-by" => "dependency-name" } },
+        { "name" => "all-dependencies", "rules" => { "patterns" => ["*"] } }
+      ]
+    end
+    let(:aws_dependency) do
+      Dependabot::Dependency.new(
+        name: "@aws-sdk/client-dynamodb",
+        version: "3.1000.0",
+        package_manager: "npm_and_yarn",
+        requirements: [],
+        directory: "/"
+      )
+    end
+
+    it "assigns the dependency only to its dynamic subgroup" do
+      dependency_group_engine.assign_to_groups!(dependencies: [aws_dependency])
+
+      expect(dependency_group_engine.find_group(name: "all-dependencies").dependencies).to be_empty
+      expect(dependency_group_engine.find_group(name: "per-dependency/@aws-sdk/client-dynamodb").dependencies)
+        .to eq([aws_dependency])
+    end
   end
 
   context "when a job has grouped configured, and it's a version update" do
