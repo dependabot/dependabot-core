@@ -17,7 +17,7 @@ module Dependabot
       # Note: uv ecosystem aliases this class, so updates here apply to both ecosystems.
       PRE_INSTALLED_PYTHON_VERSIONS_RAW = %w(
         3.15.3
-        3.14.10
+        3.14.11
         3.13.18
         3.12.16
         3.11.18
