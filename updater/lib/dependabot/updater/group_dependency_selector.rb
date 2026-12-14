@@ -312,7 +312,7 @@ module Dependabot
         return false unless job.security_updates_only?
 
         installed_version = dep.previous_version || dep.version
-        return false unless installed_version
+        return false unless installed_version && version_class_for(dep)&.correct?(installed_version)
 
         job.security_advisories_for(dep).none? { |advisory| advisory.affects_version?(installed_version) }
       end

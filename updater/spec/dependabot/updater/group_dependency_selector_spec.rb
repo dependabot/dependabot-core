@@ -325,6 +325,30 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
         )
       end
 
+      context "with a git SHA as the installed version" do
+        let(:revision) { "20151f9b67c8a04461fa0ee28385b6187b86587b" }
+
+        before do
+          allow(job).to receive_messages(security_updates_only?: true, security_advisories_for: [])
+          allow(job).to receive(:allowed_update?) do |_dep, check_vulnerability:, **|
+            !check_vulnerability
+          end
+          allow(selector).to receive(:dependency_belongs_to_more_specific_group?).and_return(false)
+        end
+
+        it "requires the vulnerability check before resolution" do
+          dependency = create_dependency("redis-client", revision)
+
+          expect(selector.eligible_for_group?(dependency, job: job, directory: "/api")).to be(false)
+        end
+
+        it "requires the vulnerability check after resolution" do
+          dependency = create_dependency("redis-client", "2.0.0", previous_version: revision)
+
+          expect(selector.eligible_for_group?(dependency, job: job, directory: "/api")).to be(false)
+        end
+      end
+
       it "preserves file diffs" do
         original_files = dependency_change.updated_dependency_files
         selector.filter_to_group!(dependency_change)
