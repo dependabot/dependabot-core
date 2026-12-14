@@ -57,8 +57,7 @@ module Dependabot
         path = T.must(uri.path)
         uri.path = "#{path}/" unless path.end_with?("/")
         source_url = "https://github.com#{uri.path}"
-        source_match = source_url.match(Dependabot::Source::GITHUB_SOURCE)
-        return unless source_match && source_match.begin(0) == 8
+        return unless valid_github_source_path?(source_url)
 
         source = Dependabot::Source.from_url(source_url)
         return unless source
@@ -69,6 +68,15 @@ module Dependabot
       rescue URI::InvalidURIError => e
         Dependabot.logger.warn("Invalid Helm chart source URL: #{e.message}")
         nil
+      end
+
+      sig { params(source_url: String).returns(T::Boolean) }
+      def valid_github_source_path?(source_url)
+        source_match = source_url.match(Dependabot::Source::GITHUB_SOURCE)
+        return false unless source_match
+
+        source_match.begin(0) == 8 &&
+          (source_match.end(0) == source_url.length || source_url[source_match.end(0)] == "/")
       end
 
       sig { params(candidate: Dependabot::Source).returns(T::Boolean) }
