@@ -971,31 +971,55 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           ]
         end
 
-        it "locks aws to the selected version in a lockfile-only update" do
+        let(:fail_lock) { false }
+        let(:retry_lock) { false }
+        let(:existing_override) { false }
+        let(:override_path) { File.join(repo_contents_path, "zz_dependabot_override.tf") }
+
+        def stub_provider_lock
           original_lockfile = files.find { |file| file.name == ".terraform.lock.hcl" }.content
+          final_lock_attempts = 0
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
                                                                                                **kwargs|
             if command.start_with?("terraform providers lock")
-              pinned = File.exist?("zz_dependabot_override.tf")
-              if pinned
-                expect(File.read("zz_dependabot_override.tf")).to include(
-                  'source = "registry.terraform.io/hashicorp/aws"', 'version = "= 3.42.0"'
-                )
-              end
-              version = pinned ? "3.42.0" : "3.45.0"
-              constraints = ">= 3.37.0, < 3.46.0"
-              constraints += ", 3.42.0" if pinned
-              File.write(
-                ".terraform.lock.hcl",
-                original_lockfile
-                  .sub('version     = "3.37.0"', %(version     = "#{version}"))
-                  .sub('constraints = ">= 3.37.0, < 3.46.0"', %(constraints = "#{constraints}"))
-              )
+              final_lock_attempts += 1 unless command.include?("-no-color")
+              simulate_provider_lock(command, final_lock_attempts, original_lockfile)
+            elsif retry_lock && command.start_with?("terraform init")
               ""
             else
               original.call(command, **kwargs)
             end
           end
+        end
+
+        def simulate_provider_lock(command, final_lock_attempts, original_lockfile)
+          if !command.include?("-no-color") && (fail_lock || (retry_lock && final_lock_attempts == 1))
+            expect(File).to exist("zz_dependabot_override.tf")
+            raise Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+              message: retry_lock ? "run terraform init" : "provider lock failed", error_context: {}
+            )
+          end
+          pinned = File.exist?("zz_dependabot_override.tf") && !existing_override
+          if pinned
+            expect(File.read("zz_dependabot_override.tf")).to include(
+              'source = "registry.terraform.io/hashicorp/aws"', 'version = "= 3.42.0"'
+            )
+          end
+          version = pinned ? "3.42.0" : "3.45.0"
+          constraints = ">= 3.37.0, < 3.46.0"
+          constraints += ", 3.42.0" if pinned
+          File.write(
+            ".terraform.lock.hcl",
+            original_lockfile
+              .sub('version     = "3.37.0"', %(version     = "#{version}"))
+              .sub('constraints = ">= 3.37.0, < 3.46.0"', %(constraints = "#{constraints}"))
+          )
+          ""
+        end
+
+        before { stub_provider_lock }
+
+        it "locks aws to the selected version in a lockfile-only update" do
           updated_files = updated_dependency_files
           actual_lockfile = updated_files.find { |file| file.name == ".terraform.lock.hcl" }
 
@@ -1007,6 +1031,51 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             DEP
           )
           expect(updated_files.map(&:name)).to eq([".terraform.lock.hcl"])
+        end
+
+        it "removes the temporary override after a successful update" do
+          updated_dependency_files
+
+          expect(File).not_to exist(override_path)
+        end
+
+        context "when the final provider lock fails" do
+          let(:fail_lock) { true }
+
+          it "removes the temporary override and propagates the failure" do
+            expect { updated_dependency_files }
+              .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /provider lock failed/)
+            expect(File).not_to exist(override_path)
+          end
+        end
+
+        context "when the provider lock needs terraform init" do
+          let(:retry_lock) { true }
+
+          before { allow(Dependabot::SharedHelpers).to receive(:reset_git_repo) }
+
+          it "pins the selected version again on retry and removes the override" do
+            actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+            expect(actual_lockfile.content).to include('version     = "3.42.0"')
+            expect(File).not_to exist(override_path)
+          end
+        end
+
+        context "when the override already exists" do
+          let(:existing_override) { true }
+          let(:override_contents) { "# User override\n" }
+
+          before do
+            allow(Dependabot::SharedHelpers).to receive(:reset_git_repo)
+            File.write(override_path, override_contents)
+          end
+
+          it "preserves the user override" do
+            updated_dependency_files
+
+            expect(File.read(override_path)).to eq(override_contents)
+          end
         end
       end
 
