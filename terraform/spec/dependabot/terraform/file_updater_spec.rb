@@ -956,16 +956,58 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         )
       end
 
-      it "updates the aws requirement in the lockfile" do
-        actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
+      context "when the version requirement is unchanged" do
+        let(:dependencies) do
+          dependency = super().first
+          requirements = [*dependency.requirements, *T.must(dependency.previous_requirements)].map do |requirement|
+            requirement.merge(requirement: ">= 3.37.0, < 3.46.0")
+          end
+          [
+            Dependabot::Dependency.new(
+              **dependency.to_h.transform_keys(&:to_sym),
+              requirements: requirements.first(1),
+              previous_requirements: requirements.last(1)
+            )
+          ]
+        end
 
-        expect(actual_lockfile.content).to include(
-          <<~DEP
-            provider "registry.terraform.io/hashicorp/aws" {
-              version     = "3.45.0"
-              constraints = ">= 3.42.0, < 3.46.0"
-          DEP
-        )
+        it "locks aws to the selected version in a lockfile-only update" do
+          original_lockfile = files.find { |file| file.name == ".terraform.lock.hcl" }.content
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
+                                                                                               **kwargs|
+            if command.start_with?("terraform providers lock")
+              pinned = File.exist?("zz_dependabot_override.tf")
+              if pinned
+                expect(File.read("zz_dependabot_override.tf")).to include(
+                  'source = "registry.terraform.io/hashicorp/aws"', 'version = "= 3.42.0"'
+                )
+              end
+              version = pinned ? "3.42.0" : "3.45.0"
+              constraints = ">= 3.37.0, < 3.46.0"
+              constraints += ", 3.42.0" if pinned
+              File.write(
+                ".terraform.lock.hcl",
+                original_lockfile
+                  .sub('version     = "3.37.0"', %(version     = "#{version}"))
+                  .sub('constraints = ">= 3.37.0, < 3.46.0"', %(constraints = "#{constraints}"))
+              )
+              ""
+            else
+              original.call(command, **kwargs)
+            end
+          end
+          updated_files = updated_dependency_files
+          actual_lockfile = updated_files.find { |file| file.name == ".terraform.lock.hcl" }
+
+          expect(actual_lockfile.content).to include(
+            <<~DEP
+              provider "registry.terraform.io/hashicorp/aws" {
+                version     = "3.42.0"
+                constraints = ">= 3.37.0, < 3.46.0"
+            DEP
+          )
+          expect(updated_files.map(&:name)).to eq([".terraform.lock.hcl"])
+        end
       end
 
       it "does not update the http requirement in the lockfile" do
