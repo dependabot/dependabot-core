@@ -256,6 +256,34 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
     end
   end
 
+  context "when a GitHub URL has a non-default port" do
+    let(:index_body) do
+      {
+        "entries" => {
+          "opentelemetry-collector" => [{
+            "version" => chart_version,
+            "sources" => [
+              "https://github.com:1234/owner/repo",
+              "https://github.com/good/public"
+            ]
+          }]
+        }
+      }.to_yaml
+    end
+
+    before do
+      %w(1234/owner good/public).each do |repository|
+        stub_request(:get, "https://api.github.com/repos/#{repository}")
+          .to_return(status: 200, body: { private: false }.to_json, headers: { "Content-Type" => "application/json" })
+      end
+    end
+
+    it "skips the port URL and selects the valid GitHub source" do
+      expect(finder.source_url).to eq("https://github.com/good/public")
+      expect(a_request(:get, "https://api.github.com/repos/1234/owner")).not_to have_been_made
+    end
+  end
+
   context "when a prerelease and stable version normalize to the same version" do
     let(:chart_version) { "1.5.0" }
     let(:previous_chart_version) { "1.4.0" }

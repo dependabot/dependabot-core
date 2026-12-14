@@ -52,7 +52,7 @@ module Dependabot
       sig { params(url: String).returns(T.nilable(Dependabot::Source)) }
       def public_github_source(url)
         uri = URI.parse(url)
-        return unless uri.scheme == "https" && uri.host == "github.com"
+        return unless [uri.scheme, uri.host, uri.port] == ["https", "github.com", 443]
 
         path = T.must(uri.path)
         uri.path = "#{path}/" unless path.end_with?("/")

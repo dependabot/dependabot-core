@@ -1641,6 +1641,35 @@ RSpec.describe Dependabot::Helm::UpdateChecker do
         end
       end
 
+      context "when an undated entry precedes a dated entry in cooldown" do
+        let(:repo_url) { "https://charts.example.com" }
+        let(:version) { "1.0.0" }
+        let(:dependency_name) { "example-chart" }
+        let(:source) { { registry: repo_url, tag: version } }
+        let(:index_content) do
+          <<~YAML
+            entries:
+              example-chart:
+                - version: 1.0.0
+                - version: 1.1.0
+                - version: 1.2.0
+                  created: #{Time.now.utc.iso8601}
+          YAML
+        end
+        let(:checker) do
+          described_class.new(
+            dependency: dependency,
+            dependency_files: [],
+            credentials: [],
+            update_cooldown: Dependabot::Package::ReleaseCooldownOptions.new(default_days: 5)
+          )
+        end
+
+        it "filters dated releases while allowing undated versions" do
+          expect(checker.latest_version).to eq(Dependabot::Helm::Version.new("1.1.0"))
+        end
+      end
+
       context "when the index only has an older prerelease than the current version" do
         let(:version) { "1.9.0-beta10" }
         let(:index_content) do
