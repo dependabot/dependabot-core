@@ -2219,6 +2219,29 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
           expect(globals.metadata[:all_versions].map(&:version)).to contain_exactly("14.0.0", "17.11.0")
         end
       end
+
+      context "with a git dependency locked as type: git" do
+        subject(:is_number) { top_level_dependencies.find { |dep| dep.name == "is-number" } }
+
+        let(:files) { project_dependency_files("pnpm/git_dependency_private") }
+
+        it "reports the locked commit as the version" do
+          expect(is_number).to have_attributes(
+            version: "b0953635829711e7dceec0eaa92bc56521a546eb",
+            requirements: [{
+              requirement: nil,
+              file: "package.json",
+              groups: ["dependencies"],
+              source: {
+                type: "git",
+                url: "https://github.com/jonschlinkert/is-number",
+                branch: nil,
+                ref: "6.0.0"
+              }
+            }]
+          )
+        end
+      end
     end
 
     describe "sub-dependencies" do
