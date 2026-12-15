@@ -222,6 +222,14 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
             expect(resolver.latest_resolvable_version).to be_nil
           end
         end
+
+        context "when the declaration has an upper-bound Python marker that applies" do
+          let(:setup_requirements) { "    pydantic[feature]; python_version < '3.12'\n" }
+
+          it "honors the extra selected by that declaration" do
+            expect(resolver.latest_resolvable_version).to be_nil
+          end
+        end
       end
 
       context "when a manifest not named requirements selects an extra on the pinned dependent" do
@@ -468,6 +476,26 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         expect(coupled_update).to be_nil
       end
 
+      it "does not downgrade a companion to satisfy the newer lead" do
+        stub_versions("pydantic-core", %w(2.40.0 2.46.5 2.50.5))
+        stub_requires_dist("pydantic", "2.14.4", ["pydantic-core==2.40.0"])
+        stub_requires_dist("pydantic-core", "2.40.0", [])
+
+        expect(coupled_update).to be_nil
+      end
+
+      context "when the companion is also declared in a file with other unchecked pins" do
+        let(:dependency_files) do
+          super() + [Dependabot::DependencyFile.new(name: "other.txt", content: "pydantic-core>=2\nflask==3.1.0\n")]
+        end
+
+        it "does not couple the companion" do
+          expect(parsed_dependencies.find { |dep| dep.name == "pydantic-core" }.requirements.map(&:file))
+            .to include("other.txt")
+          expect(coupled_update).to be_nil
+        end
+      end
+
       it "rejects a transitive conflict with another pinned dependency" do
         stub_requires_dist("pydantic-core", "2.50.5", ["idna>=4"])
         expect(coupled_update).to be_nil
@@ -632,6 +660,17 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
         expect(a_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")).to have_been_made.once
         expect(a_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")).to have_been_made.once
+      end
+
+      it "counts consecutive failures, resetting after a successful lookup" do
+        failures = { "https://pypi.org/simple/" => 2 }
+        stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/").to_return(
+          status: 200, body: { info: { requires_dist: ["idna (<4,>=2.5)"] } }.to_json
+        )
+
+        described_class.new(**resolver_options, metadata_failures: failures).latest_resolvable_version
+
+        expect(failures).to eq("https://pypi.org/simple/" => 0)
       end
 
       context "when the index is repeatedly unavailable" do

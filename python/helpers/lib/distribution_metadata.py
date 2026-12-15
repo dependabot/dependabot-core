@@ -118,7 +118,7 @@ def parse_requirements(metadata, *, source, python_version):
     # by wheels from version 2.2 onward.
     if source and Version(headers["Metadata-Version"]) < Version("2.2"):
         return None
-    if any(
+    if source and any(
         field.strip().lower() == "requires-dist"
         for field in headers.get_all("Dynamic", [])
     ):

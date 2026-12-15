@@ -90,3 +90,20 @@ class TestRunRouting:
                 [str(source), source.name, False, "3.12.3"],
             )
             assert result["result"] is None
+
+    def test_uses_wheel_metadata_marked_dynamic(self, tmp_path):
+        wheel = tmp_path / "pydantic-2.14.4-py3-none-any.whl"
+        with ZipFile(wheel, "w") as archive:
+            archive.writestr(
+                "pydantic-2.14.4.dist-info/METADATA",
+                "Metadata-Version: 2.2\nName: pydantic\nVersion: 2.14.4\n"
+                "Dynamic: Requires-Dist\n"
+                "Requires-Dist: pydantic-core==2.50.5\n",
+            )
+
+        result = run_helper(
+            "read_distribution_requirements",
+            [str(wheel), wheel.name, False, "3.12.3"],
+        )
+
+        assert result["result"] == ["pydantic-core==2.50.5"]

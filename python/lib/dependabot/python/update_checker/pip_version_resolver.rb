@@ -332,8 +332,7 @@ module Dependabot
           return nil unless specifiers.any? { |req| req.match?(EXACT_SPECIFIER) }
 
           new_version = eligible_companion_version(installed, specifiers.join(","))
-          return nil unless new_version
-          return nil unless companion_requirements_allow?(installed, previous_requirement, new_version)
+          return nil unless new_version && acceptable_companion?(installed, pin, previous_requirement, new_version)
 
           Dependabot::Dependency.new(
             name: pin.name,
@@ -358,6 +357,39 @@ module Dependabot
           return unless installed.version == pin.version
 
           installed.requirements.find { |req| req.file == pin.file && req.requirement_string == "==#{pin.version}" }
+        end
+
+        sig do
+          params(
+            installed: Dependabot::Dependency,
+            pin: ConstraintsPin,
+            previous_requirement: Dependabot::DependencyRequirement,
+            version: Dependabot::Version
+          ).returns(T::Boolean)
+        end
+        def acceptable_companion?(installed, pin, previous_requirement, version)
+          version > Python::Version.new(installed.version) &&
+            companion_requirements_allow?(installed, previous_requirement, version) &&
+            !declared_beside_unchecked_pins?(installed, pin)
+        end
+
+        # Pins in files outside the lead's constraints files are not validated, so a
+        # companion declared beside them could break one of them when it moves.
+        sig { params(installed: Dependabot::Dependency, pin: ConstraintsPin).returns(T::Boolean) }
+        def declared_beside_unchecked_pins?(installed, pin)
+          checked_files = constraints_pins.map { |checked| normalize_path(checked.file) }
+          installed.requirements.any? do |requirement|
+            raw_file = requirement.file
+            next false unless raw_file
+
+            path = normalize_path(raw_file)
+            next false if checked_files.include?(path)
+
+            file = dependency_files.find { |f| normalize_path(f.name) == path }
+            next false unless file && requirements_manifest_file?(file)
+
+            pins_in(file).any? { |other| other.name != pin.name }
+          end
         end
 
         sig do
@@ -651,7 +683,9 @@ module Dependabot
               next if !required && @metadata_failures.fetch(url, 0) >= MAX_OPTIONAL_METADATA_FAILURES
 
               @requires_dist_cache[key] = fetch_registry_requirements(registry_url: url, name: name, version: version)
-              unless @requires_dist_cache[key]
+              if @requires_dist_cache[key]
+                @metadata_failures[url] = 0 if @metadata_failures.key?(url)
+              else
                 Dependabot.logger.warn(
                   "Skipping #{name}==#{version} in compatibility check for #{dependency.name}: metadata unavailable"
                 )
