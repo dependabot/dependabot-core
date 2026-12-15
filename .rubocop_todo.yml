@@ -239,7 +239,7 @@ Style/HashSlice:
 Style/SafeNavigationChainLength:
   Enabled: false
 
-# Offense count: 237
+# Offense count: 233
 Sorbet/ForbidTUntyped:
   Exclude:
     - "bun/lib/dependabot/bun.rb"
@@ -311,7 +311,6 @@ Sorbet/ForbidTUntyped:
     - "silent/lib/dependabot/silent/update_checker.rb"
     - "uv/lib/dependabot/uv.rb"
     - "uv/lib/dependabot/uv/file_fetcher/workspace_fetcher.rb"
-    - "uv/lib/dependabot/uv/file_parser.rb"
     - "uv/lib/dependabot/uv/file_updater/lock_file_error_handler.rb"
     - "uv/lib/dependabot/uv/file_updater/lock_file_updater.rb"
     - "uv/lib/dependabot/uv/update_checker.rb"
