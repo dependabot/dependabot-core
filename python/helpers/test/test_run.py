@@ -61,7 +61,7 @@ class TestRunRouting:
                 "Requires-Dist: typing-extensions>=4.14;\n python_version < '3.13'\n",
             )
 
-        result = run_helper("read_distribution_requirements", [str(wheel), wheel.name, False])
+        result = run_helper("read_distribution_requirements", [str(wheel), wheel.name, False, "3.12.3"])
 
         assert result["result"] == [
             "pydantic-core==2.50.5",
@@ -77,5 +77,5 @@ class TestRunRouting:
                 entry.size = len(metadata)
                 archive.addfile(entry, BytesIO(metadata))
 
-            result = run_helper("read_distribution_requirements", [str(source), source.name, False])
+            result = run_helper("read_distribution_requirements", [str(source), source.name, False, "3.12.3"])
             assert result["result"] is None

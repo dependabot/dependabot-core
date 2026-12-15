@@ -110,7 +110,8 @@ module Dependabot
           candidate = coupled_candidate
           return nil unless candidate && compatible_with_pinned_pyproject_dependencies?(candidate)
 
-          conflicts = candidate_pin_conflicts(candidate)
+          extras = activated_pin_extras(unchanged_pin_metadata([normalised_dependency_name]))
+          conflicts = candidate_pin_conflicts(candidate, activated_extras: extras[normalised_dependency_name])
           return nil if conflicts.nil? || conflicts.empty?
 
           peers = conflicts.filter_map do |pin, requirements|
@@ -223,17 +224,28 @@ module Dependabot
           return true unless dependency.package_manager == "pip"
           return true if constraints_pins.empty?
 
-          unchanged_pins_allow?(normalised_dependency_name => candidate) &&
-            candidate_pin_conflicts(candidate)&.empty? == true &&
-            validates_pinned_extras?(normalised_dependency_name, candidate)
+          name = normalised_dependency_name
+          metadata = unchanged_pin_metadata([name])
+          extras = activated_pin_extras(metadata)
+          unchanged_pins_allow?({ name => candidate }, metadata, extras) &&
+            candidate_pin_conflicts(candidate, activated_extras: extras[name])&.empty? == true &&
+            validates_pinned_extras?(name, candidate, extras)
         end
 
-        sig { params(updates: T::Hash[String, Dependabot::Version]).returns(T::Boolean) }
-        def unchanged_pins_allow?(updates)
-          unchanged = constraints_pins.reject { |pin| updates.key?(pin.name) }
-          metadata = unchanged.to_h { |pin| [pin, requires_dist_for(name: pin.name, version: pin.version) || []] }
-          extras = activated_pin_extras(metadata)
+        sig { params(updated_names: T::Array[String]).returns(T::Hash[ConstraintsPin, T::Array[String]]) }
+        def unchanged_pin_metadata(updated_names)
+          unchanged = constraints_pins.reject { |pin| updated_names.include?(pin.name) }
+          unchanged.to_h { |pin| [pin, requires_dist_for(name: pin.name, version: pin.version) || []] }
+        end
 
+        sig do
+          params(
+            updates: T::Hash[String, Dependabot::Version],
+            metadata: T::Hash[ConstraintsPin, T::Array[String]],
+            extras: T::Hash[String, T::Array[String]]
+          ).returns(T::Boolean)
+        end
+        def unchanged_pins_allow?(updates, metadata, extras)
           metadata.all? do |pin, requires_dist|
             updates.all? do |name, version|
               requirements = requirements_on(
@@ -281,10 +293,14 @@ module Dependabot
 
         # Finds pins that the candidate itself requires at a different version.
         sig do
-          params(candidate: Dependabot::Version, name: String, updates: T::Hash[String, Dependabot::Version])
-            .returns(T.nilable(T::Array[[ConstraintsPin, T::Array[String]]]))
+          params(
+            candidate: Dependabot::Version,
+            name: String,
+            updates: T::Hash[String, Dependabot::Version],
+            activated_extras: T.nilable(T::Array[String])
+          ).returns(T.nilable(T::Array[[ConstraintsPin, T::Array[String]]]))
         end
-        def candidate_pin_conflicts(candidate, name: normalised_dependency_name, updates: {})
+        def candidate_pin_conflicts(candidate, name: normalised_dependency_name, updates: {}, activated_extras: nil)
           peers = constraints_pins.reject { |pin| pin.name == name }
           return [] if peers.empty?
 
@@ -292,7 +308,9 @@ module Dependabot
           return nil if requires_dist.nil?
 
           peers.filter_map do |pin|
-            requirements = requirements_on(source: name, target: pin.name, requires_dist: requires_dist)
+            requirements = requirements_on(
+              source: name, target: pin.name, requires_dist: requires_dist, activated_extras: activated_extras
+            )
             next if requirements_satisfied?(requirements, updates[pin.name] || Python::Version.new(pin.version))
 
             [pin, requirements]
@@ -384,18 +402,26 @@ module Dependabot
         def safe_coupled_pins?(candidate, peers)
           updates = T.let({ normalised_dependency_name => candidate }, T::Hash[String, Dependabot::Version])
           peers.each { |peer| updates[peer.name] = Python::Version.new(peer.version) }
-          return false if compiled_output_pins?(updates.keys) || !unchanged_pins_allow?(updates)
-          return false unless updates.all? { |name, version| validates_pinned_extras?(name, version) }
+          return false if compiled_output_pins?(updates.keys)
 
-          peers.all? do |peer|
-            version = updates.fetch(peer.name)
-            compatible_with_pinned_pyproject_dependencies?(version, target: peer.name) &&
-              candidate_pin_conflicts(version, name: peer.name, updates: updates)&.empty? == true
+          metadata = unchanged_pin_metadata(updates.keys)
+          extras = activated_pin_extras(metadata)
+          return false unless unchanged_pins_allow?(updates, metadata, extras)
+
+          updates.all? do |name, version|
+            compatible_with_pinned_pyproject_dependencies?(version, target: name) &&
+              validates_pinned_extras?(name, version, extras) &&
+              candidate_pin_conflicts(
+                version, name: name, updates: updates, activated_extras: extras[name]
+              )&.empty? == true
           end
         end
 
-        sig { params(name: String, version: Dependabot::Version).returns(T::Boolean) }
-        def validates_pinned_extras?(name, version)
+        sig do
+          params(name: String, version: Dependabot::Version, extras: T::Hash[String, T::Array[String]])
+            .returns(T::Boolean)
+        end
+        def validates_pinned_extras?(name, version, extras)
           pinned_names = constraints_pins.map(&:name)
           return true if pinned_names.none? { |pin| pin != name }
 
@@ -403,7 +429,7 @@ module Dependabot
           return false unless requirements
 
           requirements.none? do |entry|
-            target = target_with_unvalidated_extras(entry, name, pinned_names)
+            target = target_with_unvalidated_extras(entry, name, extras)
             next false unless target
 
             Dependabot.logger.warn("Skipping update for #{name}: it activates unvalidated extras on #{target}")
@@ -411,17 +437,18 @@ module Dependabot
           end
         end
 
-        sig { params(entry: String, source: String, pinned_names: T::Array[String]).returns(T.nilable(String)) }
-        def target_with_unvalidated_extras(entry, source, pinned_names)
-          requirement, marker = split_requirement_and_marker(entry)
-          match = requirement&.match(REQUIREMENT_NAME_WITH_EXTRAS)
-          return unless match && match[:extras]
+        sig do
+          params(entry: String, source: String, extras: T::Hash[String, T::Array[String]])
+            .returns(T.nilable(String))
+        end
+        def target_with_unvalidated_extras(entry, source, extras)
+          edge = pinned_extra_edge(source, entry)
+          return unless edge
 
-          target = NameNormaliser.normalise(T.must(match[:name]))
-          return unless pinned_names.include?(target) && marker_applies_to_release?(marker, source)
+          _, target, marker, names = edge
+          return unless marker_applies_to_release?(marker, source, extras[source])
 
-          # Pin checks only evaluate extras already selected by the project.
-          target unless (extra_names(T.must(match[:extras])) - selected_extras_for(target)).empty?
+          target unless (names - selected_extras_for(target) - extras.fetch(target, [])).empty?
         end
 
         sig { params(names: T::Array[String]).returns(T::Boolean) }

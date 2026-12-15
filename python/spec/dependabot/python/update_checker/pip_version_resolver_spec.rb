@@ -328,6 +328,21 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
           .to include(file: "constraints.txt", requirement: "==2.50.5")
       end
 
+      it "uses extras activated by an unchanged pin when discovering a required companion" do
+        stub_requires_dist("requests", "2.31.0", ["pydantic[feature]>=2"])
+        stub_requires_dist("pydantic", "2.14.4", ["pydantic-core==2.50.5; extra == 'feature'"])
+
+        expect(resolver.latest_resolvable_version).to be_nil
+        expect(coupled_update.peers.map(&:version)).to eq(["2.50.5"])
+      end
+
+      it "checks the companion's requirements for extras activated by an unchanged pin" do
+        stub_requires_dist("requests", "2.31.0", ["pydantic-core[feature]>=2"])
+        stub_requires_dist("pydantic-core", "2.50.5", ["idna>=4; extra == 'feature'"])
+
+        expect(coupled_update).to be_nil
+      end
+
       it "blocks a standalone update that activates an unchecked extra on an unchanged pin" do
         stub_requires_dist("pydantic", "2.14.4", ["pydantic-core[feature]==2.46.5"])
         stub_requires_dist("pydantic-core", "2.46.5", ["idna>=4; extra == 'feature'"])
