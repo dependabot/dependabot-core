@@ -97,10 +97,13 @@ module Dependabot
         def build_system_only_dependency?
           return false unless dependency
 
-          groups = T.must(dependency).requirements.flat_map { |req| req.groups || [] }.compact.uniq
-          return false if groups.empty?
+          requirements = T.must(dependency).requirements
+          return false if requirements.empty?
 
-          groups.all?("build-system")
+          requirements.all? do |req|
+            groups = req.groups || []
+            groups.any? && groups.all?("build-system")
+          end
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -121,7 +124,8 @@ module Dependabot
             updated
           end
 
-          if lockfile && !build_system_only_dependency?
+          if lockfile && (!build_system_only_dependency? ||
+                          locked_package_names.include?(normalise(T.must(dependency).name)))
             # Use updated_lockfile_content which might raise if the lockfile doesn't change
             new_content = updated_lockfile_content
 

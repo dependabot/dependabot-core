@@ -368,6 +368,164 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
       end
     end
 
+    context "when updating a dependency declared only in build-system" do
+      let(:pyproject_content) do
+        <<~TOML
+          [build-system]
+          requires = ["semver~=3.0"]
+          build-backend = "setuptools.build_meta"
+
+          [project]
+          name = "static-build-only-check"
+          version = "0.1.0"
+          requires-python = ">=3.11,<4"
+          dependencies = []
+        TOML
+      end
+
+      let(:lockfile_content) { fixture("uv_locks", "semver_build_system_only.lock") }
+      let(:updated_pyproject_content) { pyproject_content }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "semver",
+          version: "3.1.3",
+          requirements: [{
+            file: "pyproject.toml",
+            requirement: "~=3.0",
+            groups: ["build-system"],
+            source: nil
+          }],
+          previous_requirements: [{
+            file: "pyproject.toml",
+            requirement: "~=3.0",
+            groups: ["build-system"],
+            source: nil
+          }],
+          previous_version: "3.1.1",
+          package_manager: "uv"
+        )
+      end
+
+      it "does not regenerate a lockfile that does not contain the dependency" do
+        expect(updater).not_to receive(:updated_lockfile_content_for)
+        expect(updated_files).to be_empty
+      end
+
+      context "when the dependency is also locked transitively" do
+        let(:pyproject_content) do
+          super().sub("static-build-only-check", "build-transitive-check") +
+            <<~TOML
+
+              [dependency-groups]
+              test = ["version-query~=1.8"]
+            TOML
+        end
+        let(:lockfile_content) { fixture("uv_locks", "semver_transitive_3.1.1.lock") }
+        let(:updated_lockfile_content) { fixture("uv_locks", "semver_transitive_3.1.3.lock") }
+
+        it "updates only the lockfile" do
+          expect(updated_files.map(&:name)).to eq(["uv.lock"])
+          expect(updated_files.first.content).to include('version = "3.1.3"')
+        end
+
+        context "when the build-system requirement also changes" do
+          let(:dependency) do
+            Dependabot::Dependency.new(
+              name: "semver",
+              version: "3.1.3",
+              requirements: [{
+                file: "pyproject.toml",
+                requirement: "~=3.1.3",
+                groups: ["build-system"],
+                source: nil
+              }],
+              previous_requirements: [{
+                file: "pyproject.toml",
+                requirement: "~=3.0",
+                groups: ["build-system"],
+                source: nil
+              }],
+              previous_version: "3.1.1",
+              package_manager: "uv"
+            )
+          end
+          let(:updated_pyproject_content) { pyproject_content.sub("semver~=3.0", "semver~=3.1.3") }
+
+          it "updates both the manifest and lockfile" do
+            expect(updated_files.map(&:name)).to eq(["pyproject.toml", "uv.lock"])
+            expect(updated_files.last.content).to include('version = "3.1.3"')
+          end
+        end
+      end
+    end
+
+    context "when a build-system dependency is also a runtime dependency" do
+      let(:pyproject_content) do
+        <<~TOML
+          [build-system]
+          requires = ["semver~=3.0"]
+          build-backend = "setuptools.build_meta"
+
+          [project]
+          name = "static-runtime-check"
+          version = "0.1.0"
+          requires-python = ">=3.11,<4"
+          dependencies = ["semver~=3.0"]
+        TOML
+      end
+
+      let(:lockfile_content) { fixture("uv_locks", "semver_runtime_3.1.1.lock") }
+      let(:updated_lockfile_content) { fixture("uv_locks", "semver_runtime_3.1.3.lock") }
+      let(:updated_pyproject_content) { pyproject_content }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "semver",
+          version: "3.1.3",
+          requirements: [
+            {
+              file: "pyproject.toml",
+              requirement: "~=3.0",
+              groups: ["build-system"],
+              source: nil
+            },
+            {
+              file: "pyproject.toml",
+              requirement: "~=3.0",
+              groups: [],
+              source: nil
+            }
+          ],
+          previous_requirements: [
+            {
+              file: "pyproject.toml",
+              requirement: "~=3.0",
+              groups: ["build-system"],
+              source: nil
+            },
+            {
+              file: "pyproject.toml",
+              requirement: "~=3.0",
+              groups: [],
+              source: nil
+            }
+          ],
+          previous_version: "3.1.1",
+          package_manager: "uv"
+        )
+      end
+
+      it "updates only the lockfile" do
+        updated_dependency_files = updater.updated_dependency_files
+
+        expect(updated_dependency_files.map(&:name)).to eq(["uv.lock"])
+
+        lockfile = updated_dependency_files.find { |file| file.name == "uv.lock" }
+        expect(lockfile.content).to include('version = "3.1.3"')
+      end
+    end
+
     context "when updating a regular dependency" do
       let(:pyproject_content) { fixture("pyproject_files", "uv_simple.toml") }
       let(:lockfile_content) { fixture("uv_locks", "simple.lock") }
