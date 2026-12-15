@@ -4,8 +4,11 @@
 require "spec_helper"
 require "dependabot/dependency"
 require "dependabot/dependency_file"
+require "dependabot/go_modules/file_parser"
 require "dependabot/go_modules/file_updater"
+require "dependabot/go_modules/update_checker"
 require "dependabot/shared_helpers"
+require "support/go_module_proxy"
 require_common_spec "file_updaters/shared_examples_for_file_updaters"
 
 RSpec.describe Dependabot::GoModules::FileUpdater do
@@ -66,6 +69,67 @@ RSpec.describe Dependabot::GoModules::FileUpdater do
   end
 
   it_behaves_like "a dependency file updater"
+
+  context "with declared Go tools" do
+    include GoModuleProxy
+
+    let(:project_name) { "tool_directives" }
+    let(:go_sum_body) { "" }
+    let(:repo_contents_path) { write_tmp_repo(files) }
+    let(:dependency) do
+      parser = Dependabot::GoModules::FileParser.new(dependency_files: files, repo_contents_path: repo_contents_path)
+      owner = parser.parse.select(&:top_level?).fetch(0)
+      Dependabot::GoModules::UpdateChecker.new(dependency: owner, dependency_files: files, credentials: [])
+                                          .updated_dependencies(requirements_to_unlock: :own).fetch(0)
+    end
+
+    around { |example| GoModuleProxy.with_proxy { example.run } }
+
+    before do
+      mod = "module example.com/tools\n\ngo 1.24\n"
+      source = "package main\nfunc main() {}\n"
+      %w(v1.0.0 v1.1.0).each do |version|
+        publish_go_module(
+          "example.com/tools",
+          version,
+          [
+            Dependabot::DependencyFile.new(name: "go.mod", content: mod),
+            Dependabot::DependencyFile.new(name: "main.go", content: source),
+            Dependabot::DependencyFile.new(name: "cmd/generate/main.go", content: source),
+            Dependabot::DependencyFile.new(name: "lib/lib.go", content: "package lib\n")
+          ]
+        )
+      end
+    end
+
+    it "updates the tool-only module and checksums without rewriting the declared packages" do
+      updated = updater.updated_dependency_files.to_h { |file| [file.name, file.content] }
+      expect(updated.fetch("go.mod")).to eq(go_mod_body.sub("v1.0.0", "v1.1.0"))
+      expect(updated.fetch("go.sum")).to include("example.com/tools v1.1.0 h1:")
+    end
+
+    context "with a workspace without a root module" do
+      let(:files) do
+        app_mod = "module example.com/app\n\ngo 1.24\n\nrequire example.com/tools v1.0.0\n"
+        app_code = "package app\nimport _ \"example.com/tools/lib\"\n"
+        [
+          Dependabot::DependencyFile.new(name: "go.work", content: "go 1.24\nuse (\n ./tools\n ./app\n)\n"),
+          Dependabot::DependencyFile.new(name: "tools/go.mod", content: go_mod_body),
+          Dependabot::DependencyFile.new(name: "tools/go.sum", content: ""),
+          Dependabot::DependencyFile.new(name: "app/go.mod", content: app_mod),
+          Dependabot::DependencyFile.new(name: "app/main.go", content: app_code)
+        ]
+      end
+
+      it "updates the declaring member and the ordinary direct import without adding a tool to the latter" do
+        updated = updater.updated_dependency_files.to_h { |file| [file.name, file.content] }
+        expect(updated.fetch("tools/go.mod")).to eq(go_mod_body.sub("v1.0.0", "v1.1.0"))
+        expect(updated.fetch("tools/go.sum")).to include("example.com/tools v1.1.0 h1:")
+        expect(updated.fetch("app/go.mod")).to include("require example.com/tools v1.1.0\n")
+        expect(updated.fetch("app/go.mod")).not_to match(/^tool\b/)
+      end
+    end
+  end
 
   describe "#updated_dependency_files" do
     subject(:updated_files) { updater.updated_dependency_files }

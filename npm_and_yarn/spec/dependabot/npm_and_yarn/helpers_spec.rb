@@ -376,6 +376,100 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
           .with("pnpm install", fingerprint: "pnpm install", env: env)
       end
+
+      context "with a replaces-base registry" do
+        let(:integrity_keys) do
+          JSON.generate("npm" => [{ "keyid" => "SHA256:test", "key" => "test-key" }] * 2)
+        end
+
+        before do
+          allow(ENV).to receive(:key?).and_call_original
+          allow(ENV).to receive(:key?).with("COREPACK_INTEGRITY_KEYS").and_return(false)
+          described_class.credentials = [
+            Dependabot::Credential.new(
+              "type" => "npm_registry",
+              "registry" => "registry.example.com",
+              "token" => "secret-token",
+              "replaces-base" => true
+            )
+          ]
+          stub_request(:get, %r{/-/npm/v1/keys\z})
+            .to_return(status: 200, body: JSON.generate("keys" => [{ "keyid" => "SHA256:test", "key" => "test-key" }]))
+          Dependabot::NpmAndYarn::RegistryHelper.instance_variable_set(:@integrity_keys_cache, {})
+        end
+
+        after do
+          described_class.credentials = []
+          Dependabot::NpmAndYarn::RegistryHelper.instance_variable_set(:@integrity_keys_cache, {})
+        end
+
+        # pnpm's launcher verifies the native binary it downloads against COREPACK_INTEGRITY_KEYS.
+        it "passes the registry's integrity keys to the pinned pnpm" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install",
+            fingerprint: "pnpm install",
+            env: env.merge("COREPACK_INTEGRITY_KEYS" => integrity_keys)
+          )
+        end
+
+        it "preserves process-level integrity keys" do
+          stub_const("ENV", ENV.to_hash.merge("COREPACK_INTEGRITY_KEYS" => "operator-provided-keys"))
+          expect(described_class).not_to receive(:build_corepack_env_variables)
+
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install",
+            fingerprint: "pnpm install",
+            env: env
+          )
+        end
+
+        it "does not build registry keys when the pnpm environment already defines integrity keys" do
+          pnpm_env = env.merge("COREPACK_INTEGRITY_KEYS" => "caller-provided-keys")
+          expect(described_class).not_to receive(:build_corepack_env_variables)
+
+          described_class.run_pnpm_command("install", env: pnpm_env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install",
+            fingerprint: "pnpm install",
+            env: pnpm_env
+          )
+        end
+
+        it "passes the registry's integrity keys to the pinned pnpm version probe" do
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_return("8.15.9\n")
+
+          expect(described_class.pnpm_version!).to eq(Dependabot::NpmAndYarn::Version.new("8.15.9"))
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm -v",
+            fingerprint: "pnpm -v",
+            env: { "COREPACK_INTEGRITY_KEYS" => integrity_keys }
+          )
+        end
+      end
+
+      # The registry stays with pnpm's config, which the updater writes, and Corepack keeps its default.
+      context "when the committed .npmrc names a registry" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(name: "package.json", content: manifest_content),
+            Dependabot::DependencyFile.new(name: ".npmrc", content: "registry=https://npm.internal.example.com\n")
+          ]
+        end
+
+        before { described_class.credentials = [] }
+
+        it "does not pass that registry to pnpm or Corepack" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("pnpm install", fingerprint: "pnpm install", env: env)
+        end
+      end
     end
 
     context "without a pnpm lockfile" do

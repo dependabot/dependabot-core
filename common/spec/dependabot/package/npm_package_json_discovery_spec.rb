@@ -81,6 +81,46 @@ RSpec.describe Dependabot::Package::NpmPackageJson do
     expect(document.dependency_requirements("devDependencies")).to eq({})
   end
 
+  describe "library metadata" do
+    context "with a valid library manifest" do
+      sig { returns(T::Hash[String, Object]) }
+      let(:data) do
+        { "name" => "@scope/example", "version" => "not-validated", "private" => false, "description" => "" }
+      end
+
+      it "exposes the name and preserves Ruby truthiness without validating versions" do
+        expect(document.name_for_library_detection).to eq("@scope/example")
+        expect(document.version?).to be(true)
+        expect(document.private?).to be(false)
+        expect(document.description?).to be(true)
+        expect(document.description).to eq("")
+      end
+    end
+
+    context "with a non-string name" do
+      sig { returns(T::Hash[String, Object]) }
+      let(:data) { { "name" => false } }
+
+      it "keeps the tolerant name reader and rejects the library name with context" do
+        expect(document.name).to be_nil
+        expect { document.name_for_library_detection }
+          .to raise_error(TypeError, "#{file.path}: name must be a string")
+      end
+    end
+
+    context "with a nil name and malformed description" do
+      sig { returns(T::Hash[String, Object]) }
+      let(:data) { { "name" => nil, "description" => { "private" => "unused" } } }
+
+      it "leaves null names and unconsumed descriptions alone" do
+        expect(document.name_for_library_detection).to be_nil
+        expect(document.description?).to be(true)
+        expect { document.description }
+          .to raise_error(TypeError, "#{file.path}: description must be a string")
+      end
+    end
+  end
+
   context "with a malformed dependency section" do
     sig { returns(T::Hash[String, Object]) }
     let(:data) { { "dependencies" => false } }

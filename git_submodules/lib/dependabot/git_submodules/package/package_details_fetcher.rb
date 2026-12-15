@@ -233,6 +233,9 @@ module Dependabot
             Dependabot::Version.new(tag)
           elsif tag.start_with?("v") && GitSubmodules::Version.valid_semver?(T.must(tag[1..]))
             Dependabot::Version.new(tag[1..])
+          elsif tag.match?(/\An\d+(?:\.\d+){3}\z/)
+            # nv-codec-headers uses four-part tags prefixed with "n".
+            Dependabot::Version.new(tag.delete_prefix("n"))
           else
             Dependabot::Version.new("0.0.0-0.#{pseudo_version}")
           end

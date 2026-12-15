@@ -491,4 +491,55 @@ RSpec.describe GithubApi::DependencySubmission do
         .to eq("54bf0378f9dd16ad2b60250c6156132f3ec9232e85b6ef87958aa439e29a4cec")
     end
   end
+
+  context "when resolved dependencies include metadata" do
+    subject(:dependency_submission) do
+      described_class.new(
+        job_id: "9999",
+        branch: "main",
+        sha: "fake-sha",
+        package_manager: "npm_and_yarn",
+        manifest_snapshots: [
+          Dependabot::DependencyGraphers::ManifestGroupSnapshot.new(
+            manifest_file: lockfile,
+            resolved_dependencies: resolved_dependencies
+          )
+        ]
+      )
+    end
+
+    let(:lockfile) do
+      Dependabot::DependencyFile.new(
+        name: "package-lock.json",
+        content: "{}",
+        directory: "/"
+      )
+    end
+
+    let(:resolved_dependencies) do
+      {
+        "pkg:npm/lodash@4.17.21" => Dependabot::DependencyGraphers::ResolvedDependency.new(
+          package_url: "pkg:npm/lodash@4.17.21",
+          direct: true,
+          runtime: true,
+          dependencies: [],
+          metadata: { "source_url" => "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz" }
+        ),
+        "pkg:npm/is-number@7.0.0" => Dependabot::DependencyGraphers::ResolvedDependency.new(
+          package_url: "pkg:npm/is-number@7.0.0",
+          direct: false,
+          runtime: true,
+          dependencies: []
+        )
+      }
+    end
+
+    it "emits metadata only for dependencies that have it" do
+      resolved = dependency_submission.payload[:manifests].fetch("/package-lock.json")[:resolved]
+
+      expect(resolved.fetch("pkg:npm/lodash@4.17.21")[:metadata])
+        .to eq("source_url" => "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz")
+      expect(resolved.fetch("pkg:npm/is-number@7.0.0")).not_to have_key(:metadata)
+    end
+  end
 end
