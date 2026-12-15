@@ -317,6 +317,17 @@ module Dependabot
           {}
         end
 
+        sig { params(type: String).returns(T::Array[String]) }
+        def poetry_dependency_paths(type)
+          context = "tool.poetry.#{type}"
+          dependency_paths(discovery_table(poetry_root&.[](type), context), context).values
+        end
+
+        sig { returns(T::Hash[String, String]) }
+        def uv_dependency_paths
+          dependency_paths(uv_sources_for_discovery, "tool.uv.sources")
+        end
+
         sig { params(key: String).returns(T::Array[String]) }
         def workspace_globs(key)
           tool = section(@data, "tool", "tool")
@@ -329,6 +340,35 @@ module Dependabot
         end
 
         private
+
+        sig { returns(PyprojectValueParser::ObjectHash) }
+        def uv_sources_for_discovery
+          tool = section(@data, "tool", "tool")
+          uv = tool && section(tool, "uv", "tool.uv")
+          discovery_table(uv&.[]("sources"), "tool.uv.sources")
+        end
+
+        sig { params(value: Object, context: String).returns(PyprojectValueParser::ObjectHash) }
+        def discovery_table(value, context)
+          return {} unless value
+          return {} if value.is_a?(Array) && value.empty?
+
+          PyprojectValueParser.object_hash(value, context)
+        end
+
+        sig { params(entries: PyprojectValueParser::ObjectHash, context: String).returns(T::Hash[String, String]) }
+        def dependency_paths(entries, context)
+          paths = T.let({}, T::Hash[String, String])
+          entries.each do |name, config|
+            next unless config.is_a?(Hash)
+
+            path = T.cast(config["path"], Object)
+            next unless path
+
+            paths[name] = PyprojectValueParser.string(path, "#{context}.#{name}.path")
+          end
+          paths
+        end
 
         sig do
           params(data: T.nilable(PyprojectValueParser::ObjectHash), context: String)
