@@ -79,7 +79,10 @@ module Dependabot
 
         begin
           package_details_fetcher.fetch_tag_and_release_date_from_chart(repo_name).each do |git_tag_with_detail|
-            if check_if_version_in_cooldown_period?(T.must(git_tag_with_detail.release_date))
+            release_date = git_tag_with_detail.release_date
+            next unless release_date
+
+            if check_if_version_in_cooldown_period?(release_date)
               version_tags_in_cooldown_from_chart << git_tag_with_detail.tag
             end
           end
@@ -117,7 +120,10 @@ module Dependabot
 
         begin
           package_details_fetcher.fetch_tag_and_release_date_helm_chart_index(index_url, chart_name).each do |git_tag|
-            if check_if_version_in_cooldown_period?(T.must(git_tag.release_date))
+            release_date = git_tag.release_date
+            next unless release_date
+
+            if check_if_version_in_cooldown_period?(release_date)
               fetch_tag_and_release_date_helm_chart_index << git_tag.tag
             end
           end

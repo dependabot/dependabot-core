@@ -943,10 +943,25 @@ module Dependabot
           Dependabot::SharedHelpers.run_shell_command(
             "pnpm #{command}",
             fingerprint: "pnpm #{fingerprint || command}",
-            env: node_env(env)
+            env: node_env(merge_pnpm_integrity_keys(env))
           )
         end
       end
+
+      # pnpm's launcher downloads its native binary from the registry in pnpm's config and verifies it against
+      # COREPACK_INTEGRITY_KEYS, so it needs the keys a replaces-base registry re-signs packages with. Only the keys
+      # are passed: they include npm's own, and the registry stays with pnpm's config and Corepack's default.
+      sig { params(env: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
+      def self.merge_pnpm_integrity_keys(env)
+        return env if env&.key?(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV)
+        return env if ENV.key?(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV)
+
+        keys = build_corepack_env_variables&.fetch(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV, nil)
+        return env unless keys
+
+        { RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV => keys }.merge(env || {})
+      end
+      private_class_method :merge_pnpm_integrity_keys
 
       # The pnpm major to run for a repository whose lockfile is older than the default pnpm reads (5.4 is pnpm 7,
       # 6.x is pnpm 8). Nil when the default should run: the lockfile is readable, unknown, or too old for any

@@ -78,7 +78,7 @@ module Dependabot
           end
         elsif value.is_a?(Array)
           value.each_with_index.map do |pattern, index|
-            workspace_pattern(T.cast(pattern, Object), "workspaces[#{index}]")
+            string_value(T.cast(pattern, Object), "workspaces[#{index}]")
           end
         else
           []
@@ -95,6 +95,34 @@ module Dependabot
       def name
         value = @data["name"]
         value if value.is_a?(String)
+      end
+
+      sig { returns(T.nilable(String)) }
+      def name_for_library_detection
+        value = @data["name"]
+        return if value.nil?
+
+        string_value(value, "name")
+      end
+
+      sig { returns(T::Boolean) }
+      def version?
+        !!@data["version"]
+      end
+
+      sig { returns(T::Boolean) }
+      def private?
+        !!@data["private"]
+      end
+
+      sig { returns(T::Boolean) }
+      def description?
+        !!@data["description"]
+      end
+
+      sig { returns(String) }
+      def description
+        string_value(@data["description"], "description")
       end
 
       sig { returns(T::Boolean) }
@@ -154,7 +182,7 @@ module Dependabot
       sig { params(value: Object, field: String).returns(T::Array[String]) }
       def flattened_workspace_patterns(value, field)
         return [] if value.nil?
-        return [workspace_pattern(value, field)] unless value.is_a?(Array)
+        return [string_value(value, field)] unless value.is_a?(Array)
 
         value.each_with_index.flat_map do |pattern, index|
           flattened_workspace_patterns(T.cast(pattern, Object), "#{field}[#{index}]")
@@ -162,7 +190,7 @@ module Dependabot
       end
 
       sig { params(value: Object, field: String).returns(String) }
-      def workspace_pattern(value, field)
+      def string_value(value, field)
         raise TypeError, "#{@path}: #{field} must be a string" unless value.is_a?(String)
 
         value
