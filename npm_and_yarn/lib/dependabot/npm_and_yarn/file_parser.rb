@@ -103,11 +103,6 @@ module Dependabot
         )
       end
 
-      sig { void }
-      def prefer_lockfile_versions_for_git!
-        options[:prefer_lockfile_versions_for_git] = true
-      end
-
       private
 
       sig { returns(PackageManagerHelper) }
