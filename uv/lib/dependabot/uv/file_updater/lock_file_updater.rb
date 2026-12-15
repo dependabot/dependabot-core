@@ -125,7 +125,7 @@ module Dependabot
           end
 
           if lockfile && (!build_system_only_dependency? ||
-                          locked_package_names.include?(normalise(T.must(dependency).name)))
+                          locked_registry_package_names.include?(normalise(T.must(dependency).name)))
             # Use updated_lockfile_content which might raise if the lockfile doesn't change
             new_content = updated_lockfile_content
 
@@ -876,6 +876,21 @@ module Dependabot
           return [] unless packages.is_a?(Array)
 
           packages.filter_map { |package| normalise(package["name"]) if package.is_a?(Hash) && package["name"] }
+        rescue TomlRB::ParseError
+          []
+        end
+
+        sig { returns(T::Array[String]) }
+        def locked_registry_package_names
+          packages = TomlRB.parse(T.must(lockfile).content)["package"]
+          return [] unless packages.is_a?(Array)
+
+          packages.filter_map do |package|
+            next unless package.is_a?(Hash) && package["source"].is_a?(Hash)
+            next unless package["source"].key?("registry") && package["name"]
+
+            normalise(package["name"])
+          end
         rescue TomlRB::ParseError
           []
         end

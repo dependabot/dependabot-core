@@ -368,6 +368,68 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
       end
     end
 
+    context "when a build-system dependency matches the local project name" do
+      let(:pyproject_content) do
+        <<~TOML
+          [build-system]
+          requires = ["local-collision-987xyz==0.2.0"]
+          build-backend = "setuptools.build_meta"
+
+          [project]
+          name = "local-collision-987xyz"
+          version = "0.1.0"
+          dependencies = []
+        TOML
+      end
+
+      let(:lockfile_content) do
+        <<~TOML
+          version = 1
+          revision = 5
+          requires-python = ">=3.11"
+
+          [[package]]
+          name = "local-collision-987xyz"
+          version = "0.1.0"
+          source = { editable = "." }
+        TOML
+      end
+
+      let(:updated_pyproject_content) do
+        pyproject_content.sub("local-collision-987xyz==0.2.0", "local-collision-987xyz==0.3.0")
+      end
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "local-collision-987xyz",
+          version: "0.3.0",
+          requirements: [{
+            file: "pyproject.toml",
+            requirement: "==0.3.0",
+            groups: ["build-system"],
+            source: nil
+          }],
+          previous_requirements: [{
+            file: "pyproject.toml",
+            requirement: "==0.2.0",
+            groups: ["build-system"],
+            source: nil
+          }],
+          previous_version: "0.2.0",
+          package_manager: "uv"
+        )
+      end
+
+      it "updates only pyproject.toml without regenerating the lockfile" do
+        expect(updater).not_to receive(:updated_lockfile_content_for)
+
+        updated_dependency_files = updater.updated_dependency_files
+
+        expect(updated_dependency_files.map(&:name)).to eq(["pyproject.toml"])
+        expect(updated_dependency_files.first.content).to include("local-collision-987xyz==0.3.0")
+      end
+    end
+
     context "when updating a dependency declared only in build-system" do
       let(:pyproject_content) do
         <<~TOML
