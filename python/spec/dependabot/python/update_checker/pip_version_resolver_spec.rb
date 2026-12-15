@@ -109,6 +109,97 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
   end
 
+  context "with exact pins in a constraints file" do
+    let(:dependency_files) { [constraints_file, python_version_file] }
+    let(:constraints_file) do
+      Dependabot::DependencyFile.new(
+        name: "constraints.txt",
+        content: <<~TXT
+          idna==3.6
+              # via
+              #   requests
+              #   urllib3
+          pydantic==2.13.5
+              # via my-project (pyproject.toml)
+          pydantic-core==2.46.5
+              # via pydantic
+          requests==2.31.0
+              # via my-project (pyproject.toml)
+        TXT
+      )
+    end
+    let(:dependency_requirements) do
+      [{ file: "constraints.txt", requirement: "==#{dependency_version}", groups: [], source: nil }]
+    end
+
+    def stub_versions(name, versions)
+      links = versions.map { |v| "<a href=\"https://files.example.com/#{name}-#{v}.tar.gz\">#{name}-#{v}.tar.gz</a>" }
+      stub_request(:get, "https://pypi.org/simple/#{name}/")
+        .to_return(status: 200, body: "<html><body>#{links.join}</body></html>")
+    end
+
+    def stub_requires_dist(name, version, requires_dist)
+      stub_request(:get, "https://pypi.org/pypi/#{name}/#{version}/json/")
+        .to_return(status: 200, body: { info: { requires_dist: requires_dist } }.to_json)
+    end
+
+    before do
+      stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5", "typing-extensions>=4.14.1"])
+      stub_requires_dist("pydantic", "2.14.4", ["pydantic-core==2.50.5"])
+      stub_requires_dist("pydantic-core", "2.49.0", ["typing-extensions>=4.14.1"])
+      stub_requires_dist("pydantic-core", "2.50.5", ["typing-extensions>=4.14.1"])
+      stub_requires_dist("requests", "2.31.0", ["idna (<4,>=2.5)"])
+      stub_requires_dist("idna", "3.7", [])
+    end
+
+    context "when a pinned dependent requires the current version" do
+      let(:dependency_name) { "pydantic-core" }
+      let(:dependency_version) { "2.46.5" }
+
+      before { stub_versions("pydantic-core", %w(2.46.5 2.49.0)) }
+
+      it "does not propose the incompatible update" do
+        expect(resolver.latest_resolvable_version).to be_nil
+        expect(resolver.coupled_update).to be_nil
+      end
+    end
+
+    context "when the latest version requires a newer exact pin" do
+      let(:dependency_name) { "pydantic" }
+      let(:dependency_version) { "2.13.5" }
+
+      before { stub_versions("pydantic", %w(2.13.5 2.14.4)) }
+
+      it "returns the pin that must be updated with it" do
+        expect(resolver.latest_resolvable_version).to be_nil
+
+        update = resolver.coupled_update
+        expect(update.version).to eq(Dependabot::Python::Version.new("2.14.4"))
+        expect(update.peers.map { |peer| [peer.name, peer.previous_version, peer.version] })
+          .to eq([%w(pydantic-core 2.46.5 2.50.5)])
+        expect(update.peers.first.requirements.first)
+          .to include(file: "constraints.txt", requirement: "==2.50.5")
+      end
+    end
+
+    context "when metadata for a pinned dependent is unavailable" do
+      let(:dependency_name) { "idna" }
+      let(:dependency_version) { "3.6" }
+
+      before do
+        stub_versions("idna", %w(3.6 3.7))
+        stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/").to_return(status: 503)
+        allow(Dependabot.logger).to receive(:warn)
+      end
+
+      it "skips that pin with a warning" do
+        expect(resolver.latest_resolvable_version).to eq(Dependabot::Python::Version.new("3.7"))
+        expect(Dependabot.logger).to have_received(:warn)
+          .with(/Skipping requests==2.31.0 in compatibility check for idna: metadata unavailable/)
+      end
+    end
+  end
+
   describe "#latest_resolvable_version_with_no_unlock" do
     subject { resolver.latest_resolvable_version_with_no_unlock }
 

@@ -6,6 +6,7 @@ require "spec_helper"
 
 require "dependabot/dependency_file"
 require "dependabot/dependency"
+require "dependabot/dependency_group"
 require "dependabot/python/update_checker"
 require "dependabot/requirements_update_strategy"
 require_common_spec "update_checkers/shared_examples_for_update_checkers"
@@ -313,6 +314,69 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       it "does not inspect unrelated project metadata" do
         expect(strategy).to eq(Dependabot::RequirementsUpdateStrategy::BumpVersions)
         expect(a_request(:get, project_url)).not_to have_been_made
+      end
+    end
+  end
+
+  describe "coupled constraints pins" do
+    let(:checker) do
+      described_class.new(
+        dependency: dependency,
+        dependency_files: dependency_files,
+        credentials: credentials,
+        ignored_versions: ignored_versions,
+        security_advisories: security_advisories,
+        dependency_group: dependency_group
+      )
+    end
+    let(:dependency_group) do
+      Dependabot::DependencyGroup.new(name: "pydantic", rules: { "patterns" => ["pydantic", "pydantic-*"] })
+    end
+    let(:dependency_files) do
+      [Dependabot::DependencyFile.new(
+        name: "constraints.txt",
+        content: "pydantic==2.13.5\npydantic-core==2.46.5\n    # via pydantic\n"
+      )]
+    end
+    let(:dependency_name) { "pydantic" }
+    let(:dependency_version) { "2.13.5" }
+    let(:dependency_requirements) do
+      [{ file: "constraints.txt", requirement: "==2.13.5", groups: [], source: nil }]
+    end
+    let(:pypi_url) { "https://pypi.org/simple/pydantic/" }
+    let(:pypi_response) do
+      %w(2.13.5 2.14.4).map { |v| "<a href=\"https://files.example.com/pydantic-#{v}.tar.gz\">pydantic-#{v}.tar.gz</a>" }
+                       .join
+    end
+
+    before do
+      {
+        "pydantic/2.14.4" => ["pydantic-core==2.50.5"],
+        "pydantic-core/2.46.5" => ["typing-extensions>=4.14.1"],
+        "pydantic-core/2.50.5" => ["typing-extensions>=4.14.1"]
+      }.each do |path, requires_dist|
+        stub_request(:get, "https://pypi.org/pypi/#{path}/json/")
+          .to_return(status: 200, body: { info: { requires_dist: requires_dist } }.to_json)
+      end
+    end
+
+    it "updates the coupled pins together when they share a group" do
+      expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+      expect(checker.can_update?(requirements_to_unlock: :all)).to be(true)
+
+      updated = checker.updated_dependencies(requirements_to_unlock: :all)
+      expect(updated.map { |dep| [dep.name, dep.previous_version, dep.version] })
+        .to eq([%w(pydantic 2.13.5 2.14.4), %w(pydantic-core 2.46.5 2.50.5)])
+      expect(updated.map { |dep| dep.requirements.first[:requirement] }).to eq(%w(==2.14.4 ==2.50.5))
+    end
+
+    context "when the coupled pin is outside the group" do
+      let(:dependency_group) do
+        Dependabot::DependencyGroup.new(name: "pydantic", rules: { "patterns" => ["pydantic"] })
+      end
+
+      it "does not update" do
+        expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
       end
     end
   end
@@ -1384,8 +1448,8 @@ RSpec.describe Dependabot::Python::UpdateChecker do
               .to_raise(Excon::Error::Timeout.new("timeout"))
           end
 
-          it "blocks update candidates when compatibility cannot be fully evaluated" do
-            expect(latest_resolvable_version).to be_nil
+          it "skips the pin whose metadata is unavailable" do
+            expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
           end
         end
 
@@ -1457,8 +1521,8 @@ RSpec.describe Dependabot::Python::UpdateChecker do
               .to_return(status: 200, body: "{\"info\":")
           end
 
-          it "blocks update candidates when compatibility cannot be fully evaluated" do
-            expect(latest_resolvable_version).to be_nil
+          it "skips the pin whose metadata cannot be parsed" do
+            expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
           end
         end
 
@@ -1488,8 +1552,8 @@ RSpec.describe Dependabot::Python::UpdateChecker do
                 .to_return(status: 404, body: "")
             end
 
-            it "fails closed because metadata availability is uncertain" do
-              expect(latest_resolvable_version).to be_nil
+            it "skips the pin because metadata availability is uncertain" do
+              expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
             end
           end
 

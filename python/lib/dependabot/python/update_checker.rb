@@ -191,15 +191,49 @@ module Dependabot
         )
       end
 
+      # Full unlock is only supported for pins in a constraints file that must move
+      # together (e.g. pydantic and pydantic-core) and belong to the same group.
       sig { override.returns(T::Boolean) }
       def latest_version_resolvable_with_full_unlock?
-        # Full unlock checks aren't implemented for Python (yet)
-        false
+        !coupled_update.nil?
       end
 
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def updated_dependencies_after_full_unlock
-        raise NotImplementedError
+        update = coupled_update
+        raise NotImplementedError unless update
+
+        [updated_dependency_for(update.version), *update.peers]
+      end
+
+      sig { returns(T.nilable(PipVersionResolver::CoupledUpdate)) }
+      def coupled_update
+        return @coupled_update if defined?(@coupled_update)
+
+        @coupled_update = T.let(nil, T.nilable(PipVersionResolver::CoupledUpdate))
+        group = dependency_group
+        return unless group && !git_dependency? && resolver_type == :requirements
+
+        update = pip_version_resolver.coupled_update
+        @coupled_update = update if update&.peers&.all? { |peer| group.contains?(peer) }
+      end
+
+      sig { params(version: Dependabot::Version).returns(Dependabot::Dependency) }
+      def updated_dependency_for(version)
+        Dependabot::Dependency.new(
+          name: dependency.name,
+          version: version.to_s,
+          requirements: RequirementsUpdater.new(
+            requirements: dependency.requirements,
+            latest_resolvable_version: version.to_s,
+            update_strategy: requirements_update_strategy,
+            has_lockfile: false
+          ).updated_requirements,
+          previous_version: dependency.version,
+          previous_requirements: dependency.requirements,
+          package_manager: dependency.package_manager,
+          metadata: dependency.metadata
+        )
       end
 
       sig { returns(T.nilable(Gem::Version)) }
