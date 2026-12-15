@@ -58,6 +58,44 @@ RSpec.describe Dependabot::Python::FileUpdater::RequirementFileUpdater do
   describe "#updated_dependency_files" do
     subject(:updated_files) { updater.updated_dependency_files }
 
+    context "when coupled dependencies are pinned in the same requirements file" do
+      let(:requirements) do
+        Dependabot::DependencyFile.new(
+          content: "pydantic==2.11.0\npydantic-core==2.33.0\n",
+          name: "requirements.txt"
+        )
+      end
+      let(:updater) do
+        described_class.new(
+          dependency_files: dependency_files,
+          dependencies: [dependency, core_dependency],
+          credentials: credentials
+        )
+      end
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "pydantic",
+          version: "2.12.0",
+          requirements: [{ file: "requirements.txt", requirement: "==2.12.0", groups: [], source: nil }],
+          previous_requirements: [{ file: "requirements.txt", requirement: "==2.11.0", groups: [], source: nil }],
+          package_manager: "pip"
+        )
+      end
+      let(:core_dependency) do
+        Dependabot::Dependency.new(
+          name: "pydantic-core",
+          version: "2.50.5",
+          requirements: [{ file: "requirements.txt", requirement: "==2.50.5", groups: [], source: nil }],
+          previous_requirements: [{ file: "requirements.txt", requirement: "==2.33.0", groups: [], source: nil }],
+          package_manager: "pip"
+        )
+      end
+
+      it "rewrites both pins in the resulting file" do
+        expect(updated_files.map(&:content)).to eq(["pydantic==2.12.0\npydantic-core==2.50.5\n"])
+      end
+    end
+
     it "returns DependencyFile objects" do
       updated_files.each { |f| expect(f).to be_a(Dependabot::DependencyFile) }
     end

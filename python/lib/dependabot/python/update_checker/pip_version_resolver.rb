@@ -51,7 +51,8 @@ module Dependabot
             ignored_versions: T::Array[String],
             security_advisories: T::Array[Dependabot::SecurityAdvisory],
             update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
-            raise_on_ignored: T::Boolean
+            raise_on_ignored: T::Boolean,
+            peer_ignored_versions: T.nilable(T.proc.params(peer: Dependabot::Dependency).returns(T::Array[String]))
           ).void
         end
         def initialize(
@@ -61,7 +62,8 @@ module Dependabot
           ignored_versions:,
           security_advisories:,
           update_cooldown: nil,
-          raise_on_ignored: false
+          raise_on_ignored: false,
+          peer_ignored_versions: nil
         )
           @dependency = dependency
           @dependency_files = dependency_files
@@ -70,6 +72,7 @@ module Dependabot
           @security_advisories = security_advisories
           @update_cooldown = update_cooldown
           @raise_on_ignored = raise_on_ignored
+          @peer_ignored_versions = peer_ignored_versions
           @latest_version_finder = T.let(nil, T.nilable(LatestVersionFinder))
           @python_requirement_parser = T.let(nil, T.nilable(FileParser::PythonRequirementParser))
           @language_version_manager = T.let(nil, T.nilable(LanguageVersionManager))
@@ -107,7 +110,10 @@ module Dependabot
           peers = conflicts.map { |pin, requirements| coupled_peer(pin, requirements, candidate) }
           return nil if peers.any?(&:nil?)
 
-          CoupledUpdate.new(version: candidate, peers: peers.compact)
+          resolved_peers = peers.compact
+          return nil unless proposed_pins_compatible?(candidate, resolved_peers)
+
+          CoupledUpdate.new(version: candidate, peers: resolved_peers)
         end
 
         sig { returns(T.nilable(Dependabot::Version)) }
@@ -247,7 +253,7 @@ module Dependabot
           return nil unless requirements_satisfied?(requirements, Python::Version.new(new_version))
           return nil unless pin_allows?(name: pin.name, version: new_version, candidate: candidate)
 
-          Dependabot::Dependency.new(
+          peer = Dependabot::Dependency.new(
             name: pin.name,
             version: new_version,
             previous_version: pin.version,
@@ -257,6 +263,56 @@ module Dependabot
             previous_requirements: [pin.requirement],
             package_manager: dependency.package_manager
           )
+          return nil unless eligible_companion_release?(peer, new_version)
+
+          peer
+        end
+
+        sig { params(peer: Dependabot::Dependency, version: String).returns(T::Boolean) }
+        def eligible_companion_release?(peer, version)
+          finder = LatestVersionFinder.new(
+            dependency: peer,
+            dependency_files: dependency_files,
+            credentials: credentials,
+            ignored_versions: peer_ignored_versions(peer),
+            cooldown_options: @update_cooldown,
+            security_advisories: []
+          )
+          eligible = finder.eligible_releases(language_version: language_version_manager.python_version)
+          return true if eligible&.any? { |release| release.version.to_s == version }
+
+          Dependabot.logger.warn("Skipping #{peer.name}==#{version} in coupled update: release not eligible")
+          false
+        rescue Excon::Error, Dependabot::DependencyFileNotResolvable
+          Dependabot.logger.warn("Skipping #{peer.name}==#{version} in coupled update: release metadata unavailable")
+          false
+        end
+
+        sig { params(candidate: Dependabot::Version, peers: T::Array[Dependabot::Dependency]).returns(T::Boolean) }
+        def proposed_pins_compatible?(candidate, peers)
+          versions = constraints_pins.to_h { |pin| [pin.name, pin.version] }
+          versions[normalised_dependency_name] = candidate.to_s
+          peers.each { |peer| versions[NameNormaliser.normalise(peer.name)] = peer.version.to_s }
+          changed = [normalised_dependency_name, *peers.map { |peer| NameNormaliser.normalise(peer.name) }]
+
+          versions.all? do |name, version|
+            requirements = requires_dist_for(name: name, version: version)
+            next false if requirements.nil? && changed.include?(name)
+            next true if requirements.nil?
+
+            versions.all? do |target, target_version|
+              requirements_satisfied?(
+                requirements_on(target: target, requires_dist: requirements),
+                Python::Version.new(target_version)
+              )
+            end
+          end
+        end
+
+        sig { params(peer: Dependabot::Dependency).returns(T::Array[String]) }
+        def peer_ignored_versions(peer)
+          provider = @peer_ignored_versions
+          provider ? provider.call(peer) : []
         end
 
         sig { params(name: String, version: String, candidate: Dependabot::Version).returns(T::Boolean) }
@@ -298,7 +354,7 @@ module Dependabot
         def pins_in(file, requirement)
           pins = T.let([], T::Array[ConstraintsPin])
           in_via = T.let(false, T::Boolean)
-          file.content.to_s.each_line do |line|
+          file.content.to_s.gsub(/\\\s*\n\s*/, " ").each_line do |line|
             last = pins.last
             via = last && parse_via(line.strip, in_via)
             in_via = !via.nil?
@@ -323,7 +379,8 @@ module Dependabot
 
         sig { params(line: String).returns(T.nilable([String, String])) }
         def parse_constraints_pin(line)
-          requirement_string, marker = split_requirement_and_marker(line.sub(/\s#.*/, "").strip)
+          without_hashes = line.gsub(/\s+--hash(?:=|\s+)\S+/, "")
+          requirement_string, marker = split_requirement_and_marker(without_hashes.sub(/\s#.*/, "").strip)
           return nil unless requirement_string && marker_satisfied_for_python?(marker)
 
           match = requirement_string.match(CONSTRAINTS_PIN_REGEX)

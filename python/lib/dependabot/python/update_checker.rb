@@ -215,7 +215,26 @@ module Dependabot
         return unless group && !git_dependency? && resolver_type == :requirements
 
         update = pip_version_resolver.coupled_update
-        @coupled_update = update if update&.peers&.all? { |peer| group.contains?(peer) }
+        return unless update&.peers&.all? { |peer| group.contains?(peer) && group_allows_peer?(group, peer) }
+
+        @coupled_update = update
+      end
+
+      sig { params(group: Dependabot::DependencyGroup, peer: Dependabot::Dependency).returns(T::Boolean) }
+      def group_allows_peer?(group, peer)
+        types = group.update_types
+        return true unless types
+        return false unless Python::Version.correct?(peer.previous_version) && Python::Version.correct?(peer.version)
+
+        before = Python::Version.new(peer.previous_version)
+        after = Python::Version.new(peer.version)
+        levels = %w(major minor patch)
+        (0..2).each do |index|
+          next if (before.release_segment[index] || 0) == (after.release_segment[index] || 0)
+
+          return types.include?(levels[index])
+        end
+        false
       end
 
       sig { params(version: Dependabot::Version).returns(Dependabot::Dependency) }
@@ -354,6 +373,10 @@ module Dependabot
             ignored_versions: ignored_versions,
             update_cooldown: @update_cooldown,
             raise_on_ignored: @raise_on_ignored,
+            peer_ignored_versions: T.cast(
+              options[:coupled_peer_ignored_versions],
+              T.nilable(T.proc.params(peer: Dependabot::Dependency).returns(T::Array[String]))
+            ),
             security_advisories: security_advisories
           ),
           T.nilable(PipVersionResolver)

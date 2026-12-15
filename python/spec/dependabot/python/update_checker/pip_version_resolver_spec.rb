@@ -144,11 +144,14 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
 
     before do
+      stub_versions("pydantic-core", %w(2.46.5 2.50.5))
       stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5", "typing-extensions>=4.14.1"])
       stub_requires_dist("pydantic", "2.14.4", ["pydantic-core==2.50.5"])
+      stub_requires_dist("pydantic-core", "2.46.5", ["typing-extensions>=4.14.1"])
       stub_requires_dist("pydantic-core", "2.49.0", ["typing-extensions>=4.14.1"])
       stub_requires_dist("pydantic-core", "2.50.5", ["typing-extensions>=4.14.1"])
       stub_requires_dist("requests", "2.31.0", ["idna (<4,>=2.5)"])
+      stub_requires_dist("idna", "3.6", [])
       stub_requires_dist("idna", "3.7", [])
     end
 
@@ -179,6 +182,46 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
           .to eq([%w(pydantic-core 2.46.5 2.50.5)])
         expect(update.peers.first.requirements.first)
           .to include(file: "constraints.txt", requirement: "==2.50.5")
+      end
+
+      it "rejects a companion release that does not support the project's Python" do
+        stub_request(:get, "https://pypi.org/simple/pydantic-core/").to_return(
+          status: 200,
+          body: '<a href="https://files.example.com/pydantic_core-2.50.5.tar.gz" ' \
+                'data-requires-python="&gt;=3.12">pydantic_core-2.50.5.tar.gz</a>'
+        )
+        expect(resolver.coupled_update).to be_nil
+      end
+
+      it "skips a companion when release metadata cannot be fetched" do
+        stub_request(:get, "https://pypi.org/simple/pydantic-core/").to_return(status: 503)
+        allow(Dependabot.logger).to receive(:warn)
+        expect(resolver.coupled_update).to be_nil
+        expect(Dependabot.logger).to have_received(:warn).with(/Skipping pydantic-core==2.50.5 in coupled update/)
+      end
+
+      it "rejects an unchanged pin that requires the old companion" do
+        stub_requires_dist("requests", "2.31.0", ["pydantic-core<2.50.5"])
+        expect(resolver.coupled_update).to be_nil
+      end
+
+      it "rejects a transitive conflict with another pinned dependency" do
+        stub_requires_dist("pydantic-core", "2.50.5", ["idna>=4"])
+        expect(resolver.coupled_update).to be_nil
+      end
+
+      context "when the constraints file uses pip hashes" do
+        let(:constraints_file) do
+          Dependabot::DependencyFile.new(
+            name: "constraints.txt",
+            content: "pydantic==2.13.5 \\\n    --hash=sha256:abc\n" \
+                     "pydantic-core==2.46.5 --hash=sha256:def\n    # via pydantic\n"
+          )
+        end
+
+        it "still detects the coupled pins" do
+          expect(resolver.coupled_update.peers.map(&:name)).to eq(["pydantic-core"])
+        end
       end
     end
 

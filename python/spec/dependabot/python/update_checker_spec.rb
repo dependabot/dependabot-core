@@ -326,9 +326,12 @@ RSpec.describe Dependabot::Python::UpdateChecker do
         credentials: credentials,
         ignored_versions: ignored_versions,
         security_advisories: security_advisories,
-        dependency_group: dependency_group
+        dependency_group: dependency_group,
+        update_cooldown: cooldown_options,
+        options: checker_options
       )
     end
+    let(:checker_options) { {} }
     let(:dependency_group) do
       Dependabot::DependencyGroup.new(name: "pydantic", rules: { "patterns" => ["pydantic", "pydantic-*"] })
     end
@@ -350,6 +353,10 @@ RSpec.describe Dependabot::Python::UpdateChecker do
     end
 
     before do
+      stub_request(:get, "https://pypi.org/simple/pydantic-core/").to_return(
+        status: 200,
+        body: '<a href="https://files.example.com/pydantic_core-2.50.5.tar.gz">pydantic_core-2.50.5.tar.gz</a>'
+      )
       {
         "pydantic/2.14.4" => ["pydantic-core==2.50.5"],
         "pydantic-core/2.46.5" => ["typing-extensions>=4.14.1"],
@@ -376,6 +383,69 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       end
 
       it "does not update" do
+        expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+      end
+    end
+
+    context "when the companion version is ignored" do
+      let(:checker_options) do
+        { coupled_peer_ignored_versions: ->(_peer) { ["== 2.50.5"] } }
+      end
+
+      it "does not update the coupled pins" do
+        expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+      end
+    end
+
+    context "when the companion is still in cooldown" do
+      let(:cooldown_options) do
+        Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7, include: ["pydantic-core"])
+      end
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/pydantic-core/json")
+          .to_return(
+            status: 200,
+            body: {
+              releases: {
+                "2.46.5" => [{ url: "https://files.example.com/pydantic_core-2.46.5.tar.gz",
+                               upload_time: "2024-01-02T00:00:00Z" }],
+                "2.50.5" => [{ url: "https://files.example.com/pydantic_core-2.50.5.tar.gz",
+                               upload_time: Time.now.utc.iso8601 }]
+              }
+            }.to_json
+          )
+      end
+
+      it "does not update the coupled pins" do
+        result = checker.can_update?(requirements_to_unlock: :all)
+        expect(
+          a_request(:get, "https://pypi.org/pypi/pydantic-core/json")
+        ).to have_been_made
+        expect(result).to be(false)
+      end
+    end
+
+    context "when the group allows the lead update but not a major companion update" do
+      let(:dependency_files) do
+        [Dependabot::DependencyFile.new(
+          name: "constraints.txt",
+          content: "pydantic==2.13.5\npydantic-core==1.46.5\n    # via pydantic\n"
+        )]
+      end
+      let(:dependency_group) do
+        Dependabot::DependencyGroup.new(
+          name: "pydantic",
+          rules: { "patterns" => ["pydantic", "pydantic-*"], "update-types" => ["minor"] }
+        )
+      end
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/pydantic-core/1.46.5/json/")
+          .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      end
+
+      it "does not include a major companion update" do
         expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
       end
     end
