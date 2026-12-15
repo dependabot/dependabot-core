@@ -26,6 +26,7 @@ module Dependabot
         const :downloads, Integer, default: -1
         const :url, T.nilable(String), default: nil
         const :package_type, T.nilable(String), default: nil
+        const :core_metadata, T::Boolean, default: false
 
         sig { params(value: Object, version_string: String, context: String).returns(Distribution) }
         def self.from_pypi(value, version_string:, context:)
@@ -50,12 +51,14 @@ module Dependabot
           fields = object(value, context)
           withdrawn = fields["yanked"]
           yanked = withdrawn.is_a?(String) || boolean(withdrawn, "#{context}.yanked")
+          metadata = fields.fetch("core-metadata", fields["dist-info-metadata"])
           new(
             version_string: version_string,
             released_at: timestamp(fields["upload-time"], "#{context}.upload-time"),
             requires_python: optional_string(fields["requires-python"], "#{context}.requires-python"),
             yanked: yanked,
             yanked_reason: withdrawn.is_a?(String) ? withdrawn : nil,
+            core_metadata: metadata == true || metadata.is_a?(Hash),
             url: resolve_url(optional_string(fields["url"], "#{context}.url"), project_url, "#{context}.url")
           )
         end
@@ -69,11 +72,14 @@ module Dependabot
           requirement = optional_string(T.cast(link["data-requires-python"], Object), "#{context}.data-requires-python")
           reason = optional_string(T.cast(link["data-yanked"], Object), "#{context}.data-yanked")
           withdrawn = !T.cast(link.attribute("data-yanked"), Object).nil?
+          metadata = T.cast(link["data-core-metadata"], T.nilable(String)) ||
+                     T.cast(link["data-dist-info-metadata"], T.nilable(String))
           new(
             version_string: version_string,
             requires_python: requirement ? CGI.unescapeHTML(requirement) : nil,
             yanked: withdrawn,
             yanked_reason: reason,
+            core_metadata: !metadata.nil?,
             url: resolve_url(
               optional_string(T.cast(link["href"], Object), "#{context}.href"),
               project_url,

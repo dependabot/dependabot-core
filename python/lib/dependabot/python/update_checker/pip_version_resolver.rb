@@ -9,6 +9,7 @@ require "excon"
 require "dependabot/registry_client"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
+require "dependabot/python/package/distribution_requirements"
 require "dependabot/python/package/package_registry_finder"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/update_checker"
@@ -41,6 +42,7 @@ module Dependabot
           \A(?<name>[A-Za-z0-9][A-Za-z0-9._\-]*)(?:\[[^\]]+\])?\s*==\s*(?<version>[^\s;]+)\z
         /x
         PLATFORM_MARKER = /\b(?:os_name|sys_platform|platform_\w+|implementation_(?:name|version))\b/
+        MetadataCache = T.type_alias { T::Hash[[T::Array[String], String, String], T.nilable(T::Array[String])] }
 
         sig do
           params(
@@ -51,7 +53,8 @@ module Dependabot
             security_advisories: T::Array[Dependabot::SecurityAdvisory],
             update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
             raise_on_ignored: T::Boolean,
-            peer_ignored_versions: T.nilable(T.proc.params(peer: Dependabot::Dependency).returns(T::Array[String]))
+            peer_ignored_versions: T.nilable(T.proc.params(peer: Dependabot::Dependency).returns(T::Array[String])),
+            metadata_cache: T.nilable(MetadataCache)
           ).void
         end
         def initialize(
@@ -62,7 +65,8 @@ module Dependabot
           security_advisories:,
           update_cooldown: nil,
           raise_on_ignored: false,
-          peer_ignored_versions: nil
+          peer_ignored_versions: nil,
+          metadata_cache: nil
         )
           @dependency = dependency
           @dependency_files = dependency_files
@@ -76,8 +80,8 @@ module Dependabot
           @python_requirement_parser = T.let(nil, T.nilable(FileParser::PythonRequirementParser))
           @language_version_manager = T.let(nil, T.nilable(LanguageVersionManager))
           @marker_evaluator = T.let(nil, T.nilable(Dependabot::Python::MarkerEvaluator))
-          @registry_json_urls = T.let(nil, T.nilable(T::Array[String]))
-          @requires_dist_cache = T.let({}, T::Hash[String, T.nilable(T::Array[String])])
+          @registry_urls = T.let(nil, T.nilable(T::Array[String]))
+          @requires_dist_cache = T.let(metadata_cache || {}, MetadataCache)
           @constraints_pins = T.let(nil, T.nilable(T::Array[ConstraintsPin]))
           @constraints_files = T.let(nil, T.nilable(T::Array[String]))
           @constraints_file_basenames = T.let(nil, T.nilable(T::Array[String]))
@@ -526,7 +530,7 @@ module Dependabot
         # A failed lookup is distinct from a release with no requirements.
         sig { params(name: String, version: String).returns(T.nilable(T::Array[String])) }
         def requires_dist_for(name:, version:)
-          cache_key = "#{NameNormaliser.normalise(name)}@#{version}"
+          cache_key = [registry_urls, NameNormaliser.normalise(name), version]
           return @requires_dist_cache[cache_key] if @requires_dist_cache.key?(cache_key)
 
           requires_dist = fetch_requires_dist(name: name, version: version)
@@ -540,47 +544,46 @@ module Dependabot
 
         sig { params(name: String, version: String).returns(T.nilable(T::Array[String])) }
         def fetch_requires_dist(name:, version:)
-          response = dependency_metadata_response(name: name, version: version)
-          requires_dist_from_response(response) if response
-        rescue JSON::ParserError
-          Dependabot.logger.warn("Failed to parse python dependency metadata JSON response")
+          registry_urls.each do |registry_url|
+            requirements = fetch_registry_requirements(registry_url: registry_url, name: name, version: version)
+            return requirements if requirements
+          end
           nil
         end
 
-        sig { params(name: String, version: String).returns(T.nilable(Excon::Response)) }
-        def dependency_metadata_response(name:, version:)
-          registry_json_urls.each do |registry_url|
-            url = "#{registry_url}#{name}/#{version}/json/"
-            response = Dependabot::RegistryClient.get(url: url, cache_errors: false)
-            return response if response.status == 200
-            next if response.status == 404
+        sig { params(registry_url: String, name: String, version: String).returns(T.nilable(T::Array[String])) }
+        def fetch_registry_requirements(registry_url:, name:, version:)
+          json_url = registry_url.sub(%r{/simple/?$}i, "/pypi/")
+          url = "#{json_url}#{NameNormaliser.normalise(name)}/#{version}/json/"
+          response = Dependabot::RegistryClient.get(url: url, cache_errors: false)
+          return requires_dist_from_response(response) if response.status == 200
 
-            Dependabot.logger.warn(
-              "Unexpected python dependency metadata response #{response.status} for #{name}@#{version}"
-            )
-          rescue Excon::Error::Timeout, Excon::Error::Socket, URI::InvalidURIError
-            Dependabot.logger.warn("Failed to fetch python dependency metadata for #{name}@#{version}")
+          if response.status == 404
+            return if Package::MAIN_PYPI_INDEXES.include?(registry_url)
+
+            return Package::DistributionRequirements.new(dependency_files: dependency_files, credentials: credentials)
+                                                    .fetch(index_url: registry_url, name: name, version: version)
           end
 
+          Dependabot.logger.warn(
+            "Unexpected python dependency metadata response #{response.status} for #{name}@#{version}"
+          )
+          nil
+        rescue JSON::ParserError
+          Dependabot.logger.warn("Failed to parse python dependency metadata JSON response")
+          nil
+        rescue Excon::Error::Timeout, Excon::Error::Socket, URI::InvalidURIError
+          Dependabot.logger.warn("Failed to fetch python dependency metadata for #{name}@#{version}")
           nil
         end
 
         sig { returns(T::Array[String]) }
-        def registry_json_urls
-          return @registry_json_urls if @registry_json_urls
-
-          package_registry_urls = Package::PackageRegistryFinder.new(
+        def registry_urls
+          @registry_urls ||= Package::PackageRegistryFinder.new(
             dependency_files: dependency_files,
             credentials: credentials,
             dependency: dependency
           ).registry_urls
-
-          @registry_json_urls =
-            package_registry_urls
-            .map { |url| url.sub(%r{/simple/?$}i, "/pypi/") }
-            .uniq
-
-          @registry_json_urls
         end
 
         sig { params(target: String, requires_dist: T::Array[String]).returns(T::Array[String]) }

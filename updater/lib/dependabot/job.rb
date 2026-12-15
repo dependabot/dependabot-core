@@ -455,6 +455,16 @@ module Dependabot
     end
 
     sig { returns(T::Hash[Symbol, Object]) }
+    def update_checker_options
+      return experiments unless package_manager == "pip"
+
+      cache = @pip_pin_metadata_cache ||= T.let(
+        {}, T.nilable(T::Hash[[T::Array[String], String, String], T.nilable(T::Array[String])])
+      )
+      experiments.merge(pip_pin_metadata_cache: cache)
+    end
+
+    sig { returns(T::Hash[Symbol, Object]) }
     def commit_message_options
       return {} unless @commit_message_options
 

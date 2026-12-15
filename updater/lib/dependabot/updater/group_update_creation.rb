@@ -641,7 +641,7 @@ module Dependabot
       def group_checker_options(group, parsed_dependencies)
         return job.experiments unless job.package_manager == "pip"
 
-        options = job.experiments.merge(
+        options = job.update_checker_options.merge(
           coupled_peer_ignored_versions: ->(peer) { job.ignore_conditions_for(T.cast(peer, Dependabot::Dependency)) }
         )
         if job.security_updates_only?

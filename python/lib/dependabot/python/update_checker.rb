@@ -396,6 +396,7 @@ module Dependabot
               options[:coupled_peer_ignored_versions],
               T.nilable(T.proc.params(peer: Dependabot::Dependency).returns(T::Array[String]))
             ),
+            metadata_cache: T.cast(options[:pip_pin_metadata_cache], T.nilable(PipVersionResolver::MetadataCache)),
             security_advisories: security_advisories
           ),
           T.nilable(PipVersionResolver)

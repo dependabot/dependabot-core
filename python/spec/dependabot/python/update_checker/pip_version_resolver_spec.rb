@@ -15,14 +15,15 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
   let(:pypi_url) { "https://pypi.org/simple/luigi/" }
   let(:pypi_response) { fixture("pypi", "pypi_simple_response.html") }
-  let(:resolver) do
-    described_class.new(
+  let(:resolver) { described_class.new(**resolver_options) }
+  let(:resolver_options) do
+    {
       dependency: dependency,
       dependency_files: dependency_files,
       credentials: credentials,
       ignored_versions: ignored_versions,
       security_advisories: security_advisories
-    )
+    }
   end
   let(:credentials) do
     [Dependabot::Credential.new(
@@ -383,6 +384,16 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         expect(resolver.latest_resolvable_version).to eq(Dependabot::Python::Version.new("3.7"))
         expect(Dependabot.logger).to have_received(:warn)
           .with(/Skipping requests==2.31.0 in compatibility check for idna: metadata unavailable/)
+      end
+
+      it "shares successful and failed release metadata lookups across resolvers in the same job" do
+        options = resolver_options.merge(metadata_cache: {})
+        2.times do
+          expect(described_class.new(**options).latest_resolvable_version).to eq(Dependabot::Python::Version.new("3.7"))
+        end
+
+        expect(a_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")).to have_been_made.once
+        expect(a_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")).to have_been_made.once
       end
     end
   end

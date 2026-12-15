@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+from zipfile import ZipFile
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 HELPERS_DIR = os.path.join(os.path.dirname(__file__), os.pardir)
@@ -47,3 +48,20 @@ class TestRunRouting:
         assert "result" in result
         names = {d["name"] for d in result["result"]}
         assert "requests" in names
+
+    def test_reads_requirements_from_wheel_metadata(self, tmp_path):
+        wheel = tmp_path / "pydantic-2.14.4-py3-none-any.whl"
+        with ZipFile(wheel, "w") as archive:
+            archive.writestr(
+                "pydantic-2.14.4.dist-info/METADATA",
+                "Metadata-Version: 2.1\nName: pydantic\nVersion: 2.14.4\n"
+                "Requires-Dist: pydantic-core==2.50.5\n"
+                "Requires-Dist: typing-extensions>=4.14;\n python_version < '3.13'\n",
+            )
+
+        result = run_helper("read_distribution_requirements", [str(wheel), True])
+
+        assert result["result"] == [
+            "pydantic-core==2.50.5",
+            "typing-extensions>=4.14; python_version < '3.13'",
+        ]

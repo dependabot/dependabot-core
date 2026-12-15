@@ -1,7 +1,7 @@
 import sys
 import json
 
-from lib import parser, hasher
+from lib import distribution_metadata, parser, hasher
 
 if __name__ == "__main__":
     args = json.loads(sys.stdin.read())
@@ -20,3 +20,5 @@ if __name__ == "__main__":
         print(hasher.get_pipfile_hash(*args["args"]))
     elif args["function"] == "get_pyproject_hash":
         print(hasher.get_pyproject_hash(*args["args"]))
+    elif args["function"] == "read_distribution_requirements":
+        print(json.dumps({"result": distribution_metadata.read_distribution_requirements(*args["args"])}))

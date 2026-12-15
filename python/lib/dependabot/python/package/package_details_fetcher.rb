@@ -81,6 +81,18 @@ module Dependabot
           )
         end
 
+        sig { params(index_url: String).returns(T::Hash[String, T::Array[Distribution]]) }
+        def simple_distributions_for_metadata(index_url)
+          response = Dependabot::RegistryClient.get(
+            url: index_url + normalised_name + "/",
+            headers: { "Accept" => simple_api_accept },
+            cache_errors: false
+          )
+          return {} unless response.status == 200
+
+          simple_distributions(response, index_url)
+        end
+
         private
 
         # An undated copy of a version (e.g. from a PEP 503 HTML-only index) would otherwise bypass cooldown.
@@ -129,20 +141,19 @@ module Dependabot
             "Fetching release information from simple registry at #{sanitized_url(index_url)} for #{dependency.name}"
           )
           response = registry_response_for_dependency(index_url, accept: simple_api_accept)
-          project_url = project_url_for(response, index_url)
           check_authentication_response(response, index_url)
-
-          version_releases = if simple_json_response?(response)
-                               SimpleApiParser.new(
-                                 dependency: dependency,
-                                 project_url: project_url
-                               ).parse(response.body)
-                             else
-                               distributions_from_html(response.body, project_url: project_url)
-                             end
+          version_releases = simple_distributions(response, index_url)
 
           format_version_releases(version_releases, preserve_distributions: simple_json_response?(response))
             .sort_by(&:version).reverse
+        end
+
+        sig { params(response: Excon::Response, index_url: String).returns(T::Hash[String, T::Array[Distribution]]) }
+        def simple_distributions(response, index_url)
+          project_url = project_url_for(response, index_url)
+          return distributions_from_html(response.body, project_url: project_url) unless simple_json_response?(response)
+
+          SimpleApiParser.new(dependency: dependency, project_url: project_url).parse(response.body)
         end
 
         # Example JSON Response Format:

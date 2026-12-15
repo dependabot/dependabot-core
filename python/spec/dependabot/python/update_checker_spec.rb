@@ -381,6 +381,57 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       expect(updated.map { |dep| dep.requirements.first[:requirement] }).to eq(%w(==2.14.4 ==2.50.5))
     end
 
+    context "when the security fix is published on a Simple-only index" do
+      let(:index) { "https://registry.example.com" }
+      let(:pypi_url) { "#{index}/simple/pydantic/" }
+      let(:pypi_response) do
+        '<a href="../../files/pydantic-2.14.4-py3-none-any.whl" data-core-metadata="true">' \
+          "pydantic-2.14.4-py3-none-any.whl</a>"
+      end
+      let(:dependency_files) do
+        super() + [
+          Dependabot::DependencyFile.new(name: "pip.conf", content: "[global]\nindex-url = #{index}/simple/\n")
+        ]
+      end
+      let(:security_advisories) do
+        [Dependabot::SecurityAdvisory.new(
+          dependency_name: "pydantic", package_manager: "pip", vulnerable_versions: ["<2.14.4"]
+        )]
+      end
+
+      before do
+        stub_request(:get, %r{\A#{Regexp.escape(index)}/pypi/}).to_return(status: 404)
+        stub_request(:get, "#{index}/simple/pydantic-core/").to_return(
+          body: %w(2.46.5 2.50.5).map do |version|
+            file = "pydantic_core-#{version}-py3-none-any.whl"
+            "<a href=\"../../files/#{file}\" data-dist-info-metadata=\"true\">#{file}</a>"
+          end.join
+        )
+        stub_request(:get, "#{index}/files/pydantic-2.14.4-py3-none-any.whl.metadata").to_return(
+          body: "Metadata-Version: 2.1\nName: pydantic\nVersion: 2.14.4\nRequires-Dist: pydantic-core==2.50.5\n"
+        )
+        %w(2.46.5 2.50.5).each do |version|
+          stub_request(:get, "#{index}/files/pydantic_core-#{version}-py3-none-any.whl.metadata").to_return(
+            body: "Metadata-Version: 2.1\nName: pydantic-core\nVersion: #{version}\n"
+          )
+        end
+      end
+
+      it "uses distribution metadata to apply both pins for the security fix" do
+        expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+        expect(checker.can_update?(requirements_to_unlock: :all)).to be(true)
+
+        files = Dependabot::Python::FileUpdater.new(
+          dependency_files: dependency_files,
+          dependencies: checker.updated_dependencies(requirements_to_unlock: :all),
+          credentials: credentials
+        ).updated_dependency_files
+
+        expect(files.find { |file| file.name == "constraints.txt" }.content)
+          .to include("pydantic==2.14.4\npydantic-core==2.50.5\n")
+      end
+    end
+
     context "when the coupled pin is outside the group" do
       let(:dependency_group) do
         Dependabot::DependencyGroup.new(name: "pydantic", rules: { "patterns" => ["pydantic"] })
@@ -1628,6 +1679,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
                 .to_raise(Excon::Error::Timeout.new("timeout"))
               stub_request(:get, "https://mirror.example.com/pypi/requests/2.31.0/json/")
                 .to_return(status: 404, body: "")
+              stub_request(:get, "https://mirror.example.com/simple/requests/").to_return(status: 404)
             end
 
             it "skips the pin because metadata availability is uncertain" do
