@@ -42,7 +42,7 @@ module Dependabot
 
         PLATFORM_MARKER = /\b(?:os_name|sys_platform|platform_\w+|implementation_(?:name|version))\b/
         REQUIREMENT_NAME_WITH_EXTRAS = /\A#{RequirementParser::NAME_WITH_EXTRAS}/
-        EXACT_SPECIFIER = /\A===?\s*#{Python::Version::VERSION_PATTERN}\z/
+        EXACT_SPECIFIER = /\A===?\s*(?<version>#{Python::Version::VERSION_PATTERN})\z/
         MetadataCache = T.type_alias { T::Hash[[String, String, String, String], T.nilable(T::Array[String])] }
         MAX_OPTIONAL_METADATA_FAILURES = 3
 
@@ -512,8 +512,8 @@ module Dependabot
           return nil unless requirement_string && pin_marker_applies?(marker)
 
           match = requirement_string.match(RequirementParser::VALID_REQ_TXT_REQUIREMENT)
-          version = match&.[](:requirements)&.match(/\A==\s*(\S+)\z/)&.[](1)
-          return nil unless match && version && Python::Version.correct?(version)
+          version = match&.[](:requirements)&.match(EXACT_SPECIFIER)&.[](:version)
+          return nil unless match && version
 
           [NameNormaliser.normalise(T.must(match[:name])), version]
         end
@@ -734,7 +734,7 @@ module Dependabot
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
         def manifest_requirement_entries(file)
-          return pyproject_document_for(file).pip_dependencies if File.basename(file.name) == "pyproject.toml"
+          return pyproject_document_for(file).pip_dependency_entries if File.basename(file.name) == "pyproject.toml"
           return file.content.to_s.lines if requirements_manifest_file?(file)
 
           []

@@ -231,6 +231,13 @@ module Dependabot
         end
 
         sig { returns(T::Array[String]) }
+        def pip_dependency_entries
+          project = @data["project"]
+          optional = T.cast(project["optional-dependencies"], Object) if project.is_a?(Hash)
+          pip_dependencies + pip_group_entries(optional) + pip_group_entries(@data["dependency-groups"])
+        end
+
+        sig { returns(T::Array[String]) }
         def pip_constraint_paths
           tool = @data["tool"]
           return [] unless tool.is_a?(Hash)
@@ -329,6 +336,18 @@ module Dependabot
         end
 
         private
+
+        sig { params(groups: Object).returns(T::Array[String]) }
+        def pip_group_entries(groups)
+          return [] unless groups.is_a?(Hash)
+
+          groups.values.flat_map do |entries|
+            case entries
+            when Array then entries.grep(String)
+            else []
+            end
+          end
+        end
 
         sig do
           params(data: T.nilable(PyprojectValueParser::ObjectHash), context: String)

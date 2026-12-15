@@ -241,6 +241,43 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         end
       end
 
+      context "when the parent uses arbitrary equality" do
+        let(:constraints_file) do
+          Dependabot::DependencyFile.new(
+            name: "constraints.txt",
+            content: "pydantic===2.13.5\npydantic-core==2.46.5\n"
+          )
+        end
+
+        it "includes the pinned parent in compatibility checking" do
+          expect(resolver.latest_resolvable_version).to be_nil
+        end
+      end
+
+      context "with extras in pyproject optional dependencies" do
+        let(:dependency_files) do
+          super() + [Dependabot::DependencyFile.new(
+            name: "pyproject.toml",
+            content: "#{section}\nfeature = ['pydantic[feature]']\n"
+          )]
+        end
+        let(:section) { "[project.optional-dependencies]" }
+
+        before { stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5; extra == 'feature'"]) }
+
+        it "honors the pin required by the optional extra" do
+          expect(resolver.latest_resolvable_version).to be_nil
+        end
+
+        context "with a dependency group instead" do
+          let(:section) { "[dependency-groups]" }
+
+          it "honors the pin required by the dependency group's extra" do
+            expect(resolver.latest_resolvable_version).to be_nil
+          end
+        end
+      end
+
       context "when a stale via annotation omits the pinned dependent" do
         let(:constraints_file) do
           Dependabot::DependencyFile.new(
