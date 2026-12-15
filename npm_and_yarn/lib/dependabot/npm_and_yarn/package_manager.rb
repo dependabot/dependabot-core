@@ -345,11 +345,11 @@ module Dependabot
       sig { params(name: String, version: Integer).returns(T::Boolean) }
       def should_install_guessed_version?(name, version)
         return true if name == PNPMPackageManager::NAME
+        return false unless name == NpmPackageManager::NAME && version != Helpers::NPM_DEFAULT_VERSION
 
-        # If an unpinned repository uses npm-shrinkwrap.json (which routes to npm 11 because
-        # npm 12 dropped shrinkwrap support), install/activate npm 11 through Corepack so the
-        # updater runs npm 11 rather than falling back to the image-local npm 12.
-        name == NpmPackageManager::NAME && version == Helpers::NPM_V11
+        # Without an installed version the updater runs the image-local npm 12. Install the guessed npm when
+        # npm 12 can't handle the shrinkwrap (dropped in npm 12) or can't run on the job's Node.js.
+        shrinkwrap_lockfile?(@lockfiles[:npm]) || !Helpers.image_npm_supports_node?(language.version&.to_s)
       end
       private :should_install_guessed_version?
 
@@ -606,9 +606,7 @@ module Dependabot
       def numeric_lockfile_version(name, lockfile)
         case name
         when NpmPackageManager::NAME
-          return Helpers::NPM_V11 if shrinkwrap_lockfile?(lockfile)
-
-          Helpers.npm_version_numeric(lockfile)
+          Helpers.npm_version_numeric(lockfile, node_version: language.version&.to_s)
         when YarnPackageManager::NAME
           Helpers.yarn_version_numeric(lockfile)
         when PNPMPackageManager::NAME
