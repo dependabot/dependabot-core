@@ -70,14 +70,15 @@ module Dependabot
         end
 
         # Includes declarations that are not updatable, since their extras still
-        # select requirements on other packages.
-        sig { returns(T::Hash[String, T::Array[String]]) }
-        def dependency_extras
-          parsed_setup_file.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |dep, extras|
+        # select requirements on other packages. Markers are returned for the caller
+        # to evaluate against the target Python version.
+        sig { returns(T::Array[[String, T::Array[String], T.nilable(String)]]) }
+        def extras_declarations
+          parsed_setup_file.filter_map do |dep|
             next if dep.extras.empty?
 
-            name = normalise(dep.name)
-            extras[name] = extras.fetch(name, []) | dep.extras.map { |extra| normalise(extra) }
+            marker = dep.markers unless dep.markers == "None"
+            [normalise(dep.name), dep.extras.map { |extra| normalise(extra) }, marker]
           end
         end
 

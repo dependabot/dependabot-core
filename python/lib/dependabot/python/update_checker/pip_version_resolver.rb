@@ -332,7 +332,7 @@ module Dependabot
           return nil unless specifiers.any? { |req| req.match?(EXACT_SPECIFIER) }
 
           new_version = eligible_companion_version(installed, specifiers.join(","))
-          return nil unless new_version && acceptable_companion?(installed, pin, previous_requirement, new_version)
+          return nil unless new_version && acceptable_companion?(installed, previous_requirement, new_version)
 
           Dependabot::Dependency.new(
             name: pin.name,
@@ -362,34 +362,13 @@ module Dependabot
         sig do
           params(
             installed: Dependabot::Dependency,
-            pin: ConstraintsPin,
             previous_requirement: Dependabot::DependencyRequirement,
             version: Dependabot::Version
           ).returns(T::Boolean)
         end
-        def acceptable_companion?(installed, pin, previous_requirement, version)
+        def acceptable_companion?(installed, previous_requirement, version)
           version > Python::Version.new(installed.version) &&
-            companion_requirements_allow?(installed, previous_requirement, version) &&
-            !declared_beside_unchecked_pins?(installed, pin)
-        end
-
-        # Pins in files outside the lead's constraints files are not validated, so a
-        # companion declared beside them could break one of them when it moves.
-        sig { params(installed: Dependabot::Dependency, pin: ConstraintsPin).returns(T::Boolean) }
-        def declared_beside_unchecked_pins?(installed, pin)
-          checked_files = constraints_pins.map { |checked| normalize_path(checked.file) }
-          installed.requirements.any? do |requirement|
-            raw_file = requirement.file
-            next false unless raw_file
-
-            path = normalize_path(raw_file)
-            next false if checked_files.include?(path)
-
-            file = dependency_files.find { |f| normalize_path(f.name) == path }
-            next false unless file && requirements_manifest_file?(file)
-
-            pins_in(file).any? { |other| other.name != pin.name }
-          end
+            companion_requirements_allow?(installed, previous_requirement, version)
         end
 
         sig do
@@ -436,7 +415,7 @@ module Dependabot
           peers.each { |peer| updates[peer.name] = Python::Version.new(peer.version) }
           return false if compiled_output_pins?(updates.keys)
 
-          metadata = unchanged_pin_metadata(updates.keys)
+          metadata = unchanged_pin_metadata(updates.keys).merge(manifest_pin_metadata(updates.keys))
           extras = activated_pin_extras(metadata)
           return false unless unchanged_pins_allow?(updates, metadata, extras)
 
@@ -447,6 +426,18 @@ module Dependabot
                 version, name: name, updates: updates, activated_extras: extras[name]
               )&.empty? == true
           end
+        end
+
+        # Exact pins in other requirements files are installed alongside the coupled pins.
+        sig { params(updated_names: T::Array[String]).returns(T::Hash[ConstraintsPin, T::Array[String]]) }
+        def manifest_pin_metadata(updated_names)
+          checked_files = constraints_pins.map { |pin| normalize_path(pin.file) }
+          pins = dependency_files.flat_map do |file|
+            next [] unless requirements_manifest_file?(file) && !checked_files.include?(normalize_path(file.name))
+
+            pins_in(file).reject { |pin| updated_names.include?(pin.name) }
+          end
+          pins.to_h { |pin| [pin, requires_dist_for(name: pin.name, version: pin.version) || []] }
         end
 
         sig do
@@ -611,7 +602,7 @@ module Dependabot
 
         sig { params(pyproject: Dependabot::DependencyFile).returns(T::Array[[String, String]]) }
         def pinned_pyproject_dependencies_for(pyproject)
-          pyproject_document_for(pyproject).pip_dependencies.filter_map do |entry|
+          pyproject_document_for(pyproject).pip_dependency_entries.filter_map do |entry|
             requirement_string, marker = split_requirement_and_marker(entry)
             next unless marker_satisfied_for_python?(marker)
             next if requirement_string.nil? || requirement_string.empty?
@@ -994,7 +985,13 @@ module Dependabot
         def parse_setup_extras
           return {} unless dependency_files.any? { |file| file.name == "setup.py" || file.name == "setup.cfg" }
 
-          FileParser::SetupFileParser.new(dependency_files: dependency_files).dependency_extras
+          declarations = FileParser::SetupFileParser.new(dependency_files: dependency_files).extras_declarations
+          declarations.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |declaration, result|
+            name, extras, marker = declaration
+            next unless pin_marker_applies?(marker)
+
+            result[name] = result.fetch(name, []) | extras
+          end
         end
 
         sig { params(extras: String).returns(T::Array[String]) }

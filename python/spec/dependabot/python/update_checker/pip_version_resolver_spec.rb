@@ -230,6 +230,14 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
             expect(resolver.latest_resolvable_version).to be_nil
           end
         end
+
+        context "when the declaration's Python marker does not apply" do
+          let(:setup_requirements) { "    pydantic[feature]; python_version < '3.0'\n" }
+
+          it "ignores the extra from that declaration" do
+            expect(resolver.latest_resolvable_version.to_s).to eq("2.49.0")
+          end
+        end
       end
 
       context "when a manifest not named requirements selects an extra on the pinned dependent" do
@@ -484,15 +492,23 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         expect(coupled_update).to be_nil
       end
 
-      context "when the companion is also declared in a file with other unchecked pins" do
+      context "when a root requirements file pins another package" do
         let(:dependency_files) do
-          super() + [Dependabot::DependencyFile.new(name: "other.txt", content: "pydantic-core>=2\nflask==3.1.0\n")]
+          super() + [Dependabot::DependencyFile.new(
+            name: "requirements.txt", content: "-c constraints.txt\npydantic\nflask==3.1.0\n"
+          )]
         end
 
-        it "does not couple the companion" do
-          expect(parsed_dependencies.find { |dep| dep.name == "pydantic-core" }.requirements.map(&:file))
-            .to include("other.txt")
+        it "does not couple a companion that pin rejects" do
+          stub_requires_dist("flask", "3.1.0", ["pydantic-core<2.50.5"])
+
           expect(coupled_update).to be_nil
+        end
+
+        it "still couples a companion that pin allows" do
+          stub_requires_dist("flask", "3.1.0", [])
+
+          expect(coupled_update.peers.map(&:version)).to eq(["2.50.5"])
         end
       end
 
@@ -533,20 +549,34 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
           Dependabot::Python::FileParser.new(dependency_files: [constraints_file], source: nil).parse
         end
         let(:dependency_files) do
-          super() + [Dependabot::DependencyFile.new(
-            name: "pyproject.toml",
-            content: <<~TOML
-              [project]
-              name = "my-project"
-              dependencies = ["other-package==1.0"]
-            TOML
-          )]
+          super() + [Dependabot::DependencyFile.new(name: "pyproject.toml", content: pyproject_content)]
         end
+        let(:pyproject_content) { "[project]\nname = 'my-project'\ndependencies = ['other-package==1.0']\n" }
+
+        before { stub_requires_dist("other-package", "1.0", ["pydantic-core<2.50.5"]) }
 
         it "does not update the companion past that pin's supported range" do
-          stub_requires_dist("other-package", "1.0", ["pydantic-core<2.50.5"])
-
           expect(coupled_update).to be_nil
+        end
+
+        context "with the pin in optional dependencies" do
+          let(:pyproject_content) do
+            "[project]\nname = 'my-project'\n[project.optional-dependencies]\nfeature = ['other-package==1.0']\n"
+          end
+
+          it "does not update the companion past that pin's supported range" do
+            expect(coupled_update).to be_nil
+          end
+        end
+
+        context "with the pin in a dependency group" do
+          let(:pyproject_content) do
+            "[project]\nname = 'my-project'\n[dependency-groups]\ndev = ['other-package==1.0']\n"
+          end
+
+          it "does not update the companion past that pin's supported range" do
+            expect(coupled_update).to be_nil
+          end
         end
       end
 
