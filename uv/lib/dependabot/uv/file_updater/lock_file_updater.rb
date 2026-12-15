@@ -124,19 +124,33 @@ module Dependabot
             updated
           end
 
-          if lockfile && (!build_system_only_dependency? ||
-                          locked_registry_package_names.include?(normalise(T.must(dependency).name)))
-            # Use updated_lockfile_content which might raise if the lockfile doesn't change
-            new_content = updated_lockfile_content
-
-            if T.must(lockfile).content == new_content
-              raise DependencyFileContentNotChanged, "Expected lockfile to change!"
-            end
-
-            updated_files << updated_file(file: T.must(lockfile), content: new_content)
-          end
+          build_system_only = build_system_only_dependency?
+          lockfile_update = updated_lockfile(build_system_only)
+          updated_files << lockfile_update if lockfile_update
 
           updated_files
+        end
+
+        sig { params(build_system_only: T::Boolean).returns(T.nilable(Dependabot::DependencyFile)) }
+        def updated_lockfile(build_system_only)
+          return unless lockfile
+          if build_system_only &&
+             !locked_registry_package_names.include?(normalise(T.must(dependency).name))
+            return
+          end
+
+          new_content = updated_lockfile_content
+          if T.must(lockfile).content == new_content
+            return if build_system_only
+
+            raise DependencyFileContentNotChanged, "Expected lockfile to change!"
+          end
+
+          updated_file(file: T.must(lockfile), content: new_content)
+        rescue DependencyFileNotResolvable
+          raise unless build_system_only
+
+          nil
         end
 
         sig { returns(T.nilable(String)) }

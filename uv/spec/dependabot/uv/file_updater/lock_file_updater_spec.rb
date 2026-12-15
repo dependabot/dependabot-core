@@ -491,6 +491,77 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
           expect(updated_files.first.content).to include('version = "3.1.3"')
         end
 
+        context "when the lockfile already has the target version" do
+          let(:lockfile_content) { fixture("uv_locks", "semver_transitive_3.1.3.lock") }
+          let(:updated_lockfile_content) { lockfile_content }
+          let(:dependency) do
+            Dependabot::Dependency.new(
+              name: "semver",
+              version: "3.1.3",
+              requirements: [{
+                file: "pyproject.toml",
+                requirement: "==3.1.3",
+                groups: ["build-system"],
+                source: nil
+              }],
+              previous_requirements: [{
+                file: "pyproject.toml",
+                requirement: "~=3.0",
+                groups: ["build-system"],
+                source: nil
+              }],
+              previous_version: "3.1.1",
+              package_manager: "uv"
+            )
+          end
+          let(:updated_pyproject_content) { pyproject_content.sub("semver~=3.0", "semver==3.1.3") }
+
+          it "returns the manifest update without the unchanged lockfile" do
+            expect(updated_files.map(&:name)).to eq(["pyproject.toml"])
+            expect(updated_files.first.content).to include("semver==3.1.3")
+          end
+        end
+
+        context "when lockfile resolution fails" do
+          let(:dependency) do
+            Dependabot::Dependency.new(
+              name: "semver",
+              version: "3.1.3",
+              requirements: [{
+                file: "pyproject.toml",
+                requirement: "==3.1.3",
+                groups: ["build-system"],
+                source: nil
+              }],
+              previous_requirements: [{
+                file: "pyproject.toml",
+                requirement: "~=3.0",
+                groups: ["build-system"],
+                source: nil
+              }],
+              previous_version: "3.1.1",
+              package_manager: "uv"
+            )
+          end
+          let(:updated_pyproject_content) { pyproject_content.sub("semver~=3.0", "semver==3.1.3") }
+
+          before do
+            allow(updater).to receive(:updated_lockfile_content_for)
+              .and_raise(Dependabot::DependencyFileNotResolvable, "No solution found")
+          end
+
+          it "returns the manifest update when uv cannot resolve the lockfile" do
+            expect(updated_files.map(&:name)).to eq(["pyproject.toml"])
+            expect(updated_files.first.content).to include("semver==3.1.3")
+          end
+
+          it "does not suppress unexpected lockfile errors" do
+            allow(updater).to receive(:updated_lockfile_content_for).and_raise("unexpected error")
+
+            expect { updated_files }.to raise_error("unexpected error")
+          end
+        end
+
         context "when the build-system requirement also changes" do
           let(:dependency) do
             Dependabot::Dependency.new(
