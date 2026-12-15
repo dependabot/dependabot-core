@@ -7,6 +7,7 @@ from itertools import chain
 from zipfile import BadZipFile, ZipFile
 
 from packaging.tags import compatible_tags, cpython_tags
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.utils import InvalidWheelFilename, parse_wheel_filename
 from packaging.version import InvalidVersion, Version
 
@@ -33,14 +34,14 @@ def compatible_distribution_indexes(filenames, python_version):
     return indexes
 
 
-def read_distribution_requirements(path, filename, sidecar):
+def read_distribution_requirements(path, filename, sidecar, python_version):
     source = not filename.endswith(".whl")
     try:
         if sidecar:
             with open(path, "rb") as metadata:
-                return parse_requirements(metadata, source=source)
+                return parse_requirements(metadata, source=source, python_version=python_version)
         if filename.endswith(".tar.gz"):
-            return read_source_tarball(path)
+            return read_source_tarball(path, python_version)
 
         pattern = r"[^/]+/PKG-INFO" if source else r"[^/]+\.dist-info/METADATA"
         with ZipFile(path) as archive:
@@ -48,12 +49,13 @@ def read_distribution_requirements(path, filename, sidecar):
             if len(entries) != 1 or entries[0].file_size > MAX_METADATA_BYTES:
                 return None
             with archive.open(entries[0]) as metadata:
-                return parse_requirements(metadata, source=source)
-    except (OSError, EOFError, BadZipFile, tarfile.TarError, RuntimeError, NotImplementedError, InvalidVersion):
+                return parse_requirements(metadata, source=source, python_version=python_version)
+    except (OSError, EOFError, BadZipFile, tarfile.TarError, RuntimeError, NotImplementedError, InvalidVersion,
+            InvalidSpecifier):
         return None
 
 
-def read_source_tarball(path):
+def read_source_tarball(path, python_version):
     with gzip.open(path, "rb") as compressed:
         contents = compressed.read(MAX_SOURCE_BYTES + 1)
     if len(contents) > MAX_SOURCE_BYTES:
@@ -64,16 +66,20 @@ def read_source_tarball(path):
         if len(entries) != 1 or entries[0].size > MAX_METADATA_BYTES:
             return None
         with archive.extractfile(entries[0]) as metadata:
-            return parse_requirements(metadata, source=True)
+            return parse_requirements(metadata, source=True, python_version=python_version)
 
 
-def parse_requirements(metadata, *, source):
+def parse_requirements(metadata, *, source, python_version):
     raw = metadata.read(MAX_METADATA_BYTES + 1)
     if len(raw) > MAX_METADATA_BYTES:
         return None
 
     headers = BytesHeaderParser().parsebytes(raw)
     if headers.defects or not headers["Metadata-Version"] or not headers["Name"] or not headers["Version"]:
+        return None
+
+    requires_python = headers["Requires-Python"]
+    if requires_python and not SpecifierSet(requires_python).contains(python_version, prereleases=True):
         return None
 
     # PEP 643 only guarantees that non-dynamic sdist metadata is preserved by wheels from version 2.2 onward.

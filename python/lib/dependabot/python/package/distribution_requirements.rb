@@ -45,7 +45,7 @@ module Dependabot
           # A constraints file may be used on multiple platforms. Require compatibility with every possible artifact.
           index = URI.parse(index_url)
           applicable.flat_map do |file|
-            requirements = read(file, index: index)
+            requirements = read(file, index: index, python_version: python_version)
             return nil unless requirements
 
             requirements
@@ -74,8 +74,8 @@ module Dependabot
           File.basename(T.cast(URI::DEFAULT_PARSER.unescape(uri.path.to_s), String))
         end
 
-        sig { params(file: Distribution, index: URI::Generic).returns(T.nilable(T::Array[String])) }
-        private_class_method def self.read(file, index:)
+        sig { params(file: Distribution, index: URI::Generic, python_version: String).returns(T.nilable(T::Array[String])) }
+        private_class_method def self.read(file, index:, python_version:)
           uri = URI.parse(file.url.to_s)
           return unless uri.is_a?(URI::HTTP) && uri.host
 
@@ -86,22 +86,27 @@ module Dependabot
           if file.core_metadata
             sidecar = uri.dup
             sidecar.path = "#{path}.metadata"
-            requirements = download(sidecar, filename: filename, sidecar: true)
+            requirements = download(sidecar, filename: filename, sidecar: true, python_version: python_version)
             return requirements if requirements
           end
 
-          download(uri, filename: filename, sidecar: false) if filename.end_with?(".whl", ".tar.gz", ".zip")
+          return unless filename.end_with?(".whl", ".tar.gz", ".zip")
+
+          download(uri, filename: filename, sidecar: false, python_version: python_version)
         end
 
-        sig { params(uri: URI::HTTP, filename: String, sidecar: T::Boolean).returns(T.nilable(T::Array[String])) }
-        private_class_method def self.download(uri, filename:, sidecar:)
+        sig do
+          params(uri: URI::HTTP, filename: String, sidecar: T::Boolean, python_version: String)
+            .returns(T.nilable(T::Array[String]))
+        end
+        private_class_method def self.download(uri, filename:, sidecar:, python_version:)
           Tempfile.create("dependabot-python-distribution", binmode: true) do |file|
             response = get(String(uri), response_block: download_into(file))
             next unless response.status == 200
 
             file.flush
             T.cast(
-              run_helper("read_distribution_requirements", [file.path, filename, sidecar]),
+              run_helper("read_distribution_requirements", [file.path, filename, sidecar, python_version]),
               T.nilable(T::Array[String])
             )
           end

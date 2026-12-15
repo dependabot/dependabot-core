@@ -481,6 +481,16 @@ RSpec.describe Dependabot::Python::UpdateChecker do
           expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
         end
       end
+
+      it "rejects a companion whose metadata requires newer Python even when the index omits requires-python" do
+        wheel = "https://files.example.com/pydantic_core-2.50.5-py3-none-any.whl"
+        stub_request(:get, "#{wheel}.metadata").to_return(
+          body: "Metadata-Version: 2.1\nName: pydantic-core\nVersion: 2.50.5\nRequires-Python: >=3.13\n"
+        )
+        stub_request(:get, wheel).to_return(status: 404)
+
+        expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+      end
     end
 
     context "when the coupled pin is outside the group" do
@@ -1356,7 +1366,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
           end
         end
 
-        context "when constraints file is referenced from a non-requirements manifest" do
+        context "when constraints file is referenced from base.in" do
           let(:pyproject) do
             Dependabot::DependencyFile.new(
               name: "pyproject.toml",
@@ -1375,7 +1385,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
           let(:constraints_file) do
             Dependabot::DependencyFile.new(
               name: "pins.txt",
-              content: "urllib3==1.26.0\n"
+              content: "urllib3==1.26.0\nbotocore==1.29.0\n"
             )
           end
           let(:manifest_file) do
@@ -1394,8 +1404,8 @@ RSpec.describe Dependabot::Python::UpdateChecker do
             }]
           end
 
-          it "does not infer constraints from non-requirements manifests" do
-            expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
+          it "checks the other pins even when the manifest does not start with requirements" do
+            expect(latest_resolvable_version).to be_nil
           end
         end
 

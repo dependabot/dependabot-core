@@ -230,13 +230,53 @@ module Dependabot
 
         sig { params(updates: T::Hash[String, Dependabot::Version]).returns(T::Boolean) }
         def unchanged_pins_allow?(updates)
-          constraints_pins.all? do |pin|
-            next true if updates.key?(pin.name)
+          unchanged = constraints_pins.reject { |pin| updates.key?(pin.name) }
+          metadata = unchanged.to_h { |pin| [pin, requires_dist_for(name: pin.name, version: pin.version) || []] }
+          extras = activated_pin_extras(metadata)
 
+          metadata.all? do |pin, requires_dist|
             updates.all? do |name, version|
-              pin_allows?(name: pin.name, version: pin.version, candidate: version, target: name)
+              requirements = requirements_on(
+                source: pin.name, target: name, requires_dist: requires_dist, activated_extras: extras[pin.name]
+              )
+              requirements_satisfied?(requirements, version)
             end
           end
+        end
+
+        sig { params(metadata: T::Hash[ConstraintsPin, T::Array[String]]).returns(T::Hash[String, T::Array[String]]) }
+        def activated_pin_extras(metadata)
+          extras = T.let({}, T::Hash[String, T::Array[String]])
+          edges = metadata.flat_map do |pin, requirements|
+            requirements.filter_map { |entry| pinned_extra_edge(pin.name, entry) }
+          end
+          loop do
+            changed = T.let(false, T::Boolean)
+            edges.each do |source, target, marker, names|
+              next unless marker_applies_to_release?(marker, source, extras[source])
+
+              current = extras.fetch(target, [])
+              expanded = current | names
+              next if expanded == current
+
+              extras[target] = expanded
+              changed = true
+            end
+            break unless changed
+          end
+          extras
+        end
+
+        sig { params(source: String, entry: String).returns(T.nilable([String, String, T.nilable(String), T::Array[String]])) }
+        def pinned_extra_edge(source, entry)
+          requirement, marker = split_requirement_and_marker(entry)
+          match = requirement&.match(REQUIREMENT_NAME_WITH_EXTRAS)
+          return unless match && match[:extras]
+
+          target = NameNormaliser.normalise(T.must(match[:name]))
+          return unless constraints_pins.any? { |pin| pin.name == target }
+
+          [source, target, marker, extra_names(T.must(match[:extras]))]
         end
 
         # Finds pins that the candidate itself requires at a different version.
@@ -636,10 +676,13 @@ module Dependabot
           ).registry_urls
         end
 
-        sig { params(source: String, target: String, requires_dist: T::Array[String]).returns(T::Array[String]) }
-        def requirements_on(source:, target:, requires_dist:)
+        sig do
+          params(source: String, target: String, requires_dist: T::Array[String], activated_extras: T.nilable(T::Array[String]))
+            .returns(T::Array[String])
+        end
+        def requirements_on(source:, target:, requires_dist:, activated_extras: nil)
           requires_dist.filter_map do |requirement_string|
-            parse_target_requirement(requirement_string, target, source)
+            parse_target_requirement(requirement_string, target, source, activated_extras)
           end.uniq
         end
 
@@ -665,7 +708,7 @@ module Dependabot
         sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
         def manifest_requirement_entries(file)
           return pyproject_document_for(file).pip_dependencies if File.basename(file.name) == "pyproject.toml"
-          return file.content.to_s.lines if file.name.end_with?(".txt", ".in")
+          return file.content.to_s.lines if requirements_manifest_file?(file)
 
           []
         end
@@ -702,10 +745,7 @@ module Dependabot
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
         def requirements_manifest_file?(file)
-          basename = File.basename(normalize_path(file.name))
-          return true if basename.start_with?("requirements")
-
-          false
+          file.name.end_with?(".txt", ".in")
         end
 
         sig { returns(T::Array[String]) }
@@ -823,8 +863,11 @@ module Dependabot
           end
         end
 
-        sig { params(requirement_string: String, target: String, source: String).returns(T.nilable(String)) }
-        def parse_target_requirement(requirement_string, target, source)
+        sig do
+          params(requirement_string: String, target: String, source: String, activated_extras: T.nilable(T::Array[String]))
+            .returns(T.nilable(String))
+        end
+        def parse_target_requirement(requirement_string, target, source, activated_extras)
           package_requirement, marker = split_requirement_and_marker(requirement_string)
           return nil if package_requirement.nil?
 
@@ -834,16 +877,19 @@ module Dependabot
           )
           return nil unless match
           return nil unless NameNormaliser.normalise(T.must(match[:name])) == NameNormaliser.normalise(target)
-          return nil unless marker_applies_to_release?(marker, source)
+          return nil unless marker_applies_to_release?(marker, source, activated_extras)
 
           (match[:requirement] || match[:bare])&.strip
         end
 
-        sig { params(marker: T.nilable(String), source: String).returns(T::Boolean) }
-        def marker_applies_to_release?(marker, source)
+        sig do
+          params(marker: T.nilable(String), source: String, activated_extras: T.nilable(T::Array[String]))
+            .returns(T::Boolean)
+        end
+        def marker_applies_to_release?(marker, source, activated_extras = nil)
           return marker_satisfied_for_python?(marker) unless marker&.match?(/\bextra\b/)
 
-          extras = selected_extras_for(source)
+          extras = selected_extras_for(source) | (activated_extras || [])
           evaluator = if marker.match?(PLATFORM_MARKER)
                         MarkerEvaluator.new(non_python_markers_satisfied: true)
                       else

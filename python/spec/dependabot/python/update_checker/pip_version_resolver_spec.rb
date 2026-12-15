@@ -172,6 +172,20 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         expect(coupled_update).to be_nil
       end
 
+      it "checks extras activated by another unchanged pin" do
+        stub_requires_dist("requests", "2.31.0", ["pydantic[feature]>=2"])
+        stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5; extra == 'feature'"])
+
+        expect(resolver.latest_resolvable_version).to be_nil
+      end
+
+      it "ignores an extra edge whose Python marker does not apply" do
+        stub_requires_dist("requests", "2.31.0", ["pydantic[feature]>=2; python_version < '3.0'"])
+        stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5; extra == 'feature'"])
+
+        expect(resolver.latest_resolvable_version.to_s).to eq("2.49.0")
+      end
+
       context "when the parent pin matches the Python major and minor version" do
         let(:python_version_content) { "3.11.18\n" }
         let(:constraints_file) do
