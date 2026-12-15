@@ -25,6 +25,43 @@ RSpec.describe Dependabot::Uv::FileFetcher do
     end
   end
 
+  describe "workspace discovery" do
+    it "identifies a malformed workspace table" do
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, "pyproject.toml"), "tool.uv.workspace = 123")
+
+        expect { local_fetcher(dir).files }.to raise_error(TypeError, "tool.uv.workspace must be an object")
+      end
+    end
+
+    it "skips non-string and missing members while discovering workspace files" do
+      Dir.mktmpdir do |dir|
+        File.write(File.join(dir, "pyproject.toml"), 'tool.uv.workspace.members = [42, "missing", "lib"]')
+        Dir.mkdir(File.join(dir, "lib"))
+        File.write(File.join(dir, "lib/pyproject.toml"), "[project]\nname = 'lib'")
+
+        expect(local_fetcher(dir).files.select(&:support_file?).map(&:name)).to eq(["lib/pyproject.toml"])
+      end
+    end
+
+    it "selects only explicit workspace sources without reading their paths" do
+      pyproject = Dependabot::DependencyFile.new(
+        name: "pyproject.toml",
+        content: <<~TOML
+          [tool.uv.sources]
+          My_Lib = {workspace = true, path = 123}
+          ignored = {workspace = "true"}
+          alternatives = [{workspace = true}]
+        TOML
+      )
+      Dir.mktmpdir do |dir|
+        workspace = Dependabot::Uv::FileFetcher::WorkspaceFetcher.new(local_fetcher(dir), pyproject)
+
+        expect(workspace.uv_sources_workspace_dependencies).to eq([{ name: "My_Lib", file: "pyproject.toml" }])
+      end
+    end
+  end
+
   it "fetches only direct path sources as support files" do
     Dir.mktmpdir do |dir|
       File.write(File.join(dir, "pyproject.toml"), <<~TOML)
