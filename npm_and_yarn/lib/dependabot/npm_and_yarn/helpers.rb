@@ -124,6 +124,8 @@ module Dependabot
       NPM_V8 = 8
       NPM_V6 = 6
       NPM_DEFAULT_VERSION = NPM_V12
+      # Node.js ranges (min inclusive, max exclusive) supported by the bundled npm default.
+      NPM_DEFAULT_NODE_RANGES = [["22.22.2", "23"], ["24.15.0", "25"], ["26.0.0", nil]].freeze
 
       # Minimum npm version that supports the `--min-release-age` CLI flag.
       NPM_MINIMUM_RELEASE_AGE_VERSION = "11.10.0"
@@ -813,7 +815,7 @@ module Dependabot
               "#{NpmPackageManager::NAME} #{command}",
               fingerprint: "#{NpmPackageManager::NAME} #{fingerprint || command}",
               output_observer: ->(output) { command_observer(output) },
-              env: node_env(env)
+              env: npm_node_env(env)
             )
           end
         end
@@ -846,6 +848,22 @@ module Dependabot
           gracefully_stop: true, # value must be a String
           reason: "NPM Resolution Error"
         }
+      end
+
+      # The bundled npm needs a newer Node.js than some projects pin, so keep it on the image's Node.js then.
+      sig { params(env: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
+      def self.npm_node_env(env = nil)
+        selected = node_env(env)
+        return selected if selected == env
+
+        project_node = detect_node_version
+        return selected unless project_node
+
+        version = Version.new(project_node)
+        supported = NPM_DEFAULT_NODE_RANGES.any? do |min, max|
+          version >= Version.new(min) && (max.nil? || version < Version.new(max))
+        end
+        supported ? selected : env
       end
 
       sig { returns(T.nilable(String)) }
@@ -1118,7 +1136,7 @@ module Dependabot
       # from the system without involving Corepack
       sig { params(name: String).returns(String) }
       def self.local_package_manager_version(name)
-        env = node_env
+        env = name == NpmPackageManager::NAME ? npm_node_env : node_env
         output = Dependabot::SharedHelpers.run_shell_command(
           "#{name} -v",
           fingerprint: "#{name} -v",
