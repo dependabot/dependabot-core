@@ -643,6 +643,28 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
         end
       end
 
+      context "when engines.npm is a range whose newest npm needs a newer Node.js" do
+        let(:package_json) { { "engines" => { "npm" => ">=9.6.7" } } }
+
+        it "installs the newest npm in the range that supports it" do
+          expect(helper.setup("npm")).to eq("10")
+          expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+            .with("npm", "10", env: nil)
+          expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to eq("10")
+          expect(helper.detect_version("npm")).to eq("10")
+        end
+      end
+
+      context "when engines.npm pins an npm that needs a newer Node.js" do
+        let(:package_json) { { "engines" => { "npm" => "12.1.0" } } }
+
+        it "keeps the pinned npm" do
+          expect(helper.setup("npm")).to eq("12.1.0")
+          expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+            .with("npm", "12.1.0", env: nil)
+        end
+      end
+
       context "when the Node.js version is unknown" do
         let(:node_version) { nil }
 

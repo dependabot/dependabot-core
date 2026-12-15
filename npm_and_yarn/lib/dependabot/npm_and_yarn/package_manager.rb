@@ -12,6 +12,7 @@ require "dependabot/npm_and_yarn/pnpm_package_manager"
 require "dependabot/npm_and_yarn/language"
 require "dependabot/npm_and_yarn/constraint_helper"
 require "dependabot/npm_and_yarn/shrinkwrap_compatibility"
+require "dependabot/npm_and_yarn/npm_engines_compatibility"
 require "dependabot/package/npm_package_manager_config"
 
 module Dependabot
@@ -564,18 +565,18 @@ module Dependabot
 
         return if engine_versions.empty?
 
-        version = shrinkwrap_compatible_version(name, engine_versions[name])
+        version = compatible_engines_version(name, engine_versions[name])
         Dependabot.logger.info("Returned (#{MANIFEST_ENGINES_KEY}) info \"#{name}\" : \"#{version}\"")
         version
       end
 
       sig { params(name: String, version: T.nilable(String)).returns(T.nilable(String)) }
-      def shrinkwrap_compatible_version(name, version)
-        return version unless version && name == NpmPackageManager::NAME && shrinkwrap_lockfile?(@lockfiles[:npm])
+      def compatible_engines_version(name, version)
+        return version unless version && name == NpmPackageManager::NAME
 
-        ShrinkwrapCompatibility.engines_version(raw_engine_constraint(name), version)
+        NpmEnginesCompatibility.version(raw_engine_constraint(name), version, language.version&.to_s, @lockfiles[:npm])
       end
-      private :shrinkwrap_compatible_version
+      private :compatible_engines_version
 
       sig { params(name: String, version: String).void }
       def ensure_shrinkwrap_supports!(name, version)
