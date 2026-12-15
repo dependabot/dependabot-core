@@ -366,6 +366,32 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
         # Should NOT include lockfile in updated files
         expect(updated_dependency_files.map(&:name)).not_to include("uv.lock")
       end
+
+      context "when lockfile generation raises UpdateNotPossible" do
+        let(:lockfile_content) do
+          <<~TOML
+            version = 1
+
+            [[package]]
+            name = "hatchling"
+            version = "1.27"
+            source = { registry = "https://pypi.org/simple" }
+          TOML
+        end
+
+        it "returns the manifest update without the lockfile" do
+          allow(updater).to receive(:updated_pyproject_content).and_return(
+            pyproject_content.sub('"hatchling==1.27"', '"hatchling==1.28.0"')
+          )
+          allow(updater).to receive(:updated_lockfile_content_for)
+            .and_raise(Dependabot::UpdateNotPossible.new(["hatchling"]))
+
+          updated_dependency_files = updater.updated_dependency_files
+
+          expect(updated_dependency_files.map(&:name)).to eq(["pyproject.toml"])
+          expect(updated_dependency_files.first.content).to include('"hatchling==1.28.0"')
+        end
+      end
     end
 
     context "when a build-system dependency matches the local project name" do

@@ -147,7 +147,7 @@ module Dependabot
           end
 
           updated_file(file: T.must(lockfile), content: new_content)
-        rescue DependencyFileNotResolvable
+        rescue DependencyFileNotResolvable, UpdateNotPossible
           raise unless build_system_only
 
           nil
