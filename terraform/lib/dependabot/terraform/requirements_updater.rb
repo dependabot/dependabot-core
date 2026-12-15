@@ -128,7 +128,7 @@ module Dependabot
         new_req =
           if ruby_req.exact?
             latest.to_s
-          elsif string_req.start_with?("~>")
+          elsif ruby_req.requirements.one? && string_req.start_with?("~>")
             update_twiddle_version(string_req).to_s
           else
             update_range(string_req).join(", ")
@@ -182,6 +182,7 @@ module Dependabot
 
           case op = ruby_req.requirements.first.first
           when "<", "<=" then [update_greatest_version(ruby_req, latest)]
+          when "~>" then [requirement_class.new(update_twiddle_version(r.join(" ")))]
           when "!=" then []
           else raise "Unexpected operation for unsatisfied req: #{op}"
           end
