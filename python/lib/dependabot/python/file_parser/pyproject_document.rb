@@ -328,12 +328,27 @@ module Dependabot
           dependency_paths(uv_sources_for_discovery, "tool.uv.sources")
         end
 
+        sig { returns(T::Array[String]) }
+        def uv_workspace_source_names
+          uv_sources_for_discovery.filter_map do |name, config|
+            next unless config.is_a?(Hash)
+
+            name if T.cast(config["workspace"], Object) == true
+          end
+        end
+
+        # Discovery skips malformed members; parsing the workspace requires every glob to be a string.
+        sig { returns(T::Array[String]) }
+        def workspace_members_for_discovery
+          members = uv_workspace&.[]("members")
+          return [] unless members.is_a?(Array)
+
+          members.grep(String)
+        end
+
         sig { params(key: String).returns(T::Array[String]) }
         def workspace_globs(key)
-          tool = section(@data, "tool", "tool")
-          uv = tool && section(tool, "uv", "tool.uv")
-          workspace = uv && section(uv, "workspace", "tool.uv.workspace")
-          value = workspace&.[](key)
+          value = uv_workspace&.[](key)
           return [] if value.nil?
 
           PyprojectValueParser.string_array(value, "tool.uv.workspace.#{key}")
@@ -341,11 +356,21 @@ module Dependabot
 
         private
 
+        sig { returns(T.nilable(PyprojectValueParser::ObjectHash)) }
+        def uv_root
+          tool = section(@data, "tool", "tool")
+          tool && section(tool, "uv", "tool.uv")
+        end
+
+        sig { returns(T.nilable(PyprojectValueParser::ObjectHash)) }
+        def uv_workspace
+          uv = uv_root
+          uv && section(uv, "workspace", "tool.uv.workspace")
+        end
+
         sig { returns(PyprojectValueParser::ObjectHash) }
         def uv_sources_for_discovery
-          tool = section(@data, "tool", "tool")
-          uv = tool && section(tool, "uv", "tool.uv")
-          discovery_table(uv&.[]("sources"), "tool.uv.sources")
+          discovery_table(uv_root&.[]("sources"), "tool.uv.sources")
         end
 
         sig { params(value: Object, context: String).returns(PyprojectValueParser::ObjectHash) }
