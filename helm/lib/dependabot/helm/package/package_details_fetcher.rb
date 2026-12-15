@@ -109,11 +109,22 @@ module Dependabot
           return [] unless chart.is_a?(Hash)
 
           source_urls = T.let([], T::Array[String])
+          urls = chart["urls"]
+          if urls.is_a?(Array)
+            urls.each do |url|
+              source_urls << url if url.is_a?(String) && chart_release_download_url?(url)
+            end
+          end
           sources = chart["sources"]
           sources.each { |source| source_urls << source if source.is_a?(String) } if sources.is_a?(Array)
           home = chart["home"]
           source_urls << home if home.is_a?(String)
           source_urls
+        end
+
+        sig { params(url: String).returns(T::Boolean) }
+        def chart_release_download_url?(url)
+          url.match?(%r{\Ahttps://github\.com/[\w.-]+/[\w.-]+/releases/download/[^/?#]+/[^/?#]+\z})
         end
 
         sig do

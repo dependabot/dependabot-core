@@ -119,6 +119,38 @@ RSpec.describe Dependabot::Helm::MetadataFinder do
       .to have_been_made.once
   end
 
+  context "when the index archive URL points to the chart release repository" do
+    let(:index_body) do
+      {
+        "entries" => {
+          "opentelemetry-collector" => [{
+            "version" => chart_version,
+            "sources" => [
+              "https://github.com/open-telemetry/opentelemetry-collector",
+              "https://github.com/open-telemetry/opentelemetry-collector-contrib"
+            ],
+            "home" => "https://opentelemetry.io/",
+            "urls" => [
+              "https://github.com/open-telemetry/opentelemetry-helm-charts/releases/download/" \
+              "opentelemetry-collector-0.182.0/opentelemetry-collector-0.182.0.tgz"
+            ]
+          }]
+        }
+      }.to_yaml
+    end
+
+    before do
+      stub_request(:get, "https://api.github.com/repos/open-telemetry/opentelemetry-collector")
+        .to_return(status: 200, body: { private: false }.to_json, headers: { "Content-Type" => "application/json" })
+    end
+
+    it "uses the chart release repository for release notes" do
+      expect(finder.source_url)
+        .to eq("https://github.com/open-telemetry/opentelemetry-helm-charts")
+      expect(finder.releases_text).to include("Release notes for 0.182.0")
+    end
+  end
+
   context "when the source URL points to a directory in a GitHub repository" do
     let(:trailing_slash) { "" }
     let(:index_body) do
