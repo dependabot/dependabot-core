@@ -452,6 +452,23 @@ RSpec.describe Dependabot::Python::UpdateChecker do
   end
 
   describe "#lowest_resolvable_security_fix_version" do
+    it "returns the actual safe version resolved by Pipenv" do
+      candidate = Dependabot::Python::Version.new("1.2.3")
+      resolved = Dependabot::Python::Version.new("1.2.3+local")
+      finder = instance_double(described_class::LatestVersionFinder, security_fix_versions: [candidate])
+      resolver = instance_double(described_class::PipenvVersionResolver)
+      allow(checker).to receive_messages(
+        vulnerable?: true,
+        resolver_type: :pipenv,
+        lowest_security_fix_version: candidate,
+        latest_version_finder: finder,
+        resolver: resolver
+      )
+      allow(resolver).to receive(:latest_resolvable_version).with(requirement: "==1.2.3").and_return(resolved)
+
+      expect(checker.lowest_resolvable_security_fix_version).to eq(resolved)
+    end
+
     it "tries the next safe version when the lowest is unavailable to Pipenv" do
       first_version = Gem::Version.new("2.1.1")
       second_version = Gem::Version.new("2.2.0")

@@ -213,8 +213,6 @@ module Dependabot
             end
             next unless source
 
-            source_url = source["url"]
-            source = source.merge("url" => source_url_without_userinfo(source_url)) if source_url.is_a?(String)
             replace_source(
               sources,
               source.merge("name" => index),
@@ -324,7 +322,10 @@ module Dependabot
           new_url = updated["url"]
           return false unless old_url.is_a?(String) && new_url.is_a?(String)
 
-          source_document.source_urls_match?(old_url, new_url)
+          source_document.source_urls_match?(
+            source_url_without_userinfo(old_url),
+            source_url_without_userinfo(new_url)
+          )
         end
 
         sig { returns(PyprojectValueParser::ObjectHash) }

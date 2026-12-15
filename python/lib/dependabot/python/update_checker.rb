@@ -211,10 +211,14 @@ module Dependabot
 
         if resolver_type == :pipenv
           security_fix_versions = latest_version_finder.security_fix_versions
-          return security_fix_versions.find do |version|
+          security_fix_versions.each do |version|
             resolved_version = resolver.latest_resolvable_version(requirement: "==#{version}")
-            resolved_version && security_advisories.none? { |advisory| advisory.vulnerable?(resolved_version) }
+            next unless resolved_version
+            next if security_advisories.any? { |advisory| advisory.vulnerable?(resolved_version) }
+
+            return resolved_version
           end
+          return nil
         end
 
         resolver.resolvable?(version: fix_version) ? fix_version : nil

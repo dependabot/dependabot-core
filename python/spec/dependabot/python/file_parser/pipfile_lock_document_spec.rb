@@ -388,7 +388,7 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
         metadata: original_metadata,
         updated_lockfile: updated_lockfile,
         current_sources: [
-          { "name" => "internal", "url" => "https://current:secret@packages.example/simple", "verify_ssl" => true }
+          { "name" => "internal", "url" => "https://${USER}:${PASS}@packages.example/simple", "verify_ssl" => true }
         ]
       )
 
@@ -396,7 +396,7 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
         [
           {
             "name" => "pipenv-generated-index-0",
-            "url" => "https://packages.example/simple",
+            "url" => "https://${USER}:${PASS}@packages.example/simple",
             "verify_ssl" => true
           }
         ]
