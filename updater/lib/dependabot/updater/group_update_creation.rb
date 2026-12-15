@@ -5,6 +5,7 @@ require "sorbet-runtime"
 
 require "dependabot/dependency_change_builder"
 require "dependabot/updater/dependency_group_change_batch"
+require "dependabot/updater/group_dependency_selector"
 require "dependabot/updater/semver_grouping_rules"
 require "dependabot/workspace"
 require "dependabot/updater/security_update_helpers"
@@ -640,12 +641,23 @@ module Dependabot
       def group_checker_options(group, parsed_dependencies)
         return job.experiments unless job.package_manager == "pip"
 
+        options = job.experiments.merge(
+          coupled_peer_ignored_versions: ->(peer) { job.ignore_conditions_for(T.cast(peer, Dependabot::Dependency)) }
+        )
+        if job.security_updates_only?
+          selector = GroupDependencySelector.new(group: group, dependency_snapshot: dependency_snapshot)
+          peer_allowed = ->(peer) { selector.allows_coupled_peer?(T.cast(peer, Dependabot::Dependency), job: job) }
+          return options.merge(
+            coupled_pin_dependencies: parsed_dependencies,
+            security_coupled_peer_allowed: peer_allowed
+          )
+        end
+
         assigned_names = group.dependencies.select { |dep| dependency_in_current_directory?(dep) }.to_set(&:name)
-        job.experiments.merge(
+        options.merge(
           coupled_pin_dependencies: parsed_dependencies.select do |dep|
             assigned_names.include?(dep.name) && job.allowed_update?(dep)
-          end,
-          coupled_peer_ignored_versions: ->(peer) { job.ignore_conditions_for(T.cast(peer, Dependabot::Dependency)) }
+          end
         )
       end
 

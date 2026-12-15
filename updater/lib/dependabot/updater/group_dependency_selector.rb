@@ -110,6 +110,11 @@ module Dependabot
         Dependabot.logger.info("No dependencies were filtered out")
       end
 
+      sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
+      def allows_coupled_peer?(dep, job:)
+        determine_filtering_reason(dep, job.source.directory || ".", job) == :direct
+      end
+
       sig { params(dependency_change: Dependabot::DependencyChange).void }
       def annotate_dependency_drift!(dependency_change)
         dependency_drift = T.let([], T::Array[String])
@@ -209,19 +214,9 @@ module Dependabot
         job = dependency_change.job
 
         Array(dependency_change.updated_dependencies).each do |dep|
-          if group_contains_dependency?(dep, directory) && allowed_by_config?(dep, job)
-            if dependency_belongs_to_more_specific_group?(dep, directory)
-              annotate_dependency_selection(dep, :belongs_to_more_specific_group)
-              filtered_out_deps << dep
-            else
-              annotate_dependency_selection(dep, :direct)
-              group_eligible_deps << dep
-            end
-          else
-            reason = determine_filtering_reason(dep, directory, job)
-            annotate_dependency_selection(dep, reason)
-            filtered_out_deps << dep
-          end
+          reason = determine_filtering_reason(dep, directory, job)
+          annotate_dependency_selection(dep, reason)
+          (reason == :direct ? group_eligible_deps : filtered_out_deps) << dep
         end
 
         [group_eligible_deps, filtered_out_deps]
@@ -231,8 +226,9 @@ module Dependabot
       def determine_filtering_reason(dep, directory, job)
         return :not_in_group unless group_contains_dependency?(dep, directory)
         return :filtered_by_config unless allowed_by_config?(dep, job)
+        return :belongs_to_more_specific_group if dependency_belongs_to_more_specific_group?(dep, directory)
 
-        :unknown
+        :direct
       end
 
       sig { params(dep: Dependabot::Dependency, _directory: String).returns(T::Boolean) }
@@ -284,6 +280,10 @@ module Dependabot
       def allowed_by_config?(dep, job)
         ignore_conditions = job.ignore_conditions_for(dep)
         return false if ignore_conditions.any?(Dependabot::Config::IgnoreCondition::ALL_VERSIONS)
+
+        if dep.package_manager == "pip" && dep.metadata_boolean(:coupled_pin_companion) && job.security_updates_only?
+          return job.allowed_update?(dep, require_vulnerability: false) && !job.current_version_vulnerable?(dep)
+        end
 
         job.allowed_update?(dep, check_previous_version: true)
       end

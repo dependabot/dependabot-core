@@ -891,7 +891,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       allowed, _other_group, disallowed = parsed_dependencies
       group = Dependabot::DependencyGroup.new(name: "broad", rules: { "patterns" => ["*"] })
       group.dependencies.push(allowed, disallowed)
-      allow(job).to receive_messages(package_manager: "pip", experiments: {})
+      allow(job).to receive_messages(package_manager: "pip", experiments: {}, security_updates_only?: false)
       allow(job).to receive(:allowed_update?).with(allowed).and_return(true)
       allow(job).to receive(:allowed_update?).with(disallowed).and_return(false)
 

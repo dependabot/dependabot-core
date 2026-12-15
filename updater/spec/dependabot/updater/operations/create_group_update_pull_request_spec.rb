@@ -15,6 +15,7 @@ require "dependabot/dependency_change_builder"
 require "dependabot/notices"
 
 require "dependabot/bundler"
+require "dependabot/python"
 
 RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
   include DependencyFileHelpers
@@ -248,6 +249,80 @@ RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
           )
 
         perform
+      end
+    end
+  end
+
+  describe "#perform with a coupled pip security fix" do
+    let(:stub_update_checker_class) { Dependabot::Python::UpdateChecker }
+    let(:dependency_group) { dependency_snapshot.groups.find { |group| group.name == "python" } }
+    let(:dependency_files) do
+      [
+        Dependabot::DependencyFile.new(name: "constraints.txt", content: "pydantic==2.13.5\npydantic-core==2.46.5\n"),
+        Dependabot::DependencyFile.new(name: ".python-version", content: "3.11.0\n")
+      ]
+    end
+    let(:allowed_updates) { [{ "dependency-type" => "direct", "update-type" => "security" }] }
+    let(:dependency_groups) do
+      [{ "name" => "python", "applies-to" => "security-updates", "rules" => { "patterns" => ["*"] } }]
+    end
+    let(:job_definition) do
+      base = super()
+      base.fetch("job").merge!(
+        "package-manager" => "pip",
+        "dependencies" => ["pydantic"],
+        "dependency-groups" => dependency_groups,
+        "allowed-updates" => allowed_updates,
+        "security-updates-only" => true,
+        "security-advisories" => [{ "dependency-name" => "pydantic", "affected-versions" => ["<2.14.4"] }],
+        "experiments" => {}
+      )
+      base
+    end
+
+    before do
+      allow(Dependabot::UpdateCheckers).to receive(:for_package_manager).with("pip").and_call_original
+      allow(Dependabot::DependencyChangeBuilder).to receive(:create_from).and_call_original
+      { "pydantic" => "2.14.4", "pydantic-core" => "2.50.5" }.each do |name, version|
+        stub_request(:get, "https://pypi.org/simple/#{name}/").to_return(
+          body: "<a href=\"https://files.example.com/#{name}-#{version}.tar.gz\">#{name}-#{version}.tar.gz</a>"
+        )
+      end
+      { "pydantic/2.14.4" => ["pydantic-core==2.50.5"], "pydantic-core/2.46.5" => [], "pydantic-core/2.50.5" => [] }
+        .each do |path, requirements|
+          stub_request(:get, "https://pypi.org/pypi/#{path}/json/")
+            .to_return(body: { info: { requires_dist: requirements } }.to_json)
+        end
+    end
+
+    it "includes the required companion in both the PR metadata and the updated constraints" do
+      result = perform
+
+      expect(mock_service).to have_received(:create_pull_request).with(result, "mock-sha")
+      expect(result.updated_dependencies.map { |dep| [dep.name, dep.version] })
+        .to contain_exactly(%w(pydantic 2.14.4), %w(pydantic-core 2.50.5))
+      expect(result.updated_dependency_files.first.content).to eq("pydantic==2.14.4\npydantic-core==2.50.5\n")
+    end
+
+    context "when the allow rules exclude the companion" do
+      let(:allowed_updates) { [{ "dependency-name" => "pydantic", "update-type" => "security" }] }
+
+      it "does not submit a partial update" do
+        expect(perform.updated_dependencies).to be_empty
+        expect(mock_service).not_to have_received(:create_pull_request)
+      end
+    end
+
+    context "when the companion matches a more specific security group" do
+      let(:dependency_groups) do
+        super() + [{
+          "name" => "core", "applies-to" => "security-updates", "rules" => { "patterns" => ["pydantic-core"] }
+        }]
+      end
+
+      it "does not submit a partial update" do
+        expect(perform.updated_dependencies).to be_empty
+        expect(mock_service).not_to have_received(:create_pull_request)
       end
     end
   end

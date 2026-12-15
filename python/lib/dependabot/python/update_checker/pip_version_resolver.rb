@@ -30,7 +30,6 @@ module Dependabot
           const :name, String
           const :version, String
           const :file, String
-          prop :dependents, T.nilable(T::Array[String])
         end
 
         class CoupledUpdate < T::Struct
@@ -41,8 +40,6 @@ module Dependabot
         CONSTRAINTS_PIN_REGEX = /
           \A(?<name>[A-Za-z0-9][A-Za-z0-9._\-]*)(?:\[[^\]]+\])?\s*==\s*(?<version>[^\s;]+)\z
         /x
-        VIA_REGEX = /\A#\s*via\b\s*(?<names>.*)\z/
-        VIA_CONTINUATION_REGEX = /\A#\s+(?<names>\S.*)\z/
         PLATFORM_MARKER = /\b(?:os_name|sys_platform|platform_\w+|implementation_(?:name|version))\b/
 
         sig do
@@ -105,7 +102,7 @@ module Dependabot
           return nil unless candidate && compatible_with_pinned_pyproject_dependencies?(candidate)
 
           conflicts = candidate_pin_conflicts(candidate)
-          return nil if conflicts.empty?
+          return nil if conflicts.nil? || conflicts.empty?
 
           peers = conflicts.filter_map do |pin, requirements|
             installed = parsed_dependencies.find { |dep| dep.name == pin.name }
@@ -216,18 +213,14 @@ module Dependabot
         def compatible_with_pins?(candidate)
           compatible_with_pinned_pyproject_dependencies?(candidate) &&
             constraints_pins_allow?(candidate) &&
-            candidate_pin_conflicts(candidate).empty?
+            candidate_pin_conflicts(candidate)&.empty? == true
         end
 
         # Checks that pins which depend on this dependency accept the candidate.
         sig { params(candidate: Dependabot::Version).returns(T::Boolean) }
         def constraints_pins_allow?(candidate)
-          own_pins = constraints_pins.select { |pin| pin.name == normalised_dependency_name }
-          dependents = own_pins.first&.dependents if own_pins.one?
-
           constraints_pins.all? do |pin|
             next true if pin.name == normalised_dependency_name
-            next true if dependents && !dependents.include?(pin.name)
 
             pin_allows?(name: pin.name, version: pin.version, candidate: candidate)
           end
@@ -235,14 +228,14 @@ module Dependabot
 
         # Finds pins that the candidate itself requires at a different version.
         sig do
-          params(candidate: Dependabot::Version).returns(T::Array[[ConstraintsPin, T::Array[String]]])
+          params(candidate: Dependabot::Version).returns(T.nilable(T::Array[[ConstraintsPin, T::Array[String]]]))
         end
         def candidate_pin_conflicts(candidate)
           peers = constraints_pins.reject { |pin| pin.name == normalised_dependency_name }
           return [] if peers.empty?
 
           requires_dist = requires_dist_for(name: dependency.name, version: candidate.to_s)
-          return [] if requires_dist.nil?
+          return nil if requires_dist.nil?
 
           peers.filter_map do |pin|
             requirements = requirements_on(target: pin.name, requires_dist: requires_dist)
@@ -280,7 +273,7 @@ module Dependabot
             ],
             previous_requirements: installed.requirements,
             package_manager: installed.package_manager,
-            metadata: installed.metadata
+            metadata: installed.metadata.merge(coupled_pin_companion: true)
           )
         end
 
@@ -393,27 +386,10 @@ module Dependabot
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Array[ConstraintsPin]) }
         def pins_in(file)
-          pins = T.let([], T::Array[ConstraintsPin])
-          in_via = T.let(false, T::Boolean)
-          file.content.to_s.gsub(/\\\s*\n\s*/, " ").each_line do |line|
-            last = pins.last
-            via = last && parse_via(line.strip, in_via)
-            in_via = !via.nil?
-            if last && via
-              last.dependents = (last.dependents || []) + via
-              next
-            end
-
+          file.content.to_s.gsub(/\\\s*\n\s*/, " ").each_line.filter_map do |line|
             name, version = parse_constraints_pin(line)
-            next unless name && version
-
-            pins << ConstraintsPin.new(
-              name: name,
-              version: version,
-              file: file.name
-            )
+            ConstraintsPin.new(name: name, version: version, file: file.name) if name && version
           end
-          pins
         end
 
         sig { params(line: String).returns(T.nilable([String, String])) }
@@ -437,18 +413,6 @@ module Dependabot
             T.nilable(Dependabot::Python::MarkerEvaluator)
           )
           evaluator.marker_satisfied?(marker: marker, python_version: language_version_manager.python_version)
-        end
-
-        # pip-compile style "# via" annotations list the packages that depend on a pin,
-        # either inline ("# via pydantic") or on following "#   name" lines.
-        sig { params(line: String, in_via: T::Boolean).returns(T.nilable(T::Array[String])) }
-        def parse_via(line, in_via)
-          match = line.match(VIA_REGEX) || (in_via ? line.match(VIA_CONTINUATION_REGEX) : nil)
-          return nil unless match
-
-          T.must(match[:names]).scan(/[A-Za-z0-9][A-Za-z0-9._\-]*/).map do |token|
-            NameNormaliser.normalise(T.cast(token, String))
-          end
         end
 
         sig { returns(String) }
@@ -559,7 +523,7 @@ module Dependabot
           []
         end
 
-        # Returns nil when metadata could not be fetched, so callers can skip the peer.
+        # A failed lookup is distinct from a release with no requirements.
         sig { params(name: String, version: String).returns(T.nilable(T::Array[String])) }
         def requires_dist_for(name:, version:)
           cache_key = "#{NameNormaliser.normalise(name)}@#{version}"
@@ -576,40 +540,29 @@ module Dependabot
 
         sig { params(name: String, version: String).returns(T.nilable(T::Array[String])) }
         def fetch_requires_dist(name:, version:)
-          response, metadata_available = dependency_metadata_response(name: name, version: version)
-          return (metadata_available ? [] : nil) unless response
-
-          requires_dist_from_response(response) || []
+          response = dependency_metadata_response(name: name, version: version)
+          requires_dist_from_response(response) if response
         rescue JSON::ParserError
           Dependabot.logger.warn("Failed to parse python dependency metadata JSON response")
           nil
         end
 
-        sig { params(name: String, version: String).returns([T.nilable(Excon::Response), T::Boolean]) }
+        sig { params(name: String, version: String).returns(T.nilable(Excon::Response)) }
         def dependency_metadata_response(name:, version:)
-          had_transport_error = T.let(false, T::Boolean)
-          saw_not_found = T.let(false, T::Boolean)
-
           registry_json_urls.each do |registry_url|
             url = "#{registry_url}#{name}/#{version}/json/"
             response = Dependabot::RegistryClient.get(url: url, cache_errors: false)
-            return [response, true] if response.status == 200
+            return response if response.status == 200
+            next if response.status == 404
 
-            if response.status == 404
-              saw_not_found = true
-            else
-              had_transport_error = true
-              Dependabot.logger.warn(
-                "Unexpected python dependency metadata response #{response.status} for #{name}@#{version}"
-              )
-            end
+            Dependabot.logger.warn(
+              "Unexpected python dependency metadata response #{response.status} for #{name}@#{version}"
+            )
           rescue Excon::Error::Timeout, Excon::Error::Socket, URI::InvalidURIError
-            had_transport_error = true
             Dependabot.logger.warn("Failed to fetch python dependency metadata for #{name}@#{version}")
-            next
           end
 
-          [nil, saw_not_found && !had_transport_error]
+          nil
         end
 
         sig { returns(T::Array[String]) }
@@ -774,11 +727,14 @@ module Dependabot
 
         sig { params(response: Excon::Response).returns(T.nilable(T::Array[String])) }
         def requires_dist_from_response(response)
-          body = T.cast(JSON.parse(response.body), T::Hash[String, Object])
-          info_obj = body["info"]
-          return nil unless info_obj.is_a?(Hash)
+          body = T.cast(JSON.parse(response.body), Object)
+          return nil unless body.is_a?(Hash)
+
+          info_obj = T.cast(body["info"], T.nilable(Object))
+          return nil unless info_obj.is_a?(Hash) && info_obj.key?("requires_dist")
 
           requires_dist_obj = T.cast(info_obj["requires_dist"], T.nilable(Object))
+          return [] if requires_dist_obj.nil?
           return nil unless requires_dist_obj.is_a?(Array)
 
           requires_dist_obj.filter_map do |entry|

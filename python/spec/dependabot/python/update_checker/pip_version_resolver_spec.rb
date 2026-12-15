@@ -171,6 +171,19 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         expect(coupled_update).to be_nil
       end
 
+      context "when a stale via annotation omits the pinned dependent" do
+        let(:constraints_file) do
+          Dependabot::DependencyFile.new(
+            name: "constraints.txt",
+            content: "idna==3.6\npydantic==2.13.5\npydantic-core==2.46.5\n    # via idna\n"
+          )
+        end
+
+        it "still checks the omitted dependent and blocks the incompatible bump" do
+          expect(resolver.latest_resolvable_version).to be_nil
+        end
+      end
+
       context "when the pinned dependent has a platform marker" do
         let(:constraints_file) do
           Dependabot::DependencyFile.new(
@@ -220,6 +233,20 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
           .to eq([%w(pydantic-core 2.46.5 2.50.5)])
         expect(coupled_update.peers.first.requirements.first)
           .to include(file: "constraints.txt", requirement: "==2.50.5")
+      end
+
+      it "does not update the candidate when its own metadata returns 503" do
+        stub_request(:get, "https://pypi.org/pypi/pydantic/2.14.4/json/").to_return(status: 503)
+
+        expect(resolver.latest_resolvable_version).to be_nil
+        expect(coupled_update).to be_nil
+      end
+
+      it "does not assume the candidate has no requirements when its metadata returns 404" do
+        stub_request(:get, "https://pypi.org/pypi/pydantic/2.14.4/json/").to_return(status: 404)
+
+        expect(resolver.latest_resolvable_version).to be_nil
+        expect(coupled_update).to be_nil
       end
 
       it "rejects a companion release that does not support the project's Python" do
