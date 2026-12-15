@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "sorbet-runtime"
@@ -32,14 +32,10 @@ module Dependabot
           returns(T.nilable(Dependabot::Package::PackageDetails))
         end
         def fetch
-          package_releases = releases.filter_map do |release|
-            version = release["version"]
-            release_date = release["release-date"]
-            next unless version && release_date
-
+          package_releases = releases.map do |release|
             package_release(
-              version: version,
-              released_at: Time.parse(release_date)
+              version: release.version,
+              released_at: Time.parse(release.release_date)
             )
           end
 
@@ -48,14 +44,25 @@ module Dependabot
 
         private
 
-        sig { returns(T::Array[T::Hash[String, String]]) }
+        ObjectHash = T.type_alias { T::Hash[String, Object] }
+
+        class SdkRelease < T::ImmutableStruct
+          const :version, String
+          const :release_date, String
+        end
+        private_constant :ObjectHash, :SdkRelease
+
+        sig { returns(T::Array[SdkRelease]) }
         def releases
           response = releases_response
           return [] unless response.status == 200
 
-          parsed = JSON.parse(response.body)
-          parsed["releases-index"].flat_map do |release|
-            release_channel(release["releases.json"])
+          fields = object_hash(T.cast(JSON.parse(response.body), Object), ".NET SDK index")
+          entries = array_value(fields["releases-index"], ".NET SDK index releases-index")
+          entries.each_with_index.flat_map do |entry, index|
+            context = ".NET SDK index releases-index[#{index}]"
+            release = object_hash(entry, context)
+            release_channel(string_value(release["releases.json"], "#{context}.releases.json"))
           end
         end
 
@@ -67,35 +74,80 @@ module Dependabot
           )
         end
 
-        sig { params(url: String).returns(T::Array[T::Hash[String, String]]) }
+        sig { params(url: String).returns(T::Array[SdkRelease]) }
         def release_channel(url)
           response = release_channel_response(url)
           return [] unless response
 
-          JSON.parse(response.body)
-              .fetch("releases", [])
-              .flat_map { |release| extract_release_versions(release) }
+          fields = object_hash(T.cast(JSON.parse(response.body), Object), ".NET SDK channel")
+          array_value(
+            fields.fetch("releases", []),
+            ".NET SDK channel releases"
+          ).each_with_index.flat_map do |release, index|
+            extract_release_versions(release, ".NET SDK channel releases[#{index}]")
+          end
         rescue JSON::ParserError
           raise Dependabot::DependencyFileNotResolvable, "Invalid JSON response from #{url}"
         end
 
-        sig { params(release: T::Hash[String, T.untyped]).returns(T::Array[T::Hash[String, String]]) }
-        def extract_release_versions(release)
-          release_date = release["release-date"]
+        sig { params(release: Object, context: String).returns(T::Array[SdkRelease]) }
+        def extract_release_versions(release, context)
+          fields = object_hash(release, context)
+          release_date = fields["release-date"]
           return [] unless release_date
 
-          if release["sdks"].nil?
-            sdk_version = release.dig("sdk", "version")
-            return [] unless sdk_version
+          versions = sdk_versions(fields, context)
+          return [] if versions.empty?
 
-            [{ "version" => sdk_version, "release-date" => release_date }]
+          date = string_value(release_date, "#{context}.release-date")
+          versions.map { |version| SdkRelease.new(version: version, release_date: date) }
+        end
+
+        sig { params(fields: ObjectHash, context: String).returns(T::Array[String]) }
+        def sdk_versions(fields, context)
+          sdks = fields["sdks"]
+          if sdks.nil?
+            sdk = fields["sdk"]
+            return [] if sdk.nil?
+
+            legacy_version = object_hash(sdk, "#{context}.sdk")["version"]
+            legacy_version ? [string_value(legacy_version, "#{context}.sdk.version")] : []
           else
-            release["sdks"]&.filter_map do |sdk|
-              next unless sdk["version"]
+            array_value(sdks, "#{context}.sdks").each_with_index.filter_map do |sdk, index|
+              location = "#{context}.sdks[#{index}]"
+              version = object_hash(sdk, location)["version"]
 
-              { "version" => sdk["version"], "release-date" => release_date }
-            end || []
+              string_value(version, "#{location}.version") if version
+            end
           end
+        end
+
+        sig { params(value: Object, context: String).returns(ObjectHash) }
+        def object_hash(value, context)
+          raise TypeError, "#{context} must be an object" unless value.is_a?(Hash)
+
+          value.to_h do |raw_key, raw_value|
+            key = T.cast(raw_key, Object)
+            raise TypeError, "#{context} keys must be strings" unless key.is_a?(String)
+
+            [key, T.cast(raw_value, Object)]
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(T::Array[Object]) }
+        def array_value(value, context)
+          return [] if value == {}
+
+          raise TypeError, "#{context} must be an array" unless value.is_a?(Array)
+
+          value.map { |entry| T.cast(entry, Object) }
+        end
+
+        sig { params(value: Object, context: String).returns(String) }
+        def string_value(value, context)
+          return value if value.is_a?(String)
+
+          raise TypeError, "#{context} must be a string"
         end
 
         sig { params(url: String).returns(T.nilable(Excon::Response)) }

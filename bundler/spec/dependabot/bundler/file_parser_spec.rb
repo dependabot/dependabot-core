@@ -173,6 +173,31 @@ RSpec.describe Dependabot::Bundler::FileParser do
   describe "parse" do
     subject(:dependencies) { parser.parse }
 
+    context "when the gemspec reads its Ruby version from a YAML support file" do
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "example.gemspec",
+            content: <<~GEMSPEC
+              require "yaml"
+              ruby_version = YAML.load_file(".standard.yml")["ruby_version"]
+              Gem::Specification.new do |spec|
+                spec.name = "example"
+                spec.version = "1.0.0"
+                spec.required_ruby_version = ">= \#{ruby_version}.0"
+                spec.add_dependency "business", "~> 1.4"
+              end
+            GEMSPEC
+          ),
+          Dependabot::DependencyFile.new(name: ".standard.yml", content: "ruby_version: 2.6\n", support_file: true)
+        ]
+      end
+
+      it "parses the gemspec" do
+        expect(dependencies.map(&:name)).to include("business")
+      end
+    end
+
     context "with a version specified" do
       its(:length) { is_expected.to eq(2) }
 

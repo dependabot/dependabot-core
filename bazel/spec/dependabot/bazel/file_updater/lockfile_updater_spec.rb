@@ -78,6 +78,19 @@ RSpec.describe Dependabot::Bazel::FileUpdater::LockfileUpdater do
         updated_lockfile = lockfile_updater.updated_lockfile
         expect(updated_lockfile).to be_nil
       end
+
+      it "uses bazel mod deps to update the lockfile" do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do
+          File.write("MODULE.bazel.lock", new_lockfile_content)
+        end
+
+        lockfile_updater.updated_lockfile
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+          a_string_matching(/\A(?:bazelisk|bazel) mod deps --lockfile_mode=update\z/),
+          fingerprint: a_string_matching(/\A(?:bazelisk|bazel) mod deps --lockfile_mode=update\z/)
+        )
+      end
     end
 
     context "with a bzlmod project that needs a new lockfile" do

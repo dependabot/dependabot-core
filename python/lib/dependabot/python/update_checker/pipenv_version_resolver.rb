@@ -332,22 +332,29 @@ module Dependabot
         sig { params(pipfile_content: String).returns(String) }
         def update_python_requirement(pipfile_content)
           Python::FileUpdater::PipfilePreparer
-            .new(pipfile_content: pipfile_content)
+            .new(pipfile: pipfile_with_content(pipfile_content))
             .update_python_requirement(language_version_manager.python_major_minor)
         end
 
         sig { params(pipfile_content: String, parsed_file: String).returns(String) }
         def update_ssl_requirement(pipfile_content, parsed_file)
           Python::FileUpdater::PipfilePreparer
-            .new(pipfile_content: pipfile_content)
-            .update_ssl_requirement(parsed_file)
+            .new(pipfile: pipfile_with_content(pipfile_content))
+            .update_ssl_requirement(pipfile_with_content(parsed_file))
         end
 
         sig { params(pipfile_content: String).returns(String) }
         def add_private_sources(pipfile_content)
           Python::FileUpdater::PipfilePreparer
-            .new(pipfile_content: pipfile_content)
+            .new(pipfile: pipfile_with_content(pipfile_content))
             .replace_sources(credentials)
+        end
+
+        sig { params(content: String).returns(Dependabot::DependencyFile) }
+        def pipfile_with_content(content)
+          file = T.must(pipfile).dup
+          file.content = content
+          file
         end
 
         sig { params(command: String).returns(String) }

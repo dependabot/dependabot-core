@@ -39,28 +39,29 @@ module Bundler
     class Git < Path
       private
 
+      # Gemspecs from git sources are evaluated without Dependabot's own gems on the load path. $LOAD_PATH is
+      # process-global and Bundler evaluates git sources on worker threads, so swap it under Bundler's global lock and
+      # always restore it, even when evaluating a gemspec raises.
       def serialize_gemspecs_in(destination)
-        original_load_paths = $LOAD_PATH.dup
-        reduced_load_paths = original_load_paths
-                             .reject { |p| p.include?("/gems/") }
+        Bundler.rubygems.ext_lock.synchronize do
+          original_load_paths = $LOAD_PATH.dup
+          $LOAD_PATH.reject! { |p| p.include?("/gems/") }
 
-        $LOAD_PATH.shift until $LOAD_PATH.empty?
-        reduced_load_paths.each { |p| $LOAD_PATH << p }
+          destination = destination.expand_path(Bundler.root) if destination.relative?
+          Dir["#{destination}/#{@glob}"].each do |spec_path|
+            # Evaluate gemspecs and cache the result. Gemspecs
+            # in git might require git or other dependencies.
+            # The gemspecs we cache should already be evaluated.
+            spec = Bundler.load_gemspec(spec_path)
+            next unless spec
 
-        destination = destination.expand_path(Bundler.root) if destination.relative?
-        Dir["#{destination}/#{@glob}"].each do |spec_path|
-          # Evaluate gemspecs and cache the result. Gemspecs
-          # in git might require git or other dependencies.
-          # The gemspecs we cache should already be evaluated.
-          spec = Bundler.load_gemspec(spec_path)
-          next unless spec
-
-          spec.installed_by_version = Gem::VERSION
-          Bundler.rubygems.validate(spec)
-          File.binwrite(spec_path, spec.to_ruby)
+            spec.installed_by_version = Gem::VERSION
+            Bundler.rubygems.validate(spec)
+            File.binwrite(spec_path, spec.to_ruby)
+          end
+        ensure
+          $LOAD_PATH.replace(original_load_paths) if original_load_paths
         end
-        $LOAD_PATH.shift until $LOAD_PATH.empty?
-        original_load_paths.each { |p| $LOAD_PATH << p }
       end
     end
   end

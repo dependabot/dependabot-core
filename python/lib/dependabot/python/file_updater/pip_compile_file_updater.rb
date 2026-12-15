@@ -13,6 +13,7 @@ require "dependabot/python/language_version_manager"
 require "dependabot/python/native_helpers"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/authed_url_builder"
+require "dependabot/python/dependency_hashes"
 
 module Dependabot
   module Python
@@ -263,9 +264,9 @@ module Dependabot
           )
         end
 
-        sig { returns(T::Hash[String, T.untyped]) }
+        sig { returns(T::Hash[String, String]) }
         def python_env
-          env = {}
+          env = T.let({}, T::Hash[String, String])
 
           # Handle Apache Airflow 1.10.x installs
           if dependency_files.any? { |f| T.must(f.content).include?("apache-airflow") }
@@ -432,45 +433,40 @@ module Dependabot
             deps_to_augment_hashes_for(updated_content, original_content)
 
           updated_content_with_hashes = updated_content
-          deps_to_update.each do |mtch|
-            updated_string = mtch.to_s.sub(
+          deps_to_update.each do |entry|
+            updated_string = entry.text.sub(
               RequirementParser::HASHES,
               package_hashes_for(
-                name: mtch.named_captures.fetch("name"),
-                version: mtch.named_captures.fetch("version"),
-                algorithm: mtch.named_captures.fetch("algorithm")
-              ).sort.join(T.must(hash_separator(mtch.to_s)))
+                name: entry.name,
+                version: entry.version,
+                algorithm: entry.required_algorithm
+              ).sort.join(T.must(hash_separator(entry.text)))
             )
 
-            updated_content_with_hashes = updated_content_with_hashes
-                                          .gsub(mtch.to_s, updated_string)
+            updated_content_with_hashes = updated_content_with_hashes.gsub(entry.text, updated_string)
           end
           updated_content_with_hashes
         end
 
-        sig { params(updated_content: String, original_content: String).returns(T::Array[T.untyped]) }
+        sig do
+          params(updated_content: String, original_content: String)
+            .returns(T::Array[RequirementParser::CompiledRequirement])
+        end
         def deps_to_augment_hashes_for(updated_content, original_content)
-          regex = /^#{RequirementParser::INSTALL_REQ_WITH_REQUIREMENT}/o
+          updated = RequirementParser.compiled_requirements(updated_content)
+          original = RequirementParser.compiled_requirements(original_content)
+          new_deps = T.let([], T::Array[RequirementParser::CompiledRequirement])
+          changed_hashes_deps = T.let([], T::Array[RequirementParser::CompiledRequirement])
 
-          new_matches = []
-          updated_content.scan(regex) { new_matches << Regexp.last_match }
+          updated.each do |entry|
+            previous = original.find { |candidate| candidate.name == entry.name }
+            next new_deps << entry unless previous
 
-          old_matches = []
-          original_content.scan(regex) { old_matches << Regexp.last_match }
+            old_hashes = previous.hashes
+            next unless old_hashes
 
-          new_deps = []
-          changed_hashes_deps = []
-
-          new_matches.each do |mtch|
-            nm = mtch.named_captures["name"]
-            old_match = old_matches.find { |m| m.named_captures["name"] == nm }
-
-            next new_deps << mtch unless old_match
-            next unless old_match.named_captures["hashes"]
-
-            old_count = old_match.named_captures["hashes"].split("--hash").count
-            new_count = mtch.named_captures["hashes"].split("--hash").count
-            changed_hashes_deps << mtch if new_count < old_count
+            new_count = T.must(entry.hashes).split("--hash").count
+            changed_hashes_deps << entry if new_count < old_hashes.split("--hash").count
           end
 
           return [] if changed_hashes_deps.none?
@@ -500,10 +496,8 @@ module Dependabot
               # Skip this index if helper returned nil (can happen with unavailable registries)
               next if helper_result.nil?
 
-              native_helper_hashes = T.cast(
-                helper_result,
-                T::Array[T::Hash[String, String]]
-              ).map { |h| "--hash=#{algorithm}:#{h['hash']}" }
+              native_helper_hashes = DependencyHashes.from_helper_result(helper_result)
+                                                     .map { |hash| "--hash=#{algorithm}:#{hash}" }
 
               hashes.concat(native_helper_hashes)
             rescue SharedHelpers::HelperSubprocessFailed => e
@@ -633,19 +627,24 @@ module Dependabot
 
         sig { returns(T::Array[String]) }
         def pip_tools_config_options
-          return [] unless pip_tools_config_file&.content
+          file = pip_tools_config_file
+          return [] unless file&.content
 
-          config = parse_pip_tools_config
-          return [] unless config
+          parsed = T.cast(TomlRB.parse(T.must(file.content)), Object)
+          return [] unless parsed.is_a?(Hash)
 
-          options = []
-          options << "--allow-unsafe" if config["allow-unsafe"] == true
-          options << "--strip-extras" if config["strip-extras"] == true
+          config = T.cast(parsed["pip-tools"], Object)
+          return [] unless config.is_a?(Hash)
 
-          options.concat(resolver_option_from_config(config))
-          options.concat(unsafe_package_options_from_config(config))
+          options = T.let([], T::Array[String])
+          options << "--allow-unsafe" if T.cast(config["allow-unsafe"], Object) == true
+          options << "--strip-extras" if T.cast(config["strip-extras"], Object) == true
 
+          options.concat(resolver_option_from_config(T.cast(config["resolver"], Object)))
+          options.concat(unsafe_package_options_from_config(T.cast(config["unsafe-package"], Object)))
           options
+        rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
+          []
         end
 
         sig { params(existing_options: T::Array[String], option: String).returns(T::Boolean) }
@@ -658,31 +657,19 @@ module Dependabot
           false
         end
 
-        sig { params(config: T::Hash[String, T.untyped]).returns(T::Array[String]) }
-        def resolver_option_from_config(config)
-          resolver = config["resolver"]
+        sig { params(resolver: Object).returns(T::Array[String]) }
+        def resolver_option_from_config(resolver)
           return [] unless resolver.is_a?(String)
           return [] if resolver.empty?
 
           ["--resolver=#{resolver}"]
         end
 
-        sig { params(config: T::Hash[String, T.untyped]).returns(T::Array[String]) }
-        def unsafe_package_options_from_config(config)
-          Array(config["unsafe-package"])
-            .select { |package_name| package_name.is_a?(String) && !package_name.empty? }
-            .map { |package_name| "--unsafe-package=#{package_name}" }
-        end
-
-        sig { returns(T.nilable(T::Hash[String, T.untyped])) }
-        def parse_pip_tools_config
-          parsed = T.let(TomlRB.parse(T.must(pip_tools_config_file).content), T::Hash[String, T.untyped])
-          pip_tools_config = parsed["pip-tools"]
-          return unless pip_tools_config.is_a?(Hash)
-
-          pip_tools_config
-        rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
-          nil
+        sig { params(value: Object).returns(T::Array[String]) }
+        def unsafe_package_options_from_config(value)
+          Array(value).filter_map do |package_name|
+            "--unsafe-package=#{package_name}" if package_name.is_a?(String) && !package_name.empty?
+          end
         end
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }

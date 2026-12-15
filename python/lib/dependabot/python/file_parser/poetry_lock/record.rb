@@ -40,8 +40,30 @@ module Dependabot
             Package.new(
               name: PyprojectValueParser.string(object["name"], "Poetry lock package name"),
               version: version,
-              source_type: source_type
+              source_type: source_type,
+              dependency_names: dependency_names,
+              production: production
             )
+          end
+
+          # Lockfiles from Poetry 2 give the groups of each package, and lockfiles from Poetry 1.4 and earlier give a
+          # category. Lockfiles from Poetry 1.5 to 1.8 give neither, so we cannot tell if a package is in production.
+          sig { returns(T.nilable(T::Boolean)) }
+          def production
+            groups = object["groups"]
+            return groups.include?("main") if groups.is_a?(Array)
+            return groups == "main" if groups.is_a?(String)
+
+            category = object["category"]
+            category == "main" if category.is_a?(String)
+          end
+
+          sig { returns(T::Array[String]) }
+          def dependency_names
+            value = object["dependencies"]
+            return [] unless value.is_a?(Hash)
+
+            value.keys.grep(String)
           end
 
           sig { returns(T.nilable(String)) }

@@ -9,6 +9,7 @@ require "dependabot/python/file_updater"
 require "dependabot/shared_helpers"
 require "dependabot/python/native_helpers"
 require "dependabot/python/name_normaliser"
+require "dependabot/python/dependency_hashes"
 
 module Dependabot
   module Python
@@ -241,7 +242,11 @@ module Dependabot
               next
             end
 
-            return result.map { |h| "--hash=#{algorithm}:#{h['hash']}" } if result.is_a?(Array)
+            next if result.nil?
+
+            return DependencyHashes.from_helper_result(result).map do |hash|
+              "--hash=#{algorithm}:#{hash}"
+            end
           end
 
           raise Dependabot::DependencyFileNotResolvable, "Unable to find hashes for package #{name}"

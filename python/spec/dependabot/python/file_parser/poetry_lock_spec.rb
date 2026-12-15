@@ -19,6 +19,10 @@ RSpec.describe Dependabot::Python::FileParser::PoetryLock do
       name = "requests"
       version = "2.32.0"
 
+      [package.dependencies]
+      urllib3 = ">=1.21.1,<3"
+      PySocks = {version = ">=1.5.6,!=1.5.7", optional = true}
+
       [[package]]
       name = "local"
       version = "1.0.0"
@@ -28,13 +32,45 @@ RSpec.describe Dependabot::Python::FileParser::PoetryLock do
     TOML
   end
 
-  it "parses packages and source types" do
+  it "parses packages, source types and dependency names" do
     expect(lock.packages.map(&:to_h)).to eq(
       [
-        { name: "requests", version: "2.32.0", source_type: nil },
-        { name: "local", version: "1.0.0", source_type: "directory" }
+        {
+          name: "requests", version: "2.32.0", source_type: nil, dependency_names: %w(urllib3 PySocks), production: nil
+        },
+        { name: "local", version: "1.0.0", source_type: "directory", dependency_names: [], production: nil }
       ]
     )
+  end
+
+  context "when the lockfile gives the group of each package" do
+    let(:content) do
+      <<~TOML
+        [[package]]
+        name = "urllib3"
+        version = "1.26.20"
+        groups = ["main"]
+
+        [[package]]
+        name = "urllib3"
+        version = "2.8.0"
+        groups = ["dev"]
+
+        [[package]]
+        name = "requests"
+        version = "2.32.5"
+        category = "main"
+
+        [[package]]
+        name = "pytest"
+        version = "8.3.5"
+        category = "dev"
+      TOML
+    end
+
+    it "tells which packages are in production" do
+      expect(lock.packages.map(&:production)).to eq([true, false, true, false])
+    end
   end
 
   it "finds a package version by normalized name" do

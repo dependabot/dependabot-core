@@ -102,7 +102,9 @@ module Dependabot
 
       sig { params(dependency: Dependabot::Dependency, index: String).returns(String) }
       def metadata_fetch_url(dependency, index)
-        return "#{index}/#{dependency.name}" if index == CRATES_IO_API
+        # An empty `include` tells crates.io to skip versions, keywords, categories, badges and
+        # download stats, which we don't read and which make up most of the response.
+        return "#{index}/#{dependency.name}?include=" if index == CRATES_IO_API
 
         # Determine cargo's index file path for the dependency
         index = index.delete_prefix("sparse+")
