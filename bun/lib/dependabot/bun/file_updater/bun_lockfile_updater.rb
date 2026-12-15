@@ -87,6 +87,7 @@ module Dependabot
             which\sis\slisted\sin\sbun\.lock\sbut\snot\son\sdisk
           /x
         WORKSPACE_NOT_FOUND = /error: Workspace not found "(?<path>[^"]+)"/
+        WORKSPACE_FILTER_UNMATCHED = /error: No workspace packages matched the filter "(?<path>[^"]+)"/
 
         sig { params(bun_lock: Dependabot::DependencyFile).returns(String) }
         def run_bun_update(bun_lock:)
@@ -142,6 +143,7 @@ module Dependabot
 
           workspace_targets = package_files.filter_map do |file|
             next if file == root
+            next if outside_job_directory?(file)
             next unless package_json_declares?(file, dependency)
 
             workspace_filter(file)
@@ -151,6 +153,14 @@ module Dependabot
           return workspace_targets if !declared_at_root && workspace_targets.any?
 
           [nil, *workspace_targets]
+        end
+
+        # Bun only resolves workspaces inside the lockfile's root, so a manifest
+        # outside the job directory (e.g. "../packages/a/package.json") can't be
+        # targeted with --filter.
+        sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
+        def outside_job_directory?(file)
+          file.name.start_with?("../")
         end
 
         # Path-based --filter target for the workspace at +file+ (e.g.
@@ -251,6 +261,12 @@ module Dependabot
             raise Dependabot::DependencyFileNotResolvable,
                   "#{bun_lock.path} lists the workspace \"#{match[:name]}\" (#{match[:path]}), " \
                   "but it is not part of the repository. Every workspace in the lockfile must be present."
+          end
+
+          if (match = error_message.match(WORKSPACE_FILTER_UNMATCHED))
+            raise Dependabot::DependencyFileNotResolvable,
+                  "No workspace in #{bun_lock.path} matches \"#{match[:path]}\". " \
+                  "Every package.json being updated must be a workspace of the lockfile's root package.json."
           end
 
           return unless (match = error_message.match(WORKSPACE_NOT_FOUND))
