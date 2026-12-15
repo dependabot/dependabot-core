@@ -266,7 +266,7 @@ module Dependabot
         dependency_set = DependencySet.new
         workspace_config = YAML.safe_load(T.must(pnpm_workspace_yml&.content), aliases: true)
 
-        workspace_config["catalog"]&.each do |name, version|
+        default_catalog_entries(workspace_config["catalog"])&.each do |name, version|
           dep = build_dependency(
             file: T.must(pnpm_workspace_yml), type: "dependencies", name: name, requirement: version
           )
@@ -283,6 +283,19 @@ module Dependabot
         end
 
         dependency_set
+      end
+
+      # pnpm 12.24 added a grouped form of the default catalog, where the packages sit under `entries`
+      # and settings such as `unused` sit beside them. Without `entries`, every key is a package name.
+      sig { params(catalog: T.untyped).returns(T.untyped) }
+      def default_catalog_entries(catalog)
+        return catalog unless catalog.is_a?(Hash) && catalog.key?("entries")
+
+        entries = catalog["entries"]
+        return entries if entries.is_a?(Hash)
+
+        # `entries:` with no packages. A string value is a package named `entries` in a flat catalog.
+        entries.nil? ? {} : catalog
       end
 
       sig { returns(LockfileParser) }

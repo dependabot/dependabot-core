@@ -2196,6 +2196,56 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
         end
       end
 
+      context "with the grouped default catalog (`catalog.entries`)" do
+        let(:files) { project_dependency_files("pnpm/catalog_grouped_entries") }
+
+        it "reads the packages from `entries` and ignores the settings beside them" do
+          expect(top_level_dependencies.map(&:name)).to eq(%w(react-icons prettier express))
+        end
+
+        it "parses the dependency requirements" do
+          expect(top_level_dependencies.map(&:requirements)).to eq(
+            [
+              [{ requirement: "4.3.1", file: "pnpm-workspace.yaml", groups: ["dependencies"], source: nil }],
+              [{ requirement: "3.3.0", file: "pnpm-workspace.yaml", groups: ["dependencies"], source: nil }],
+              [{ requirement: "4.15.2", file: "pnpm-workspace.yaml", groups: ["dependencies"], source: nil }]
+            ]
+          )
+        end
+      end
+
+      context "with the grouped default catalog and an empty `entries`" do
+        let(:files) { project_dependency_files("pnpm/catalog_grouped_empty_entries") }
+
+        it "reads no packages from the catalog settings" do
+          expect(top_level_dependencies.map(&:name)).to eq(%w(react react-dom))
+        end
+      end
+
+      context "with a flat default catalog that has a package named `entries`" do
+        let(:files) { project_dependency_files("pnpm/catalog_flat_package_named_entries") }
+
+        it "treats every key as a package" do
+          expect(top_level_dependencies.map(&:name)).to eq(%w(entries prettier))
+        end
+      end
+
+      context "with a flat default catalog that has a package named `unused`" do
+        let(:files) { project_dependency_files("pnpm/catalog_flat_package_named_unused") }
+
+        it "treats every key as a package" do
+          expect(top_level_dependencies.map(&:name)).to eq(%w(unused prettier))
+        end
+      end
+
+      context "with the grouped default catalog and named catalogs" do
+        let(:files) { project_dependency_files("pnpm/catalog_grouped_entries_with_named_catalogs") }
+
+        it "reads both" do
+          expect(top_level_dependencies.map(&:name)).to eq(%w(prettier react react-dom))
+        end
+      end
+
       context "when a catalogued dependency also resolves to an older transitive version" do
         subject(:globals) { top_level_dependencies.find { |dep| dep.name == "globals" } }
 
