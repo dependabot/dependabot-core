@@ -38,20 +38,6 @@ module Dependabot
         manifests.empty? ? requirements_in_files : manifests
       end
 
-      sig { params(file: Dependabot::DependencyFile).returns(T.nilable(Dependabot::DependencyFile)) }
-      def unambiguous_manifest_for_lockfile(file)
-        return unless requirements_in_files.any? && file.name.end_with?(".txt")
-
-        header = compile_header(file)
-        return manifest_for_lockfile_name(file.name) unless header
-        return unless Shellwords.split(header).grep(/\.in\z/).one?
-
-        manifests = manifests_from_header(header, File.dirname(file.name))
-        manifests.first if manifests.one?
-      rescue ArgumentError
-        nil
-      end
-
       private
 
       sig { params(file: Dependabot::DependencyFile).returns(T::Array[Dependabot::DependencyFile]) }

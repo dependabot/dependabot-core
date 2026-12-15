@@ -466,9 +466,11 @@ module Dependabot
 
     sig { params(dependency: Dependabot::Dependency).returns(T::Array[Dependabot::SecurityAdvisory]) }
     def security_advisories_for(dependency)
+      normalise = T.must(name_normaliser)
+      name = normalise.call(dependency.name)
       relevant_advisories =
         security_advisories
-        .select { |adv| T.must(adv.dependency_name.casecmp(dependency.name)).zero? }
+        .select { |adv| normalise.call(adv.dependency_name).casecmp?(name) }
 
       requirement_class = Dependabot::Utils.requirement_class_for_package_manager(package_manager)
 

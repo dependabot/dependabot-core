@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "pathname"
@@ -12,7 +12,7 @@ module Dependabot
       extend T::Sig
 
       INCLUDE = /
-        \A[ \t]*(?<option>-c|-r|--constraint|--requirement)(?:[ \t]+|=)
+        \A[ \t]*(?<option>--(?:constraint|requirement)(?=[ \t=])|-[cr])[ \t]*=?[ \t]*
         (?:"(?<double>[^"]+)"|'(?<single>[^']+)'|(?<plain>[^ \t\r\n'"]+))
       /x
 
@@ -32,8 +32,7 @@ module Dependabot
 
       sig { params(paths: T::Array[String]).returns(T::Set[String]) }
       def constraints_in_scope(paths)
-        consumers = reachable(paths, @parents)
-        consumers | reachable(paths, @includes) | constraint_paths_from(consumers.to_a)
+        reachable(reachable(paths, @parents).to_a, @includes)
       end
 
       sig { returns(T::Set[String]) }

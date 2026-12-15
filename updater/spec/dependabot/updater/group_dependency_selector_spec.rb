@@ -276,7 +276,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
       end
 
       it "treats a peer with only historical advisories as a security companion" do
-        dependency = create_dependency("redis-client", "2.0.0", package_manager: "uv")
+        dependency = create_dependency("redis-client", "2.0.0", package_manager: "pip")
         advisory = double
         allow(advisory).to receive(:affects_version?) { |version| version == "1.0.0" }
         allow(job).to receive_messages(
@@ -356,7 +356,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
         end
 
         it "requires the vulnerability check after resolution" do
-          dependency = create_dependency("redis-client", "2.0.0", previous_version: revision, package_manager: "uv")
+          dependency = create_dependency("redis-client", "2.0.0", previous_version: revision, package_manager: "pip")
 
           expect(selector.eligible_for_group?(dependency, job: job, directory: "/api")).to be(false)
         end

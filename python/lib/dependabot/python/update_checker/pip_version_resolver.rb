@@ -205,7 +205,6 @@ module Dependabot
             security_advisories: T::Array[Dependabot::SecurityAdvisory],
             update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
             raise_on_ignored: T::Boolean,
-            regenerates_compiled_requirements: T::Boolean,
             dependency_group: T.nilable(Dependabot::DependencyGroup),
             grouped_dependency_ignored_versions: T::Hash[[String, String], T::Array[String]],
             grouped_dependency_security_advisories: T::Hash[[String, String], T::Array[Dependabot::SecurityAdvisory]],
@@ -221,7 +220,6 @@ module Dependabot
           security_advisories:,
           update_cooldown: nil,
           raise_on_ignored: false,
-          regenerates_compiled_requirements: false,
           dependency_group: nil,
           grouped_dependency_ignored_versions: {},
           grouped_dependency_security_advisories: {},
@@ -235,7 +233,6 @@ module Dependabot
           @security_advisories = security_advisories
           @update_cooldown = update_cooldown
           @raise_on_ignored = raise_on_ignored
-          @regenerates_compiled_requirements = regenerates_compiled_requirements
           @dependency_group = dependency_group
           @grouped_dependency_ignored_versions = grouped_dependency_ignored_versions
           @grouped_dependency_security_advisories = grouped_dependency_security_advisories
@@ -594,7 +591,6 @@ module Dependabot
             ignored_versions: @grouped_dependency_ignored_versions.fetch(group_peer_identity(peer), []),
             security_advisories: @grouped_dependency_security_advisories.fetch(group_peer_identity(peer), []),
             update_cooldown: @update_cooldown,
-            regenerates_compiled_requirements: @regenerates_compiled_requirements,
             dependency_group: @dependency_group,
             grouped_dependency_ignored_versions: @grouped_dependency_ignored_versions,
             grouped_dependency_security_advisories: @grouped_dependency_security_advisories,
@@ -674,8 +670,6 @@ module Dependabot
           ).returns(T::Boolean)
         end
         def compiled_consumer_references_constraints?(file, matcher, constraint_paths)
-          return false if @regenerates_compiled_requirements && matcher.unambiguous_manifest_for_lockfile(file)
-
           manifests = matcher.manifests_for_pip_compile_lockfile(file)
           return false if manifests.empty? || !compiled_file_includes_dependency?(file)
 

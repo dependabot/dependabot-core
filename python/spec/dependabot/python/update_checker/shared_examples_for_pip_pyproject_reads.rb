@@ -371,14 +371,40 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
     end
   end
 
+  context "when the configured group holds pydantic at 2.13.5" do
+    let(:lead_index) { 1 }
+    let(:available_core_versions) { ["2.49.0"] }
+    let(:grouped_dependencies) { [coupled_dependencies.fetch(1)] }
+    let(:dependency_files) do
+      [
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: "[project]\nname = \"example\"\nversion = \"0.1.0\"\ndependencies = [\"pydantic\"]\n"
+        ),
+        Dependabot::DependencyFile.new(
+          name: "constraints.txt",
+          content: "pydantic==2.13.5\n    # via example (pyproject.toml)\npydantic-core==2.46.5\n    # via pydantic\n"
+        )
+      ]
+    end
+
+    it "does not propose the incompatible pydantic-core bump" do
+      expect(checker.latest_version.to_s).to eq("2.49.0")
+      expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+      expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+    end
+  end
+
   context "when the peer pin is in an included constraints file" do
     let(:lead_index) { 1 }
     let(:group) { nil }
+    let(:include_directive) { "-c nested/peer-constraints.txt" }
+    let(:peer_pin_content) { "-c ../constraints.txt\npydantic==2.13.5\n" }
     let(:dependency_files) do
       [
         Dependabot::DependencyFile.new(
           name: "constraints.txt",
-          content: "-c nested/peer-constraints.txt\npydantic-core==2.46.5\n"
+          content: "#{include_directive}\npydantic-core==2.46.5\n"
         ),
         Dependabot::DependencyFile.new(
           name: "nested/peer-constraints.txt",
@@ -386,13 +412,22 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
         ),
         Dependabot::DependencyFile.new(
           name: "shared/pins.txt",
-          content: "-c ../constraints.txt\npydantic==2.13.5\n"
+          content: peer_pin_content
         )
       ]
     end
 
     it "blocks a peer update that violates the included package's exact requirement" do
       expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+    end
+
+    context "without whitespace before the short-option include path" do
+      let(:include_directive) { "-cnested/peer-constraints.txt" }
+      let(:peer_pin_content) { "pydantic==2.13.5\n" }
+
+      it "blocks the incompatible update" do
+        expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+      end
     end
   end
 
@@ -424,6 +459,14 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
       end
     end
 
+    context "with the peer pinned in a sibling requirements file" do
+      let(:parent_constraints) { super() + "-r pydantic-pins.txt\n" }
+
+      it "blocks the incompatible update" do
+        expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+      end
+    end
+
     it "does not consider the pin in an unrelated file" do
       expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
     end
@@ -433,37 +476,14 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
     let(:dependency_files) do
       super() + [
         Dependabot::DependencyFile.new(
-          name: "requirements.in", content: "-c constraints.txt\npydantic-core\n"
+          name: "requirements.in", content: "-cconstraints.txt\npydantic-core\n"
         ),
         Dependabot::DependencyFile.new(name: "requirements.txt", content: "pydantic-core==2.46.5\n")
       ]
     end
 
-    if package_manager == "uv"
-      it "includes the peer pin in the atomic update" do
-        expect(checker.can_update?(requirements_to_unlock: :all)).to be(true)
-        expect(checker.updated_dependencies(requirements_to_unlock: :all).to_h { |dep| [dep.name, dep.version] })
-          .to eq("pydantic" => "2.14.4", "pydantic-core" => "2.50.5")
-      end
-
-      context "when the compiled output has no known producer" do
-        let(:dependency_files) do
-          super().reject { |file| file.name == "requirements.txt" } + [
-            Dependabot::DependencyFile.new(
-              name: "prod-lock.txt",
-              content: "# uv pip compile --output-file=prod-lock.txt missing.in\npydantic-core==2.46.5\n"
-            )
-          ]
-        end
-
-        it "rejects the atomic update rather than leaving a stale compiled pin" do
-          expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
-        end
-      end
-    else
-      it "rejects the atomic update rather than leaving a stale compiled pin" do
-        expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
-      end
+    it "rejects the atomic update rather than leaving a stale compiled pin" do
+      expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
     end
   end
 

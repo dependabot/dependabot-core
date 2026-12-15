@@ -637,6 +637,30 @@ RSpec.describe Dependabot::Job do
     end
   end
 
+  describe "#security_advisories_for" do
+    let(:security_advisories) do
+      [
+        {
+          "dependency-name" => "Pydantic_Core",
+          "affected-versions" => ["< 2.49.0"],
+          "patched-versions" => [],
+          "unaffected-versions" => []
+        }
+      ]
+    end
+
+    it "finds advisories for equivalent package names" do
+      normalise = ->(name) { name.downcase.gsub(/[-_.]+/, "-") }
+      allow(Dependabot::Dependency).to receive(:name_normaliser_for_package_manager)
+        .with(package_manager).and_return(normalise)
+      dependency = Dependabot::Dependency.new(
+        name: "pydantic-core", version: "2.46.5", requirements: [], package_manager: package_manager
+      )
+
+      expect(job.security_advisories_for(dependency).map(&:dependency_name)).to eq(["pydantic-core"])
+    end
+  end
+
   describe "#security_fix?" do
     subject(:security_fix) { job.security_fix?(dependency) }
 

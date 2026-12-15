@@ -256,40 +256,6 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
           expect(resolver.resolvable_versions_with_full_unlock).to eq("sdk" => sdk_candidate)
         end
       end
-
-      context "when UV can regenerate the compiled consumer" do
-        let(:dependency) do
-          Dependabot::Dependency.new(
-            name: "sdk",
-            version: "1.0.0",
-            requirements: [{
-              file: "requirements/constraints.txt", requirement: "==1.0.0", groups: [], source: nil
-            }],
-            package_manager: "uv"
-          )
-        end
-        let(:resolver) do
-          described_class.new(
-            dependency: dependency,
-            dependency_files: dependency_files,
-            credentials: credentials,
-            ignored_versions: [],
-            security_advisories: security_advisories,
-            dependency_group: dependency_group,
-            grouped_dependencies: [dependency, peer],
-            regenerates_compiled_requirements: true
-          )
-        end
-
-        it "allows the full unlock" do
-          allow(resolver).to receive_messages(
-            full_unlock_candidate: sdk_candidate,
-            conflicting_group_pins: []
-          )
-
-          expect(resolver.resolvable_versions_with_full_unlock).to eq("sdk" => sdk_candidate)
-        end
-      end
     end
   end
 

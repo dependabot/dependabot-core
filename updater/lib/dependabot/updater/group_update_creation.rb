@@ -661,7 +661,7 @@ module Dependabot
         ).returns(T::Hash[Symbol, T.anything])
       end
       def group_update_checker_options(dependency_group, current_dependencies = nil)
-        return job.experiments unless %w(pip uv).include?(job.package_manager)
+        return job.experiments unless job.package_manager == "pip"
 
         grouped_dependencies = current_grouped_dependencies(dependency_group, current_dependencies)
         name_normaliser = T.must(Dependabot::Dependency.name_normaliser_for_package_manager(job.package_manager))
