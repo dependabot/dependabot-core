@@ -101,6 +101,11 @@ module Dependabot
         end
       end
 
+      sig { overridable.returns(T::Boolean) }
+      def group_update_types_use_resolved_versions?
+        false
+      end
+
       sig { params(requirements_to_unlock: T.nilable(Symbol)).returns(T::Boolean) }
       def can_update?(requirements_to_unlock:)
         # Can't update if all versions are being ignored

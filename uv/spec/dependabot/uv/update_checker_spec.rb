@@ -301,6 +301,22 @@ RSpec.describe Dependabot::Uv::UpdateChecker do
       end
     end
 
+    context "when a constraints pin is present in a compiled requirements file" do
+      let(:dependency_requirements) do
+        [{ file: "constraints.txt", requirement: "==#{dependency_version}", groups: [], source: nil }]
+      end
+      let(:dependency_files) do
+        pin = "#{dependency_name}==#{dependency_version}\n"
+        [
+          Dependabot::DependencyFile.new(name: "constraints.txt", content: pin),
+          Dependabot::DependencyFile.new(name: "requirements.in", content: "-r constraints.txt\n"),
+          Dependabot::DependencyFile.new(name: "requirements.txt", content: pin)
+        ]
+      end
+
+      it { is_expected.to be_nil }
+    end
+
     context "with a pip-compile file" do
       let(:dependency_files) { [manifest_file, generated_file] }
       let(:manifest_file) do

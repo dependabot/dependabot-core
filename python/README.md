@@ -12,6 +12,10 @@ pin, Dependabot attempts an atomic update of the coupled group members,
 respecting ignored versions, cooldowns and the group's update types.
 Incompatible individual updates remain blocked.
 
+Grouped updates of coupled pins are supported for pip, not uv. Both
+ecosystems skip constraints-pin updates that would leave a compiled
+requirements file stale.
+
 An isolated metadata failure for a constraints-only peer is logged and skipped.
 After repeated transport failures on the same host, Dependabot stops probing
 that host for optional peer metadata and skips updates it can no longer verify.

@@ -38,6 +38,13 @@ module Dependabot
         manifests.empty? ? requirements_in_files : manifests
       end
 
+      sig { params(filename: String, files: T::Array[DependencyFile]).returns(T::Array[DependencyFile]) }
+      def compiled_files_for_manifest(filename, files)
+        matches = files.select { |file| known_manifests_for_lockfile(file).any? { |input| input.name == filename } }
+        # Prefer explicitly configured outputs when choosing a single output to resolve.
+        matches.partition { |file| compile_header(file) }.flatten
+      end
+
       private
 
       sig { params(file: Dependabot::DependencyFile).returns(T::Array[Dependabot::DependencyFile]) }
@@ -47,7 +54,7 @@ module Dependabot
         header = compile_header(file)
         return [manifest_for_lockfile_name(file.name)].compact unless header
 
-        manifests_from_header(header, File.dirname(file.name))
+        manifests_from_header(header, file.name)
       end
 
       sig { returns(T::Array[DependencyFile]) }
@@ -60,14 +67,34 @@ module Dependabot
         file.content&.match(/^[ \t]*\#[^\r\n]*#{output_option}[^\r\n]*/)&.to_s
       end
 
-      sig { params(header: String, directory: String).returns(T::Array[Dependabot::DependencyFile]) }
-      def manifests_from_header(header, directory)
-        input_paths = Shellwords.split(header).grep(/\.in\z/).flat_map do |path|
-          [path, File.join(directory, path)].map { |input| Pathname.new(input).cleanpath.to_s }
+      sig { params(header: String, filename: String).returns(T::Array[Dependabot::DependencyFile]) }
+      def manifests_from_header(header, filename)
+        tokens = Shellwords.split(header)
+        output = output_path_from_header(tokens)
+        relative_output = !output.nil? && Pathname.new(output).cleanpath.to_s != filename
+        tokens.grep(/\.in\z/).filter_map do |path|
+          manifest_for_header_path(path, File.dirname(filename), relative_output)
         end
-        requirements_in_files.select { |file| input_paths.include?(file.name) }
       rescue ArgumentError
         []
+      end
+
+      sig { params(tokens: T::Array[String]).returns(T.nilable(String)) }
+      def output_path_from_header(tokens)
+        index = tokens.index("--output-file")
+        return tokens[index + 1] if index
+
+        tokens.find { |token| token.start_with?("--output-file=") }&.delete_prefix("--output-file=")
+      end
+
+      sig { params(path: String, directory: String, relative_output: T::Boolean).returns(T.nilable(DependencyFile)) }
+      def manifest_for_header_path(path, directory, relative_output)
+        root_path = Pathname.new(path)
+        paths = [root_path, Pathname.new(directory).join(root_path)]
+        paths.reverse! if relative_output
+        paths.filter_map do |input|
+          requirements_in_files.find { |file| file.name == input.cleanpath.to_s }
+        end.first
       end
 
       sig { params(lockfile_name: String).returns(T.nilable(Dependabot::DependencyFile)) }

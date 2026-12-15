@@ -17,6 +17,7 @@ require "dependabot/python/language_version_manager"
 require "dependabot/python/native_helpers"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/authed_url_builder"
+require "dependabot/python/pip_compile_file_matcher"
 
 module Dependabot
   module Python
@@ -453,21 +454,10 @@ module Dependabot
         # A single .in file may generate multiple .txt files with different --output-file options
         sig { params(filename: String).returns(T::Array[Dependabot::DependencyFile]) }
         def compiled_files_for_filename(filename)
-          # First, find all files that have an --output-file header referencing this input file
-          files_with_output_header = compiled_files.select do |f|
-            T.must(f.content).match?(output_file_regex(filename))
-          end
-
-          return files_with_output_header if files_with_output_header.any?
-
-          # Fall back to convention-based matching (input.in -> input.txt)
-          default_output = compiled_files.find { |f| f.name == filename.gsub(/\.in$/, ".txt") }
-          default_output ? [default_output] : []
-        end
-
-        sig { params(filename: String).returns(String) }
-        def output_file_regex(filename)
-          "--output-file[=\s]+.*\s#{Regexp.escape(filename)}\s*$"
+          @pip_compile_file_matcher ||= T.let(
+            PipCompileFileMatcher.new(pip_compile_files), T.nilable(PipCompileFileMatcher)
+          )
+          @pip_compile_file_matcher.compiled_files_for_manifest(filename, compiled_files)
         end
 
         sig { params(compiled_file: T.nilable(Dependabot::DependencyFile)).returns(T::Boolean) }

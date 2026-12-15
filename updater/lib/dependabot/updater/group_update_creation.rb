@@ -663,19 +663,31 @@ module Dependabot
       def group_update_checker_options(dependency_group, current_dependencies = nil)
         return job.experiments unless job.package_manager == "pip"
 
+        job.experiments.merge(
+          grouped_dependency_options: -> { grouped_dependency_options(dependency_group, current_dependencies) }
+        )
+      end
+
+      sig do
+        params(
+          dependency_group: Dependabot::DependencyGroup,
+          current_dependencies: T.nilable(T::Array[Dependabot::Dependency])
+        ).returns(T::Hash[Symbol, T.anything])
+      end
+      def grouped_dependency_options(dependency_group, current_dependencies)
         grouped_dependencies = current_grouped_dependencies(dependency_group, current_dependencies)
         name_normaliser = T.must(Dependabot::Dependency.name_normaliser_for_package_manager(job.package_manager))
         grouped_dependencies_with_policy = grouped_dependencies.to_h do |peer|
           [[peer.directory || job.source.directory || "/", name_normaliser.call(peer.name)], peer]
         end
 
-        job.experiments.merge(
+        {
           grouped_dependencies: grouped_dependencies,
           grouped_dependency_directory: job.source.directory || "/",
           grouped_dependency_ignored_versions: grouped_dependency_ignored_versions(grouped_dependencies_with_policy),
           grouped_dependency_security_advisories:
             grouped_dependency_security_advisories(grouped_dependencies_with_policy)
-        )
+        }
       end
 
       sig do

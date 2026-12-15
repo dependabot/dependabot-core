@@ -44,19 +44,23 @@ module Dependabot
         end
 
         sig do
-          params(language_version: T.nilable(T.any(String, Dependabot::Version)))
+          params(language_version: T.nilable(T.any(String, Dependabot::Version)), security_fix: T::Boolean)
             .returns(T.nilable(T::Array[Dependabot::Package::PackageRelease]))
         end
-        def eligible_releases(language_version: nil)
+        def eligible_releases(language_version: nil, security_fix: false)
           releases = available_versions
           return unless releases
 
           releases = filter_yanked_versions(releases)
           releases = filter_by_cooldown(releases)
           releases = filter_unsupported_versions(releases, language_version)
-          releases = filter_prerelease_versions(releases)
+          releases = filter_prerelease_versions(releases) unless security_fix
           releases = filter_ignored_versions(releases)
-          apply_post_fetch_latest_versions_filter(releases)
+          if security_fix
+            apply_post_fetch_lowest_security_fix_versions_filter(releases)
+          else
+            apply_post_fetch_latest_versions_filter(releases)
+          end
         end
       end
     end

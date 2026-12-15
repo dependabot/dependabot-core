@@ -103,6 +103,39 @@ RSpec.describe Dependabot::Python::FileUpdater::PipCompileFileUpdater do
         expect(updated_files.first.content).to include("# This file is autogen")
         expect(updated_files.first.content).not_to include("--hash=sha")
       end
+
+      context "with a directory-relative header for a lockfile-only dependency" do
+        let(:dependency_requirements) { [] }
+        let(:dependency_previous_requirements) { [] }
+        let(:generated_file) do
+          file = super()
+          file.content = file.content.gsub("requirements/test", "test")
+          file
+        end
+
+        before do
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+            .with("pyenv versions")
+            .and_return("  #{Dependabot::Python::Language::PRE_INSTALLED_HIGHEST_VERSION}")
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+            .with(/\Apyenv local /, any_args).and_return("")
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+            .with(/\Apyenv exec pip-compile /, any_args) do |command, **|
+            args = Shellwords.split(command)
+            next "" unless args.include?("--output-file=requirements/test-funky.txt")
+            next "" unless args.last == "requirements/test.in"
+
+            File.write("requirements/test-funky.txt", "attrs==18.1.0\n")
+            ""
+          end
+        end
+
+        it "regenerates the custom output" do
+          expect(updated_files.map(&:name)).to eq(["requirements/test-funky.txt"])
+          expect(updated_files.first.content).to include("attrs==18.1.0")
+        end
+      end
     end
 
     context "with multiple output files from a single input file" do

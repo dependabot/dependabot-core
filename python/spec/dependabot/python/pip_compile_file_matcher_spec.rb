@@ -90,4 +90,24 @@ RSpec.describe Dependabot::Python::PipCompileFileMatcher do
       )
     end
   end
+
+  describe "#compiled_files_for_manifest" do
+    let(:nested_manifest) { Dependabot::DependencyFile.new(name: "app/requirements.in", content: "requests\n") }
+    let(:requirements_in_files) { [requirements_in_file, nested_manifest] }
+
+    it "distinguishes repo-relative and directory-relative commands with identically named inputs" do
+      root_output = Dependabot::DependencyFile.new(
+        name: "app/root.txt",
+        content: "# pip-compile --output-file=app/root.txt requirements.in\n"
+      )
+      nested_output = Dependabot::DependencyFile.new(
+        name: "app/nested.txt",
+        content: "# pip-compile --output-file=./nested.txt requirements.in\n"
+      )
+      files = [root_output, nested_output]
+
+      expect(matcher.compiled_files_for_manifest(requirements_in_file.name, files)).to eq([root_output])
+      expect(matcher.compiled_files_for_manifest(nested_manifest.name, files)).to eq([nested_output])
+    end
+  end
 end

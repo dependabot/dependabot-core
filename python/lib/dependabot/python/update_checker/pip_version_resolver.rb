@@ -278,48 +278,21 @@ module Dependabot
 
         sig { returns(T.nilable(T::Hash[String, Dependabot::Version])) }
         def resolvable_versions_with_full_unlock
-          group = @dependency_group
-          return nil unless group && constraints_dependency?
-          return nil if constraints_dependency_has_compiled_consumer?
-
-          candidate = full_unlock_candidate
-          return nil unless candidate && group_candidate_allowed?(dependency, candidate)
+          return nil unless @dependency_group && constraints_dependency?
 
           name = NameNormaliser.normalise(dependency.name)
-          versions = T.let({ name => candidate }, T::Hash[String, Dependabot::Version])
-          resolvers = T.let({ name => self }, T::Hash[String, PipVersionResolver])
-          loop do
-            conflicts = conflicting_group_pins(resolvers: resolvers, versions: versions)
-            return nil unless conflicts
-            return versions if conflicts.empty?
-
-            conflicts.each do |peer_name, peer_version|
-              return nil unless add_group_peer?(
-                name: peer_name, version: peer_version, versions: versions, resolvers: resolvers
-              )
-            end
+          group_candidates(minimum_first: vulnerable_installed_version?).each do |candidate|
+            result = resolve_group_pins(resolvers: { name => self }, versions: { name => candidate })
+            return result if result
           end
+          nil
         end
 
-        sig do
-          params(
-            resolvers: T::Hash[String, PipVersionResolver],
-            versions: T::Hash[String, Dependabot::Version]
-          ).returns(T.nilable(Dependabot::Version))
-        end
-        def latest_group_candidate(resolvers:, versions:)
-          return nil if constraints_dependency_has_compiled_consumer?
-
-          requirements = resolvers.flat_map do |name, resolver|
-            entries = resolver.candidate_metadata_requirements(T.must(versions[name]))
-            return nil unless entries
-
-            entries.filter_map { |entry| parse_target_requirement(entry) }
+        sig { returns(T::Boolean) }
+        def constraints_dependency?
+          normalized_requirement_files.any? do |raw_file, normalized_file|
+            constraints_file_path?(raw_file: raw_file, normalized_file: normalized_file)
           end
-
-          releases = latest_version_finder.eligible_releases(language_version: language_version_manager.python_version)
-          candidate_versions = releases&.map(&:version)
-          latest_compatible_group_candidate(candidate_versions, requirements, versions)
         end
 
         sig { params(candidate: Dependabot::Version).returns(T.nilable(T::Array[String])) }
@@ -340,24 +313,21 @@ module Dependabot
 
         protected
 
-        sig { returns(T.nilable(Dependabot::Version)) }
-        def latest_candidate_version
-          latest_version_finder.latest_version(language_version: language_version_manager.python_version)
-        end
-
         sig do
-          params(candidate: Dependabot::Version, updated_versions: T::Hash[String, Dependabot::Version])
-            .returns(T.nilable(T::Array[[String, String]]))
+          params(
+            candidate: Dependabot::Version,
+            updated_versions: T::Hash[String, Dependabot::Version],
+            origin: T.nilable(PipVersionResolver)
+          ).returns(T.nilable(T::Array[[String, String]]))
         end
-        def conflicting_pins(candidate:, updated_versions: {})
-          return [] unless constraints_dependency?
+        def conflicting_pins(candidate:, updated_versions: {}, origin: nil)
+          return [] unless origin || constraints_dependency?
 
           pyproject_pins = pinned_pyproject_dependencies
           return nil if pyproject_pins.none? && pyproject_scope_ambiguous_for_constraints?
 
-          pinned_dependencies = (pyproject_pins + pinned_constraints_file_dependencies).uniq.map do |name, version|
-            [name, updated_versions.fetch(name, Python::Version.new(version)).to_s]
-          end
+          pyproject_pins |= origin.pinned_pyproject_dependencies if origin
+          pinned_dependencies = pins_for_candidate(pyproject_pins, updated_versions, origin)
           return [] if pinned_dependencies.none?
 
           conflicts = reverse_conflicting_pins(
@@ -369,22 +339,36 @@ module Dependabot
           candidate_conflicting_pins(candidate: candidate, pinned_dependencies: pinned_dependencies)
         end
 
-        private
-
         sig do
           params(
-            candidate_versions: T.nilable(T::Array[Dependabot::Version]),
-            requirements: T::Array[String],
-            versions: T::Hash[String, Dependabot::Version]
-          ).returns(T.nilable(Dependabot::Version))
+            pyproject_pins: T::Array[[String, String]],
+            updated_versions: T::Hash[String, Dependabot::Version],
+            origin: T.nilable(PipVersionResolver)
+          ).returns(T::Array[[String, String]])
         end
-        def latest_compatible_group_candidate(candidate_versions, requirements, versions)
-          candidate_versions&.sort&.reverse&.find do |version|
-            group_candidate_allowed?(dependency, version) &&
-              requirements_allow_version?(requirements, version) &&
-              candidate_compatible_with_selected_versions?(version, versions)
-          end
+        def pins_for_candidate(pyproject_pins, updated_versions, origin)
+          pins = pyproject_pins | pinned_constraints_file_dependencies
+          pins |= origin.pinned_constraints_file_dependencies if origin
+          pins |= updated_versions.map { |name, version| [name, version.to_s] }
+          own_name = NameNormaliser.normalise(dependency.name)
+          pins.filter_map do |name, version|
+            [name, updated_versions[name]&.to_s || version] unless name == own_name
+          end.uniq
         end
+
+        sig { params(minimum_first: T::Boolean).returns(T::Array[Dependabot::Version]) }
+        def group_candidates(minimum_first: false)
+          return [] unless plain_requirements_peer?(dependency)
+          return [] if requirement_pin_has_compiled_consumer?
+
+          releases = latest_version_finder.eligible_releases(
+            language_version: language_version_manager.python_version, security_fix: minimum_first
+          )
+          versions = Array(releases).map(&:version).select { |version| group_candidate_allowed?(dependency, version) }
+          minimum_first ? versions.sort : versions.sort.reverse
+        end
+
+        private
 
         sig { void }
         def initialize_caches
@@ -398,16 +382,10 @@ module Dependabot
           @requirement_file_directories = T.let(nil, T.nilable(T::Array[String]))
         end
 
-        sig { returns(T.nilable(Dependabot::Version)) }
-        def full_unlock_candidate
+        sig { returns(T::Boolean) }
+        def vulnerable_installed_version?
           installed_version = dependency.version
-          vulnerable_installed_version =
-            installed_version && security_advisories.any? { |advisory| advisory.affects_version?(installed_version) }
-          return latest_candidate_version unless vulnerable_installed_version
-
-          latest_version_finder.lowest_security_fix_version(
-            language_version: language_version_manager.python_version
-          ) || latest_candidate_version
+          !!installed_version && security_advisories.any? { |advisory| advisory.affects_version?(installed_version) }
         end
 
         sig do
@@ -418,7 +396,9 @@ module Dependabot
         end
         def conflicting_group_pins(resolvers:, versions:)
           resolvers.flat_map do |name, resolver|
-            conflicts = resolver.conflicting_pins(candidate: T.must(versions[name]), updated_versions: versions)
+            conflicts = resolver.conflicting_pins(
+              candidate: T.must(versions[name]), updated_versions: versions, origin: self
+            )
             return nil unless conflicts
 
             conflicts
@@ -427,28 +407,36 @@ module Dependabot
 
         sig do
           params(
-            name: String,
-            version: String,
             versions: T::Hash[String, Dependabot::Version],
             resolvers: T::Hash[String, PipVersionResolver]
-          ).returns(T::Boolean)
+          ).returns(T.nilable(T::Hash[String, Dependabot::Version]))
         end
-        def add_group_peer?(name:, version:, versions:, resolvers:)
-          return false if versions.key?(name)
+        def resolve_group_pins(versions:, resolvers:)
+          conflicts = conflicting_group_pins(resolvers: resolvers, versions: versions)
+          return nil unless conflicts
+          return versions if conflicts.empty?
+          return nil if conflicts.any? { |name, _| versions.key?(name) }
 
+          name, version = T.must(conflicts.first)
+          peer_resolver = group_peer_resolver(name, version)
+          return nil unless peer_resolver
+
+          peer_resolver.group_candidates.each do |candidate|
+            result = resolve_group_pins(
+              versions: versions.merge(name => candidate), resolvers: resolvers.merge(name => peer_resolver)
+            )
+            return result if result
+          end
+          nil
+        end
+
+        sig { params(name: String, version: String).returns(T.nilable(PipVersionResolver)) }
+        def group_peer_resolver(name, version)
           peer = @grouped_dependencies.find do |dep|
             NameNormaliser.normalise(dep.name) == name &&
               dep.version == version && dep.directory == dependency.directory
           end
-          return false unless peer
-
-          peer_resolver = resolver_for_group_peer(peer)
-          candidate = peer_resolver.latest_group_candidate(resolvers: resolvers, versions: versions)
-          return false unless candidate
-
-          versions[name] = candidate
-          resolvers[name] = peer_resolver
-          true
+          resolver_for_group_peer(peer) if peer
         end
 
         sig do
@@ -548,24 +536,6 @@ module Dependabot
         end
 
         sig do
-          params(
-            candidate: Dependabot::Version,
-            versions: T::Hash[String, Dependabot::Version]
-          ).returns(T::Boolean)
-        end
-        def candidate_compatible_with_selected_versions?(candidate, versions)
-          requirements = candidate_metadata_requirements(candidate)
-          return false unless requirements
-
-          versions.all? do |name, version|
-            peer_requirements = requirements.filter_map do |entry|
-              parse_target_requirement(entry, target_name: name)
-            end
-            requirements_allow_version?(peer_requirements, version)
-          end
-        end
-
-        sig do
           params(candidate: Dependabot::Version, pinned_dependencies: T::Array[[String, String]])
             .returns(T.nilable(T::Array[[String, String]]))
         end
@@ -606,7 +576,6 @@ module Dependabot
 
         sig { params(peer: Dependabot::Dependency, candidate: Dependabot::Version).returns(T::Boolean) }
         def group_candidate_allowed?(peer, candidate)
-          return false unless plain_requirements_peer?(peer)
           return false unless peer.version && candidate > Python::Version.new(peer.version)
           return false if security_advisories.any? { |advisory| advisory.affects_version?(candidate) }
 
@@ -629,7 +598,7 @@ module Dependabot
         sig { params(peer: Dependabot::Dependency).returns(T::Boolean) }
         def plain_requirements_peer?(peer)
           unsupported_filenames = %w(Pipfile pyproject.toml)
-          peer.requirements.all? do |req|
+          peer.requirements.any? && peer.requirements.all? do |req|
             file = req.file
             file && !file.end_with?(".in", ".lock") && !unsupported_filenames.include?(File.basename(file))
           end
@@ -641,24 +610,18 @@ module Dependabot
         end
 
         sig { returns(T::Boolean) }
-        def constraints_dependency?
-          normalized_requirement_files.any? do |raw_file, normalized_file|
-            constraints_file_path?(raw_file: raw_file, normalized_file: normalized_file)
-          end
+        def constraints_dependency_has_compiled_consumer?
+          constraints_dependency? && requirement_pin_has_compiled_consumer?
         end
 
         sig { returns(T::Boolean) }
-        def constraints_dependency_has_compiled_consumer?
-          return false unless constraints_dependency?
-
-          constraint_paths = normalized_requirement_files.filter_map do |raw_file, normalized_file|
-            normalized_file if constraints_file_path?(raw_file: raw_file, normalized_file: normalized_file)
-          end
+        def requirement_pin_has_compiled_consumer?
+          requirement_paths = normalized_requirement_files.map(&:last)
           manifests = dependency_files.select { |file| file.name.end_with?(".in") }
           matcher = PipCompileFileMatcher.new(manifests)
 
           dependency_files.any? do |file|
-            compiled_consumer_references_constraints?(file, matcher, constraint_paths)
+            compiled_consumer_references_pin?(file, matcher, requirement_paths)
           end
         end
 
@@ -666,15 +629,15 @@ module Dependabot
           params(
             file: Dependabot::DependencyFile,
             matcher: PipCompileFileMatcher,
-            constraint_paths: T::Array[String]
+            requirement_paths: T::Array[String]
           ).returns(T::Boolean)
         end
-        def compiled_consumer_references_constraints?(file, matcher, constraint_paths)
+        def compiled_consumer_references_pin?(file, matcher, requirement_paths)
           manifests = matcher.manifests_for_pip_compile_lockfile(file)
           return false if manifests.empty? || !compiled_file_includes_dependency?(file)
 
           paths = manifests.map { |manifest| normalize_path(manifest.name) }
-          requirements_include_graph.constraint_paths_from(paths).intersect?(constraint_paths)
+          requirements_include_graph.included_paths_from(paths).intersect?(requirement_paths)
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
@@ -711,6 +674,8 @@ module Dependabot
           end
         end
 
+        protected
+
         sig { returns(T::Array[[String, String]]) }
         def pinned_pyproject_dependencies
           pyprojects = relevant_pyproject_files_for_dependency
@@ -719,13 +684,6 @@ module Dependabot
           pyprojects.flat_map do |pyproject|
             pinned_pyproject_dependencies_for(pyproject)
           end.uniq
-        end
-
-        sig { params(pyproject: Dependabot::DependencyFile).returns(T::Array[[String, String]]) }
-        def pinned_pyproject_dependencies_for(pyproject)
-          pyproject_document_for(pyproject).pip_dependencies.filter_map do |entry|
-            exact_pin_from(entry)
-          end
         end
 
         # A pin can live in the declaring file or elsewhere in its consumers' constraints.
@@ -737,6 +695,15 @@ module Dependabot
           paths_in_scope = requirements_include_graph.constraints_in_scope(constraint_paths)
           dependency_files.flat_map do |file|
             paths_in_scope.include?(normalize_path(file.name)) ? pinned_dependencies_from_constraint_file(file) : []
+          end
+        end
+
+        private
+
+        sig { params(pyproject: Dependabot::DependencyFile).returns(T::Array[[String, String]]) }
+        def pinned_pyproject_dependencies_for(pyproject)
+          pyproject_document_for(pyproject).pip_dependencies.filter_map do |entry|
+            exact_pin_from(entry)
           end
         end
 

@@ -195,8 +195,9 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     it "passes each grouped peer's ignore conditions without dropping experiments" do
       result = test_instance.update_checker_for(dependencies.first, [], group, raise_on_ignored: false)
 
-      expect(result.options).to eq(
-        existing_experiment: true,
+      expect(result.options[:existing_experiment]).to be(true)
+      expect(job).not_to have_received(:ignore_conditions_for).with(dependencies.last)
+      expect(result.options.fetch(:grouped_dependency_options).call).to eq(
         grouped_dependencies: dependencies,
         grouped_dependency_directory: "/",
         grouped_dependency_ignored_versions: { ["/", "dep1"] => [], ["/", "dep2"] => [">= 3"] },
@@ -217,7 +218,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         current_dependencies: dependencies
       )
 
-      expect(result.options[:grouped_dependencies]).to eq([dependencies.first])
+      expect(result.options.fetch(:grouped_dependency_options).call[:grouped_dependencies]).to eq([dependencies.first])
     end
 
     it "does not pass peers claimed by a more-specific group to the resolver" do
@@ -245,7 +246,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         current_dependencies: dependencies
       )
 
-      expect(result.options[:grouped_dependencies]).to eq([dependencies.first])
+      expect(result.options.fetch(:grouped_dependency_options).call[:grouped_dependencies]).to eq([dependencies.first])
     end
 
     it "keeps same-named peers' policies distinct and includes permitted security peers" do
@@ -308,7 +309,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         raise_on_ignored: false,
         current_dependencies: [lead, peer_one, peer_two, excluded_peer]
       )
-      options = result.options
+      options = result.options.fetch(:grouped_dependency_options).call
 
       expect(options[:grouped_dependencies]).to eq([lead, peer_one, peer_two])
       expect(options[:grouped_dependency_ignored_versions]).to eq(
@@ -1333,6 +1334,43 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         expect(error_handler).to have_received(:handle_dependency_error)
           .with(hash_including(error: an_instance_of(Dependabot::AllVersionsIgnored)))
       end
+    end
+  end
+
+  describe "#compile_updates_for with coupled pip security updates" do
+    let(:dependency) { Dependabot::Dependency.new(name: "core", version: "1.0.0", requirements: [], package_manager: "pip") }
+    let(:updates) do
+      %w(core sdk).map do |name|
+        Dependabot::Dependency.new(
+          name: name, version: "1.0.1", previous_version: "1.0.0", requirements: [], package_manager: "pip"
+        )
+      end
+    end
+    let(:group) do
+      Dependabot::DependencyGroup.new(name: "patches", rules: { "patterns" => ["*"], "update-types" => ["patch"] })
+    end
+
+    before do
+      allow(Dependabot::Utils).to receive(:version_class_for_package_manager).with("pip").and_return(Dependabot::Version)
+      allow(job).to receive(:package_manager).and_return("pip")
+      allow(test_instance).to receive_messages(
+        update_checker_for: checker,
+        raise_on_ignored?: false,
+        log_checking_for_update: nil,
+        all_versions_ignored?: false,
+        requirements_to_unlock: :all,
+        log_requirements_for_update: nil
+      )
+      allow(checker).to receive_messages(
+        up_to_date?: false,
+        group_update_types_use_resolved_versions?: true,
+        latest_version: "2.0.0",
+        updated_dependencies: updates
+      )
+    end
+
+    it "groups a patch security fix and its companion even when the latest release is a major update" do
+      expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq(updates)
     end
   end
 

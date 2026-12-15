@@ -115,6 +115,14 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
   end
 
   describe "#resolvable_versions_with_full_unlock" do
+    let(:dependency_files) do
+      [
+        Dependabot::DependencyFile.new(name: "constraints.txt", content: "sdk==1.0.0\n"),
+        Dependabot::DependencyFile.new(
+          name: "requirements.txt", content: "-c constraints.txt\ncore==1.0.0\nfixed==1.0.0\n"
+        )
+      ]
+    end
     let(:dependency_group) do
       Dependabot::DependencyGroup.new(name: "python", rules: { "patterns" => ["*"] })
     end
@@ -126,11 +134,12 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         package_manager: "pip"
       )
     end
+    let(:peer_requirements) { [{ file: "requirements.txt", requirement: "==1.0.0", groups: [], source: nil }] }
     let(:peer) do
       Dependabot::Dependency.new(
         name: "core",
         version: "1.0.0",
-        requirements: [{ file: "constraints.txt", requirement: "==1.0.0", groups: [], source: nil }],
+        requirements: peer_requirements,
         package_manager: "pip"
       )
     end
@@ -156,6 +165,10 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
     let(:sdk_candidate) { Dependabot::Python::Version.new("2.0.0") }
     let(:core_candidate) { Dependabot::Python::Version.new("1.5.0") }
+    let(:sdk_candidates) { [sdk_candidate] }
+    let(:core_candidates) { [core_candidate] }
+    let(:sdk_requirements) { { sdk_candidate => ["core>=1.5"] } }
+    let(:core_requirements) { { core_candidate => ["sdk>=2", "fixed==1"] } }
     let(:peer_resolver) do
       described_class.new(
         dependency: peer,
@@ -168,40 +181,55 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       )
     end
 
-    it "does not apply the lead dependency's advisories to its peer candidate" do
-      allow(resolver).to receive_messages(constraints_dependency?: true, full_unlock_candidate: sdk_candidate)
-      allow(resolver).to receive(:conflicting_group_pins).and_return([["core", "1.0.0"]], [])
+    before do
+      %w(sdk core fixed).each do |name|
+        stub_request(:get, "https://pypi.org/pypi/#{name}/1.0.0/json/")
+          .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      end
+      { "sdk" => sdk_requirements, "core" => core_requirements }.each do |name, requirements|
+        requirements.each do |version, entries|
+          stub_request(:get, "https://pypi.org/pypi/#{name}/#{version}/json/")
+            .to_return(status: 200, body: { info: { requires_dist: entries } }.to_json)
+        end
+      end
+      { resolver => sdk_candidates, peer_resolver => core_candidates }.each do |candidate_resolver, versions|
+        allow(candidate_resolver).to receive(:latest_version_finder)
+          .and_return(double(eligible_releases: versions.map { |version| double(version: version) }))
+      end
       allow(resolver).to receive(:resolver_for_group_peer).with(peer).and_return(peer_resolver)
-      allow(peer_resolver).to receive(:latest_group_candidate).and_return(core_candidate)
-
-      expect(resolver.resolvable_versions_with_full_unlock).to eq(
-        "sdk" => sdk_candidate,
-        "core" => core_candidate
-      )
     end
 
-    it "tries a lower peer release when the newest candidate conflicts with a selected dependency" do
-      sdk_candidate = Dependabot::Python::Version.new("2.0.0")
-      core_three = Dependabot::Python::Version.new("3.0.0")
-      core_two = Dependabot::Python::Version.new("2.0.0")
-      allow(resolver).to receive(:candidate_metadata_requirements)
-        .with(sdk_candidate).and_return(["core>=2"])
-      allow(peer_resolver).to receive(:candidate_metadata_requirements) do |candidate|
-        candidate == core_three ? ["sdk>=3"] : ["sdk>=2"]
-      end
-      allow(peer_resolver).to receive_messages(
-        language_version_manager: double(python_version: "3.11"),
-        latest_version_finder: double(
-          eligible_releases: [double(version: core_three), double(version: core_two)]
-        )
-      )
+    it "does not apply the lead dependency's advisories to its peer candidate" do
+      expect(resolver.resolvable_versions_with_full_unlock).to eq("sdk" => sdk_candidate, "core" => core_candidate)
+    end
 
-      expect(
-        peer_resolver.latest_group_candidate(
-          resolvers: { "sdk" => resolver },
-          versions: { "sdk" => sdk_candidate }
-        )
-      ).to eq(core_two)
+    context "when the newest peer release conflicts with an out-of-group pin in the consuming file" do
+      let(:incompatible_core) { Dependabot::Python::Version.new("3.0.0") }
+      let(:core_candidates) { [incompatible_core, core_candidate] }
+      let(:core_requirements) { super().merge(incompatible_core => ["fixed>=2"]) }
+
+      it "selects a lower peer release compatible with the lead's pin scope" do
+        expect(resolver.resolvable_versions_with_full_unlock).to eq("sdk" => sdk_candidate, "core" => core_candidate)
+      end
+    end
+
+    context "when only a later safe lead release has a compatible peer release" do
+      let(:later_sdk) { Dependabot::Python::Version.new("3.0.0") }
+      let(:sdk_candidates) { [sdk_candidate, later_sdk] }
+      let(:sdk_requirements) { super().merge(later_sdk => ["core>=1.5"]) }
+      let(:core_requirements) { { core_candidate => ["sdk>=3"] } }
+
+      it "tries the later safe release after the minimum fix fails" do
+        expect(resolver.resolvable_versions_with_full_unlock).to eq("sdk" => later_sdk, "core" => core_candidate)
+      end
+    end
+
+    context "when the peer comes only from a compiled output" do
+      let(:peer_requirements) { [] }
+
+      it "rejects the update instead of returning a peer with no editable requirements" do
+        expect(resolver.resolvable_versions_with_full_unlock).to be_nil
+      end
     end
 
     context "when the constraints pin feeds a pip-compile consumer" do
@@ -225,7 +253,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       let(:requirements_in) do
         Dependabot::DependencyFile.new(
           name: "requirements/test.in",
-          content: "-c constraints.txt\n"
+          content: "-r constraints.txt\n"
         )
       end
       let(:compiled_requirements) do
@@ -248,11 +276,6 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         end
 
         it "allows the full unlock" do
-          allow(resolver).to receive_messages(
-            full_unlock_candidate: sdk_candidate,
-            conflicting_group_pins: []
-          )
-
           expect(resolver.resolvable_versions_with_full_unlock).to eq("sdk" => sdk_candidate)
         end
       end

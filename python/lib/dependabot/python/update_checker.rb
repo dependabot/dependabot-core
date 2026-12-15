@@ -131,6 +131,11 @@ module Dependabot
         library? ? RequirementsUpdateStrategy::WidenRanges : RequirementsUpdateStrategy::BumpVersions
       end
 
+      sig { override.returns(T::Boolean) }
+      def group_update_types_use_resolved_versions?
+        resolver_type == :requirements && pip_version_resolver.constraints_dependency?
+      end
+
       private
 
       sig { returns(T::Boolean) }
@@ -209,9 +214,9 @@ module Dependabot
       sig { returns(T::Array[Dependabot::Dependency]) }
       def build_full_unlock_updates
         group = dependency_group
-        return [] unless group && resolver_type == :requirements
+        return [] unless group && group_update_types_use_resolved_versions?
 
-        versions = pip_version_resolver.resolvable_versions_with_full_unlock
+        versions = build_pip_version_resolver(full_unlock_options).resolvable_versions_with_full_unlock
         return [] unless versions
 
         updates = versions.filter_map { |name, version| full_unlock_update_for(name, version) }
@@ -232,6 +237,7 @@ module Dependabot
           update_strategy: requirements_update_strategy,
           has_lockfile: false
         ).updated_requirements
+        return if requirements == original.requirements
         return if requirements.any? { |req| req.requirement == :unfixable }
 
         Dependency.new(
@@ -365,38 +371,49 @@ module Dependabot
 
       sig { returns(PipVersionResolver) }
       def pip_version_resolver
-        @pip_version_resolver ||= T.let(
-          PipVersionResolver.new(
-            dependency: dependency,
-            dependency_files: dependency_files,
-            credentials: credentials,
-            ignored_versions: ignored_versions,
-            update_cooldown: @update_cooldown,
-            raise_on_ignored: @raise_on_ignored,
-            security_advisories: security_advisories,
-            dependency_group: dependency_group,
-            grouped_dependency_ignored_versions: T.cast(
-              options.fetch(:grouped_dependency_ignored_versions, {}),
-              T::Hash[[String, String], T::Array[String]]
-            ),
-            grouped_dependency_security_advisories: T.cast(
-              options.fetch(:grouped_dependency_security_advisories, {}),
-              T::Hash[[String, String], T::Array[Dependabot::SecurityAdvisory]]
-            ),
-            grouped_dependency_directory: T.cast(
-              options.fetch(:grouped_dependency_directory, dependency.directory),
-              T.nilable(String)
-            ),
-            grouped_dependencies: full_unlock_group_dependencies
+        @pip_version_resolver ||= T.let(build_pip_version_resolver({}), T.nilable(PipVersionResolver))
+      end
+
+      sig { params(group_options: T::Hash[Symbol, T.anything]).returns(PipVersionResolver) }
+      def build_pip_version_resolver(group_options)
+        PipVersionResolver.new(
+          dependency: dependency,
+          dependency_files: dependency_files,
+          credentials: credentials,
+          ignored_versions: ignored_versions,
+          update_cooldown: @update_cooldown,
+          raise_on_ignored: @raise_on_ignored,
+          security_advisories: security_advisories,
+          dependency_group: dependency_group,
+          grouped_dependency_ignored_versions: T.cast(
+            group_options.fetch(:grouped_dependency_ignored_versions, {}),
+            T::Hash[[String, String], T::Array[String]]
           ),
-          T.nilable(PipVersionResolver)
+          grouped_dependency_security_advisories: T.cast(
+            group_options.fetch(:grouped_dependency_security_advisories, {}),
+            T::Hash[[String, String], T::Array[Dependabot::SecurityAdvisory]]
+          ),
+          grouped_dependency_directory: T.cast(
+            group_options.fetch(:grouped_dependency_directory, dependency.directory),
+            T.nilable(String)
+          ),
+          grouped_dependencies: T.cast(group_options[:grouped_dependencies], T.nilable(T::Array[Dependabot::Dependency]))
+        )
+      end
+
+      sig { returns(T::Hash[Symbol, T.anything]) }
+      def full_unlock_options
+        @full_unlock_options ||= T.let(
+          T.cast(options[:grouped_dependency_options], T.nilable(T.proc.returns(T::Hash[Symbol, T.anything])))&.call ||
+            options,
+          T.nilable(T::Hash[Symbol, T.anything])
         )
       end
 
       sig { returns(T::Array[Dependabot::Dependency]) }
       def full_unlock_group_dependencies
         T.cast(
-          options.fetch(:grouped_dependencies, dependency_group&.dependencies || [dependency]),
+          full_unlock_options.fetch(:grouped_dependencies, dependency_group&.dependencies || [dependency]),
           T::Array[Dependabot::Dependency]
         )
       end

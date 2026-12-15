@@ -48,13 +48,12 @@ module Dependabot
           return cargo_allow_grouping?(group, dependency, checker, requirements_to_unlock)
         end
 
+        latest_version = version_for_grouping(checker, &requirements_to_unlock)
         version_class = Dependabot::Utils.version_class_for_package_manager(job.package_manager)
-        unless version_class.correct?(dependency.version.to_s) && version_class.correct?(checker.latest_version)
-          return false
-        end
+        return false unless version_class.correct?(dependency.version.to_s) && version_class.correct?(latest_version)
 
         version = version_class.new(dependency.version.to_s)
-        latest_version = version_class.new(checker.latest_version)
+        latest_version = version_class.new(latest_version)
 
         # Not every version class implements .major, .minor, .patch so we calculate it here from the segments
         latest = semver_segments(latest_version)
@@ -75,6 +74,22 @@ module Dependabot
 
       sig { returns(Dependabot::Job) }
       attr_reader :job
+
+      sig do
+        params(checker: Dependabot::UpdateCheckers::Base, requirements_to_unlock: T.proc.returns(Symbol))
+          .returns(T.nilable(T.any(String, Gem::Version)))
+      end
+      def version_for_grouping(checker, &requirements_to_unlock)
+        if job.package_manager == "pip" && checker.group_update_types_use_resolved_versions?
+          unlock = yield
+          if unlock != :update_not_possible
+            version = checker.updated_dependencies(requirements_to_unlock: unlock).first&.version
+            return version if version
+          end
+        end
+
+        checker.latest_version
+      end
 
       sig do
         params(

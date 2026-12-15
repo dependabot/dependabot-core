@@ -25,9 +25,8 @@ module Dependabot
       end
 
       sig { params(paths: T::Array[String]).returns(T::Set[String]) }
-      def constraint_paths_from(paths)
-        included_constraints = reachable(paths, @includes).flat_map { |path| @constraints.fetch(path, []) }
-        reachable(included_constraints, @includes)
+      def included_paths_from(paths)
+        reachable(paths, @includes)
       end
 
       sig { params(paths: T::Array[String]).returns(T::Set[String]) }
