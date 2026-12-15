@@ -40,6 +40,7 @@ module Dependabot
         end
 
         PLATFORM_MARKER = /\b(?:os_name|sys_platform|platform_\w+|implementation_(?:name|version))\b/
+        REQUIREMENT_NAME_WITH_EXTRAS = /\A#{RequirementParser::NAME_WITH_EXTRAS}/
         MetadataCache = T.type_alias { T::Hash[[String, String, String, String], T.nilable(T::Array[String])] }
         MAX_OPTIONAL_METADATA_FAILURES = 3
 
@@ -322,11 +323,35 @@ module Dependabot
           updates = T.let({ normalised_dependency_name => candidate }, T::Hash[String, Dependabot::Version])
           peers.each { |peer| updates[peer.name] = Python::Version.new(peer.version) }
           return false if compiled_output_pins?(updates.keys) || !unchanged_pins_allow?(updates)
+          return false unless updates.all? { |name, version| validates_pinned_extras?(name, version) }
 
           peers.all? do |peer|
             version = updates.fetch(peer.name)
             compatible_with_pinned_pyproject_dependencies?(version, target: peer.name) &&
               candidate_pin_conflicts(version, name: peer.name, updates: updates)&.empty? == true
+          end
+        end
+
+        sig { params(name: String, version: Dependabot::Version).returns(T::Boolean) }
+        def validates_pinned_extras?(name, version)
+          requirements = requires_dist_for(name: name, version: version.to_s, required: true)
+          return false unless requirements
+
+          pinned_names = constraints_pins.map(&:name)
+          requirements.none? do |entry|
+            requirement, marker = split_requirement_and_marker(entry)
+            match = requirement&.match(REQUIREMENT_NAME_WITH_EXTRAS)
+            next false unless match && match[:extras]
+
+            target = NameNormaliser.normalise(T.must(match[:name]))
+            next false unless pinned_names.include?(target) && marker_applies_to_release?(marker, name)
+
+            # Coupled pin checks only evaluate extras already selected by the project.
+            unvalidated = extra_names(T.must(match[:extras])) - selected_extras_for(target)
+            next false if unvalidated.empty?
+
+            Dependabot.logger.warn("Skipping coupled update for #{name}: it activates unvalidated extras on #{target}")
+            true
           end
         end
 
@@ -597,11 +622,11 @@ module Dependabot
                 requirement, marker = split_requirement_and_marker(entry)
                 next unless pin_marker_applies?(marker)
 
-                match = requirement&.match(/\A#{RequirementParser::NAME_WITH_EXTRAS}/)
+                match = requirement&.match(REQUIREMENT_NAME_WITH_EXTRAS)
                 next unless match && match[:extras]
 
                 name = NameNormaliser.normalise(T.must(match[:name]))
-                (extras[name] ||= []).concat(T.must(match[:extras]).split(",").map(&:strip))
+                (extras[name] ||= []).concat(extra_names(T.must(match[:extras])))
               end
             end,
             T.nilable(T::Hash[String, T::Array[String]])
@@ -611,7 +636,7 @@ module Dependabot
         sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
         def manifest_requirement_entries(file)
           return pyproject_document_for(file).pip_dependencies if File.basename(file.name) == "pyproject.toml"
-          return file.content.to_s.lines if requirements_manifest_file?(file)
+          return file.content.to_s.lines if file.name.end_with?(".txt", ".in")
 
           []
         end
@@ -789,9 +814,7 @@ module Dependabot
         def marker_applies_to_release?(marker, source)
           return marker_satisfied_for_python?(marker) unless marker&.match?(/\bextra\b/)
 
-          name = NameNormaliser.normalise(source)
-          extras = requested_extras.fetch(name, [])
-          extras += dependency.metadata_string(:extras).to_s.split(",") if name == normalised_dependency_name
+          extras = selected_extras_for(source)
           evaluator = if marker.match?(PLATFORM_MARKER)
                         MarkerEvaluator.new(non_python_markers_satisfied: true)
                       else
@@ -804,6 +827,19 @@ module Dependabot
               extra: extra
             )
           end
+        end
+
+        sig { params(name: String).returns(T::Array[String]) }
+        def selected_extras_for(name)
+          extras = requested_extras.fetch(name, [])
+          return extras unless name == normalised_dependency_name
+
+          extras + extra_names(dependency.metadata_string(:extras).to_s)
+        end
+
+        sig { params(extras: String).returns(T::Array[String]) }
+        def extra_names(extras)
+          extras.split(",").map { |extra| NameNormaliser.normalise(extra.strip) }
         end
 
         sig { params(requirement_string: String).returns([T.nilable(String), T.nilable(String)]) }

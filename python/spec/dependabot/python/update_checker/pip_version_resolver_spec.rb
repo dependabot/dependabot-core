@@ -172,6 +172,20 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         expect(coupled_update).to be_nil
       end
 
+      context "when a manifest not named requirements selects an extra on the pinned dependent" do
+        let(:dependency_files) do
+          super() + [Dependabot::DependencyFile.new(name: "base.txt", content: "pydantic[feature]\n")]
+        end
+
+        before do
+          stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5; extra == 'feature'"])
+        end
+
+        it "still protects the pin required by that extra" do
+          expect(resolver.latest_resolvable_version).to be_nil
+        end
+      end
+
       context "when the parent pin has parentheses" do
         let(:constraints_file) do
           file = super().dup
@@ -309,6 +323,26 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       it "rejects a transitive conflict with another pinned dependency" do
         stub_requires_dist("pydantic-core", "2.50.5", ["idna>=4"])
         expect(coupled_update).to be_nil
+      end
+
+      context "when the candidate requires an extra on the companion" do
+        before do
+          stub_requires_dist("pydantic", "2.14.4", ["pydantic-core[feature]==2.50.5"])
+          stub_requires_dist("pydantic-core", "2.50.5", ["idna>=4; extra == 'feature'"])
+        end
+
+        it "does not accept an unchecked requirement on another pin" do
+          expect(coupled_update).to be_nil
+        end
+      end
+
+      it "allows coupling when the extra-activating requirement does not apply" do
+        stub_requires_dist(
+          "pydantic", "2.14.4", ["pydantic-core==2.50.5", "pydantic-core[feature]; python_version < '3.0'"]
+        )
+        stub_requires_dist("pydantic-core", "2.50.5", ["idna>=4; extra == 'feature'"])
+
+        expect(coupled_update.peers.map(&:version)).to eq(["2.50.5"])
       end
 
       it "does not drop a companion requirement qualified by a target platform" do
