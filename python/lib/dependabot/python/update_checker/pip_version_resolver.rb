@@ -10,6 +10,7 @@ require "dependabot/registry_client"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/package/package_registry_finder"
+require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/update_checker"
 require "dependabot/python/update_checker/latest_version_finder"
 require "dependabot/python/file_parser/python_requirement_parser"
@@ -42,6 +43,7 @@ module Dependabot
         /x
         VIA_REGEX = /\A#\s*via\b\s*(?<names>.*)\z/
         VIA_CONTINUATION_REGEX = /\A#\s+(?<names>\S.*)\z/
+        PLATFORM_MARKER = /\b(?:os_name|sys_platform|platform_\w+|implementation_(?:name|version))\b/
 
         sig do
           params(
@@ -109,7 +111,7 @@ module Dependabot
             installed = parsed_dependencies.find { |dep| dep.name == pin.name }
             coupled_peer(pin, requirements, installed) if installed
           end
-          return nil unless peers.length == conflicts.length && proposed_pins_compatible?(candidate, peers)
+          return nil unless peers.length == conflicts.length && safe_coupled_pins?(candidate, peers)
 
           CoupledUpdate.new(version: candidate, peers: peers)
         end
@@ -197,8 +199,8 @@ module Dependabot
           @marker_evaluator ||= Dependabot::Python::MarkerEvaluator.new
         end
 
-        sig { params(candidate: Dependabot::Version).returns(T::Boolean) }
-        def compatible_with_pinned_pyproject_dependencies?(candidate)
+        sig { params(candidate: Dependabot::Version, target: String).returns(T::Boolean) }
+        def compatible_with_pinned_pyproject_dependencies?(candidate, target: dependency.name)
           return true unless constraints_dependency?
 
           pinned_dependencies = pinned_pyproject_dependencies
@@ -206,7 +208,7 @@ module Dependabot
           return true if pinned_dependencies.none?
 
           pinned_dependencies.all? do |name, version|
-            pin_allows?(name: name, version: version, candidate: candidate)
+            pin_allows?(name: name, version: version, candidate: candidate, target: target)
           end
         end
 
@@ -314,6 +316,24 @@ module Dependabot
         end
 
         sig { params(candidate: Dependabot::Version, peers: T::Array[Dependabot::Dependency]).returns(T::Boolean) }
+        def safe_coupled_pins?(candidate, peers)
+          return false if compiled_output_pins?([normalised_dependency_name, *peers.map(&:name)])
+          return false unless peers.all? do |peer|
+            compatible_with_pinned_pyproject_dependencies?(Python::Version.new(peer.version), target: peer.name)
+          end
+
+          proposed_pins_compatible?(candidate, peers)
+        end
+
+        sig { params(names: T::Array[String]).returns(T::Boolean) }
+        def compiled_output_pins?(names)
+          matcher = PipCompileFileMatcher.new(dependency_files.select { |file| file.name.end_with?(".in") })
+          dependency_files.any? do |file|
+            matcher.lockfile_for_pip_compile_file?(file) && pins_in(file).any? { |pin| names.include?(pin.name) }
+          end
+        end
+
+        sig { params(candidate: Dependabot::Version, peers: T::Array[Dependabot::Dependency]).returns(T::Boolean) }
         def proposed_pins_compatible?(candidate, peers)
           versions = constraints_pins.to_h { |pin| [pin.name, pin.version] }
           versions[normalised_dependency_name] = candidate.to_s
@@ -340,12 +360,14 @@ module Dependabot
           provider ? provider.call(peer) : []
         end
 
-        sig { params(name: String, version: String, candidate: Dependabot::Version).returns(T::Boolean) }
-        def pin_allows?(name:, version:, candidate:)
+        sig do
+          params(name: String, version: String, candidate: Dependabot::Version, target: String).returns(T::Boolean)
+        end
+        def pin_allows?(name:, version:, candidate:, target: dependency.name)
           requires_dist = requires_dist_for(name: name, version: version)
           return true if requires_dist.nil?
 
-          requirements_satisfied?(requirements_on(target: dependency.name, requires_dist: requires_dist), candidate)
+          requirements_satisfied?(requirements_on(target: target, requires_dist: requires_dist), candidate)
         end
 
         sig { params(requirements: T::Array[String], version: Dependabot::Version).returns(T::Boolean) }
@@ -570,7 +592,7 @@ module Dependabot
 
           registry_json_urls.each do |registry_url|
             url = "#{registry_url}#{name}/#{version}/json/"
-            response = Dependabot::RegistryClient.get(url: url)
+            response = Dependabot::RegistryClient.get(url: url, cache_errors: false)
             return [response, true] if response.status == 200
 
             if response.status == 404
@@ -789,6 +811,7 @@ module Dependabot
         sig { params(marker: T.nilable(String)).returns(T::Boolean) }
         def marker_satisfied_for_python?(marker)
           return true if marker.nil? || marker.empty?
+          return pin_marker_applies?(marker) if marker.match?(PLATFORM_MARKER)
           return false unless marker.match?(/\bpython(?:_full)?_version\b/)
 
           marker_satisfied?(marker, language_version_manager.python_version)

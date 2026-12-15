@@ -183,6 +183,27 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
           expect(resolver.latest_resolvable_version).to be_nil
         end
       end
+
+      context "when an unrelated pin lookup times out on the same host" do
+        let(:constraints_file) do
+          Dependabot::DependencyFile.new(
+            name: "constraints.txt",
+            content: "idna==3.6\npydantic==2.13.5\npydantic-core==2.46.5\n"
+          )
+        end
+
+        it "still checks the next dependent and blocks the incompatible bump" do
+          allow(Excon).to receive(:get).and_call_original
+          allow(Excon).to receive(:get)
+            .with("https://pypi.org/pypi/idna/3.6/json/", anything)
+            .and_raise(Excon::Error::Timeout.new("read timeout"))
+
+          expect(resolver.latest_resolvable_version).to be_nil
+          expect(a_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")).to have_been_made
+        ensure
+          Dependabot::RegistryClient.clear_cache!
+        end
+      end
     end
 
     context "when the latest version requires a newer exact pin" do
@@ -225,6 +246,51 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       it "rejects a transitive conflict with another pinned dependency" do
         stub_requires_dist("pydantic-core", "2.50.5", ["idna>=4"])
         expect(coupled_update).to be_nil
+      end
+
+      it "does not drop a companion requirement qualified by a target platform" do
+        stub_requires_dist("pydantic", "2.14.4", ["pydantic-core==2.50.5; sys_platform == 'linux'"])
+
+        expect(resolver.latest_resolvable_version).to be_nil
+        expect(coupled_update.peers.first.version).to eq("2.50.5")
+      end
+
+      context "when a pyproject pin constrains the companion" do
+        let(:parsed_dependencies) do
+          Dependabot::Python::FileParser.new(dependency_files: [constraints_file], source: nil).parse
+        end
+        let(:dependency_files) do
+          super() + [Dependabot::DependencyFile.new(
+            name: "pyproject.toml",
+            content: <<~TOML
+              [project]
+              name = "my-project"
+              dependencies = ["other-package==1.0"]
+            TOML
+          )]
+        end
+
+        it "does not update the companion past that pin's supported range" do
+          stub_requires_dist("other-package", "1.0", ["pydantic-core<2.50.5"])
+
+          expect(coupled_update).to be_nil
+        end
+      end
+
+      context "when a pip-compile output also contains the companion pin" do
+        let(:dependency_files) do
+          super() + [
+            Dependabot::DependencyFile.new(name: "requirements.in", content: "requests\n"),
+            Dependabot::DependencyFile.new(
+              name: "requirements.txt",
+              content: "requests==2.31.0\npydantic-core==2.46.5\n"
+            )
+          ]
+        end
+
+        it "does not leave an old companion pin in the generated file" do
+          expect(coupled_update).to be_nil
+        end
       end
 
       context "when the companion is also pinned in another requirements file" do

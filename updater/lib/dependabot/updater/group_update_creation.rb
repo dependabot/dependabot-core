@@ -387,13 +387,9 @@ module Dependabot
       sig { params(dependency: Dependabot::Dependency, group: Dependabot::DependencyGroup).returns(T::Boolean) }
       def skip_dependency?(dependency, group)
         # Skip dependencies that belong to a different directory than the one currently being processed
-        if dependency.directory
-          dep_dir = Pathname.new(dependency.directory).cleanpath.to_s
-          source_dir = Pathname.new(job.source.directory || "/").cleanpath.to_s
-          if dep_dir != source_dir
-            record_skipped_dependency(dependency.name, "belongs-to-another-directory")
-            return true
-          end
+        unless dependency_in_current_directory?(dependency)
+          record_skipped_dependency(dependency.name, "belongs-to-another-directory")
+          return true
         end
 
         # Check if dependency has already been handled
@@ -411,6 +407,14 @@ module Dependabot
         end
 
         false
+      end
+
+      sig { params(dependency: Dependabot::Dependency).returns(T::Boolean) }
+      def dependency_in_current_directory?(dependency)
+        directory = dependency.directory
+        return true unless directory
+
+        Pathname.new(directory).cleanpath == Pathname.new(job.source.directory || "/").cleanpath
       end
 
       # rubocop:enable Metrics/CyclomaticComplexity
@@ -625,16 +629,22 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: group_checker_options(parsed_dependencies)
+          options: group_checker_options(dependency_group, parsed_dependencies)
         )
       end
 
-      sig { params(parsed_dependencies: T::Array[Dependabot::Dependency]).returns(T::Hash[Symbol, T.anything]) }
-      def group_checker_options(parsed_dependencies)
+      sig do
+        params(group: Dependabot::DependencyGroup, parsed_dependencies: T::Array[Dependabot::Dependency])
+          .returns(T::Hash[Symbol, T.anything])
+      end
+      def group_checker_options(group, parsed_dependencies)
         return job.experiments unless job.package_manager == "pip"
 
+        assigned_names = group.dependencies.select { |dep| dependency_in_current_directory?(dep) }.to_set(&:name)
         job.experiments.merge(
-          coupled_pin_dependencies: parsed_dependencies,
+          coupled_pin_dependencies: parsed_dependencies.select do |dep|
+            assigned_names.include?(dep.name) && job.allowed_update?(dep)
+          end,
           coupled_peer_ignored_versions: ->(peer) { job.ignore_conditions_for(T.cast(peer, Dependabot::Dependency)) }
         )
       end

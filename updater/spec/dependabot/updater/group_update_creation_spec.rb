@@ -880,6 +880,26 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
+  describe "eligible pip companions" do
+    let(:parsed_dependencies) do
+      %w(pydantic-core other-group blocked-by-allow).map do |name|
+        Dependabot::Dependency.new(name: name, version: "1.0", requirements: [], package_manager: "pip")
+      end
+    end
+
+    it "only exposes current dependencies assigned to this group and allowed by the job" do
+      allowed, _other_group, disallowed = parsed_dependencies
+      group = Dependabot::DependencyGroup.new(name: "broad", rules: { "patterns" => ["*"] })
+      group.dependencies.push(allowed, disallowed)
+      allow(job).to receive_messages(package_manager: "pip", experiments: {})
+      allow(job).to receive(:allowed_update?).with(allowed).and_return(true)
+      allow(job).to receive(:allowed_update?).with(disallowed).and_return(false)
+
+      expect(test_instance.group_checker_options(group, parsed_dependencies).fetch(:coupled_pin_dependencies))
+        .to eq([allowed])
+    end
+  end
+
   describe "#compile_updates_for blocked versions ignored metric" do
     let(:dependency) { dependencies.first }
     let(:group) do

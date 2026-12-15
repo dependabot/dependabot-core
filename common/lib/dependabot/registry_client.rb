@@ -23,12 +23,13 @@ module Dependabot
       params(
         url: String,
         headers: T::Hash[T.any(String, Symbol), T.anything],
-        options: T::Hash[Symbol, T.anything]
+        options: T::Hash[Symbol, T.anything],
+        cache_errors: T::Boolean
       )
         .returns(Excon::Response)
     end
-    def self.get(url:, headers: {}, options: {})
-      raise T.must(cached_error_for(url)) if cached_error_for(url)
+    def self.get(url:, headers: {}, options: {}, cache_errors: true)
+      raise T.must(cached_error_for(url)) if cache_errors && cached_error_for(url)
 
       Excon.get(
         url,
@@ -37,7 +38,7 @@ module Dependabot
         retry_interval: 5
       )
     rescue Excon::Error::Timeout, Excon::Error::Socket => e
-      handle_request_error(e, http_method: "GET", url: url)
+      handle_request_error(e, http_method: "GET", url: url, cache_errors: cache_errors)
     end
 
     sig do
@@ -65,12 +66,15 @@ module Dependabot
       @cached_errors = {}
     end
 
-    sig { params(error: CachedErrorType, http_method: String, url: String).returns(T.noreturn) }
-    private_class_method def self.handle_request_error(error, http_method:, url:)
+    sig do
+      params(error: CachedErrorType, http_method: String, url: String, cache_errors: T::Boolean)
+        .returns(T.noreturn)
+    end
+    private_class_method def self.handle_request_error(error, http_method:, url:, cache_errors: true)
       # Replayed cached errors keep the context of the request that originally failed
-      raise error if cached_error_for(url).equal?(error)
+      raise error if cache_errors && cached_error_for(url).equal?(error)
 
-      cache_error(url, error) if cacheable_error?(error)
+      cache_error(url, error) if cache_errors && cacheable_error?(error)
       ErrorReportContext.attach(error, { http_method: http_method, host: ErrorReportContext.host_for(url) })
       raise error
     end
