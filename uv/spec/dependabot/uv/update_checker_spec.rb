@@ -11,6 +11,9 @@ require "dependabot/uv/update_checker"
 require "dependabot/requirements_update_strategy"
 require_common_spec "update_checkers/shared_examples_for_update_checkers"
 
+python_gem_dir = Gem::Specification.find_by_name("dependabot-python").gem_dir
+require "#{python_gem_dir}/spec/dependabot/python/update_checker/shared_examples_for_pip_pyproject_reads"
+
 RSpec.describe Dependabot::Uv::UpdateChecker do
   let(:dependency) { requirements_dependency }
   let(:dependency_requirements) do
@@ -80,6 +83,7 @@ RSpec.describe Dependabot::Uv::UpdateChecker do
   end
 
   it_behaves_like "an update checker"
+  it_behaves_like "a pip checker updating coupled constraints", "uv"
 
   describe "#requirements_update_strategy" do
     subject(:strategy) { checker.requirements_update_strategy }

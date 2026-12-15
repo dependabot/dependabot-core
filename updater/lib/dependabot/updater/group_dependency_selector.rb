@@ -114,13 +114,26 @@ module Dependabot
         params(
           dep: Dependabot::Dependency,
           job: Dependabot::Job,
-          directory: String
+          directory: String,
+          allow_security_companion: T::Boolean
         ).returns(T::Boolean)
       end
-      def eligible_for_group?(dep, job:, directory:)
-        group_contains_dependency?(dep, directory) &&
-          allowed_by_config?(dep, job, security_companion: security_update_companion?(dep, job)) &&
+      def eligible_for_group?(dep, job:, directory:, allow_security_companion: false)
+        companion = allow_security_companion && security_update_companion?(dep, job)
+        @group.contains?(dep) && allowed_by_config?(dep, job, security_companion: companion) &&
           !dependency_belongs_to_more_specific_group?(dep, directory)
+      end
+
+      sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
+      def security_fix?(dep, job)
+        previous = dep.previous_version
+        current = dep.version
+        version_class = version_class_for(dep)
+        return false unless previous && current && version_class&.correct?(previous) && version_class.correct?(current)
+
+        advisories = job.security_advisories_for(dep)
+        advisories.any? { |advisory| advisory.affects_version?(previous) } &&
+          advisories.none? { |advisory| advisory.affects_version?(current) }
       end
 
       sig { params(dependency_change: Dependabot::DependencyChange).void }
@@ -216,54 +229,43 @@ module Dependabot
           .returns([T::Array[Dependabot::Dependency], T::Array[Dependabot::Dependency]])
       end
       def partition_dependencies(dependency_change)
-        group_eligible_deps = T.let([], T::Array[Dependabot::Dependency])
-        filtered_out_deps = T.let([], T::Array[Dependabot::Dependency])
         directory = dependency_change.job.source.directory || "."
         job = dependency_change.job
-
-        Array(dependency_change.updated_dependencies).each do |dep|
-          if group_contains_dependency?(dep, directory) &&
-             allowed_by_config?(dep, job, security_companion: security_update_companion?(dep, job))
-            if dependency_belongs_to_more_specific_group?(dep, directory)
-              annotate_dependency_selection(dep, :belongs_to_more_specific_group)
-              filtered_out_deps << dep
-            else
-              annotate_dependency_selection(dep, :direct)
-              group_eligible_deps << dep
-            end
-          else
-            reason = determine_filtering_reason(dep, directory, job)
-            annotate_dependency_selection(dep, reason)
-            filtered_out_deps << dep
-          end
+        has_security_fix = dependency_change.updated_dependencies.any? do |dep|
+          pip_security_update?(dep, job) && security_fix?(dep, job) &&
+            eligible_for_group?(dep, job: job, directory: directory)
         end
 
-        [group_eligible_deps, filtered_out_deps]
+        eligible, filtered = dependency_change.updated_dependencies.partition do |dep|
+          reason = selection_reason(dep, directory, job, has_security_fix: has_security_fix)
+          annotate_dependency_selection(dep, reason)
+          reason == :direct
+        end
+        [eligible, filtered]
       end
 
-      sig { params(dep: Dependabot::Dependency, directory: String, job: Dependabot::Job).returns(Symbol) }
-      def determine_filtering_reason(dep, directory, job)
-        return :not_in_group unless group_contains_dependency?(dep, directory)
-
-        security_companion = security_update_companion?(dep, job)
-        return :filtered_by_config unless allowed_by_config?(dep, job, security_companion:)
-
-        :unknown
+      sig do
+        params(dep: Dependabot::Dependency, directory: String, job: Dependabot::Job, has_security_fix: T::Boolean)
+          .returns(Symbol)
       end
+      def selection_reason(dep, directory, job, has_security_fix:)
+        return :not_in_group unless @group.contains?(dep)
+        return :filtered_by_config if !has_security_fix && pip_security_update?(dep, job)
 
-      sig { params(dep: Dependabot::Dependency, _directory: String).returns(T::Boolean) }
-      def group_contains_dependency?(dep, _directory)
-        @group.contains?(dep)
+        companion = has_security_fix && security_update_companion?(dep, job)
+        return :filtered_by_config unless allowed_by_config?(dep, job, security_companion: companion)
+        return :belongs_to_more_specific_group if dependency_belongs_to_more_specific_group?(dep, directory)
+
+        :direct
       end
 
       sig { params(dep: Dependabot::Dependency, directory: String).returns(T::Boolean) }
       def dependency_belongs_to_more_specific_group?(dep, directory)
         contains_checker = T.let(
-          proc do |raw_group, raw_dependency, raw_directory|
+          proc do |raw_group, raw_dependency, _raw_directory|
             group = T.cast(raw_group, Dependabot::DependencyGroup)
             dependency = T.cast(raw_dependency, Dependabot::Dependency)
-            checked_directory = T.cast(raw_directory, T.nilable(String))
-            group_contains_dependency_for_group?(group, dependency, checked_directory)
+            group.contains?(dependency)
           end,
           T.proc.params(
             group: Dependabot::DependencyGroup,
@@ -273,27 +275,14 @@ module Dependabot
         )
 
         update_type = update_type_for_dependency(dep)
-        applies_to = group_applies_to
+        competing_groups = @snapshot.groups
+        unless dep.previous_version
+          competing_groups = @specificity_calculator.competing_groups_for(@group, competing_groups)
+        end
 
         @specificity_calculator.dependency_belongs_to_more_specific_group?(
-          @group, dep, @snapshot.groups, contains_checker, directory, applies_to:, update_type:
+          @group, dep, competing_groups, contains_checker, directory, applies_to: @group.applies_to, update_type:
         )
-      end
-
-      sig do
-        params(
-          group: Dependabot::DependencyGroup,
-          dep: Dependabot::Dependency,
-          _directory: T.nilable(String)
-        ).returns(T::Boolean)
-      end
-      def group_contains_dependency_for_group?(group, dep, _directory)
-        group.contains?(dep)
-      end
-
-      sig { returns(T.nilable(String)) }
-      def group_applies_to
-        @group.applies_to
       end
 
       sig { params(dep: Dependabot::Dependency, job: Dependabot::Job, security_companion: T::Boolean).returns(T::Boolean) }
@@ -308,9 +297,13 @@ module Dependabot
       end
 
       sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
+      def pip_security_update?(dep, job)
+        job.security_updates_only? && dep.package_manager == "pip"
+      end
+
+      sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
       def security_update_companion?(dep, job)
-        return false unless job.security_updates_only?
-        return false unless dep.package_manager == "pip"
+        return false unless pip_security_update?(dep, job)
 
         installed_version = dep.previous_version || dep.version
         return false unless installed_version && version_class_for(dep)&.correct?(installed_version)

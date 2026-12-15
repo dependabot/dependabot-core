@@ -115,6 +115,20 @@ module Dependabot
         find_highest_specificity_group(current_group, dep, groups, context, current_group_specificity)&.name
       end
 
+      sig do
+        params(group: Dependabot::DependencyGroup, groups: T::Array[Dependabot::DependencyGroup])
+          .returns(T::Array[Dependabot::DependencyGroup])
+      end
+      def competing_groups_for(group, groups)
+        update_types = group.update_types
+        return groups unless update_types
+
+        groups.select do |other|
+          other_types = other.update_types
+          !other_types || other_types.intersect?(update_types)
+        end
+      end
+
       private
 
       sig { params(group: Dependabot::DependencyGroup, dep: Dependabot::Dependency).returns(T::Boolean) }

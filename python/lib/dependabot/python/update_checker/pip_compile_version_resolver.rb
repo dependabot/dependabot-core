@@ -71,6 +71,8 @@ module Dependabot
 
         sig { params(requirement: T.nilable(String)).returns(T.nilable(Dependabot::Python::Version)) }
         def latest_resolvable_version(requirement: nil)
+          return if pip_compile_file_matcher.unsupported_output_for?(dependency, compiled_files)
+
           @latest_resolvable_version_string ||= T.let(
             {},
             T.nilable(T::Hash[T.nilable(String), T.nilable(Dependabot::Python::Version)])
@@ -454,10 +456,14 @@ module Dependabot
         # A single .in file may generate multiple .txt files with different --output-file options
         sig { params(filename: String).returns(T::Array[Dependabot::DependencyFile]) }
         def compiled_files_for_filename(filename)
+          pip_compile_file_matcher.compiled_files_for_manifest(filename, compiled_files)
+        end
+
+        sig { returns(PipCompileFileMatcher) }
+        def pip_compile_file_matcher
           @pip_compile_file_matcher ||= T.let(
             PipCompileFileMatcher.new(pip_compile_files), T.nilable(PipCompileFileMatcher)
           )
-          @pip_compile_file_matcher.compiled_files_for_manifest(filename, compiled_files)
         end
 
         sig { params(compiled_file: T.nilable(Dependabot::DependencyFile)).returns(T::Boolean) }

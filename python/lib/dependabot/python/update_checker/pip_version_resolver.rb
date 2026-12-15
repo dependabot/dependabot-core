@@ -244,6 +244,7 @@ module Dependabot
           @transitive_requirements_cache = T.let({}, T::Hash[String, T::Array[String]])
           @transitive_requirement_available_cache = T.let({}, T::Hash[String, T::Boolean])
           @pyproject_document_cache = T.let({}, T::Hash[String, FileParser::PyprojectDocument])
+          @group_peer_resolvers = T.let({}, T::Hash[[String, String], T.nilable(PipVersionResolver)])
           initialize_caches
         end
 
@@ -432,11 +433,14 @@ module Dependabot
 
         sig { params(name: String, version: String).returns(T.nilable(PipVersionResolver)) }
         def group_peer_resolver(name, version)
-          peer = @grouped_dependencies.find do |dep|
-            NameNormaliser.normalise(dep.name) == name &&
-              dep.version == version && dep.directory == dependency.directory
+          key = [name, version]
+          @group_peer_resolvers.fetch(key) do
+            peer = @grouped_dependencies.find do |dep|
+              NameNormaliser.normalise(dep.name) == name &&
+                dep.version == version && dep.directory == dependency.directory
+            end
+            @group_peer_resolvers[key] = peer && resolver_for_group_peer(peer)
           end
-          resolver_for_group_peer(peer) if peer
         end
 
         sig do

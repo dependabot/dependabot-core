@@ -214,7 +214,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
   end
 
   describe "#filter_to_group!" do
-    let(:rails_dep) { create_dependency("rails", "7.0.0") }
+    let(:rails_dep) { create_dependency("rails", "7.0.0", previous_version: "6.0.0") }
     let(:unauthorized_dep) { create_dependency("puma", "5.6.0") }
     let(:redis_dep) { create_dependency("redis-client", "0.11.0") }
 
@@ -252,8 +252,10 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
       end
 
       it "retains permitted non-vulnerable security companions" do
+        allow(rails_dep).to receive(:package_manager).and_return("pip")
         allow(redis_dep).to receive(:package_manager).and_return("pip")
-        vulnerable_advisory = double(affects_version?: true)
+        vulnerable_advisory = double
+        allow(vulnerable_advisory).to receive(:affects_version?) { |version| version == "6.0.0" }
         allow(job).to receive_messages(
           security_updates_only?: true,
           dependencies: %w(rails redis-client)
@@ -275,6 +277,20 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
         expect(dependency_change.updated_dependencies.map(&:name)).to contain_exactly("rails", "redis-client")
       end
 
+      it "drops ordinary upgrades when the refreshed security batch no longer contains a fix" do
+        [rails_dep, redis_dep, unauthorized_dep].each do |dep|
+          allow(dep).to receive(:package_manager).and_return("pip")
+        end
+        allow(job).to receive_messages(security_updates_only?: true, security_advisories_for: [])
+        allow(job).to receive(:allowed_update?) { |_dep, check_vulnerability:, **| !check_vulnerability }
+        allow(dependency_change.updated_dependencies).to receive(:clear).and_call_original
+        allow(dependency_change.updated_dependencies).to receive(:concat).and_call_original
+
+        selector.filter_to_group!(dependency_change)
+
+        expect(dependency_change.updated_dependencies).to be_empty
+      end
+
       it "treats a peer with only historical advisories as a security companion" do
         dependency = create_dependency("redis-client", "2.0.0", package_manager: "pip")
         advisory = double
@@ -290,7 +306,8 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
         allow(dependency_group).to receive(:contains?).and_return(true)
         allow(selector).to receive(:dependency_belongs_to_more_specific_group?).and_return(false)
 
-        expect(selector.eligible_for_group?(dependency, job: job, directory: "/api")).to be(true)
+        expect(selector.eligible_for_group?(dependency, job: job, directory: "/api", allow_security_companion: true))
+          .to be(true)
         expect(job).to have_received(:allowed_update?).with(
           dependency,
           check_previous_version: false,
@@ -308,6 +325,24 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
         expect(job).to have_received(:allowed_update?).with(
           dependency, check_previous_version: false, check_vulnerability: true
         )
+      end
+
+      it "keeps a possible patch companion when a more specific group only accepts major updates" do
+        patch_group = Dependabot::DependencyGroup.new(
+          name: "patches", rules: { "patterns" => ["redis*"], "update-types" => ["patch"] }
+        )
+        major_group = Dependabot::DependencyGroup.new(
+          name: "major-redis-client", rules: { "patterns" => ["redis-client"], "update-types" => ["major"] }
+        )
+        allow(dependency_snapshot).to receive(:groups).and_return([patch_group, major_group])
+        allow(job).to receive_messages(security_updates_only?: true, security_advisories_for: [])
+        dependency = create_dependency("redis-client", "2.0.0", package_manager: "pip")
+        patch_selector = described_class.new(group: patch_group, dependency_snapshot: dependency_snapshot)
+
+        eligible = patch_selector.eligible_for_group?(
+          dependency, job: job, directory: "/api", allow_security_companion: true
+        )
+        expect(eligible).to be(true)
       end
 
       it "checks current versions before resolution and previous versions after an update" do

@@ -86,6 +86,21 @@ RSpec.describe Dependabot::Python::FileUpdater::PipCompileFileUpdater do
       expect(updated_files.first.content).not_to include("--hash=sha")
     end
 
+    context "when a header uses the updated input as a command-line constraint" do
+      let(:dependency_files) { super() + [Dependabot::DependencyFile.new(name: "app.in", content: "requests\n")] }
+      let(:generated_file) do
+        file = super()
+        file.content = file.content.sub("requirements/test.in\n", "--constraint requirements/test.in app.in\n")
+                           .sub("attrs==17.3.0\n", "")
+        file
+      end
+
+      it "rejects the update instead of compiling the constraints file as the source" do
+        expect(Dependabot::SharedHelpers).not_to receive(:run_shell_command)
+        expect { updated_files }.to raise_error(Dependabot::DependencyFileNotResolvable)
+      end
+    end
+
     context "with a mismatch in filename" do
       let(:generated_fixture_name) { "pip_compile_unpinned_renamed.txt" }
       let(:generated_file) do

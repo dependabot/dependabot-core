@@ -571,9 +571,10 @@ module Dependabot
           return []
         end
 
-        checker.updated_dependencies(
+        updates = checker.updated_dependencies(
           requirements_to_unlock: requirements_to_unlock
         )
+        validate_pip_group_updates(dependency, updates, group, full_unlock: requirements_to_unlock == :all)
       rescue Dependabot::InconsistentRegistryResponse => e
         dependency_snapshot.add_handled_dependencies(dependency.name)
         error_handler.log_dependency_error(
@@ -608,6 +609,41 @@ module Dependabot
           "within group-by-name group '#{group.name}'"
         )
         dependency_snapshot.add_handled_dependencies(dependency.name)
+      end
+
+      sig do
+        params(
+          dependency: Dependabot::Dependency,
+          updates: T::Array[Dependabot::Dependency],
+          group: Dependabot::DependencyGroup,
+          full_unlock: T::Boolean
+        ).returns(T::Array[Dependabot::Dependency])
+      end
+      def validate_pip_group_updates(dependency, updates, group, full_unlock:)
+        return updates unless job.package_manager == "pip"
+
+        selector = GroupDependencySelector.new(group: group, dependency_snapshot: dependency_snapshot)
+        security = job.security_updates_only?
+        if security
+          lead = updates.find { |dep| dep.name == dependency.name }
+          return [] unless lead && selector.security_fix?(lead, job)
+        end
+        return updates unless full_unlock
+
+        resolved_pip_group_owns_batch?(updates, selector, security) ? updates : []
+      end
+
+      sig do
+        params(updates: T::Array[Dependabot::Dependency], selector: GroupDependencySelector, security: T::Boolean)
+          .returns(T::Boolean)
+      end
+      def resolved_pip_group_owns_batch?(updates, selector, security)
+        directory = job.source.directory || "."
+        updates.all? do |dep|
+          selector.eligible_for_group?(
+            dep, job: job, directory: dep.directory || directory, allow_security_companion: security
+          )
+        end
       end
 
       sig { params(dependency: Dependabot::Dependency).void }
@@ -707,7 +743,8 @@ module Dependabot
           selector.eligible_for_group?(
             peer,
             job: job,
-            directory: peer.directory || job.source.directory || "."
+            directory: peer.directory || job.source.directory || ".",
+            allow_security_companion: true
           )
         end
       end

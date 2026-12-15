@@ -221,6 +221,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
       it "tries the later safe release after the minimum fix fails" do
         expect(resolver.resolvable_versions_with_full_unlock).to eq("sdk" => later_sdk, "core" => core_candidate)
+        expect(resolver).to have_received(:resolver_for_group_peer).with(peer).once
       end
     end
 

@@ -75,6 +75,20 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipCompileVersionResolver do
 
     it { is_expected.to eq(Gem::Version.new("18.1.0")) }
 
+    context "when the generated file was compiled from two inputs" do
+      let(:dependency_files) { super() + [Dependabot::DependencyFile.new(name: "app.in", content: "requests\n")] }
+      let(:generated_file) do
+        file = super()
+        file.content = file.content.sub("requirements/test.in\n", "requirements/test.in app.in\n")
+        file
+      end
+
+      it "skips resolution rather than running pip-compile with only one input" do
+        expect(Dependabot::SharedHelpers).not_to receive(:run_shell_command)
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
     context "with a mismatch in filename" do
       let(:generated_fixture_name) { "pip_compile_unpinned_renamed.txt" }
       let(:generated_file) do

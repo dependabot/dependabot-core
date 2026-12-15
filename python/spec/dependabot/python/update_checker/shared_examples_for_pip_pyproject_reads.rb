@@ -342,6 +342,15 @@ RSpec.shared_examples "a pip checker updating coupled constraints" do |package_m
     end
   end
 
+  if package_manager == "uv"
+    it "does not unlock multiple constraints pins together" do
+      expect(checker.latest_version.to_s).to eq("2.14.4")
+      expect(checker.updated_dependencies(requirements_to_unlock: :all)).to be_empty
+    end
+
+    next
+  end
+
   [0, 1].each do |index|
     context "when checking #{index.zero? ? 'pydantic' : 'pydantic-core'} first" do
       let(:lead_index) { index }

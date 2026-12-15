@@ -91,6 +91,10 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def fetch_updated_dependency_files
+          if dependency && pip_compile_file_matcher.unsupported_output_for?(T.must(dependency), compiled_files)
+            raise Dependabot::DependencyFileNotResolvable, "Cannot safely regenerate this pip-compile output"
+          end
+
           updated_compiled_files = compile_new_requirement_files
           updated_manifest_files = update_manifest_files
 
@@ -713,10 +717,14 @@ module Dependabot
         # A single .in file may generate multiple .txt files with different --output-file options
         sig { params(filename: String).returns(T::Array[Dependabot::DependencyFile]) }
         def compiled_files_for_filename(filename)
+          pip_compile_file_matcher.compiled_files_for_manifest(filename, compiled_files)
+        end
+
+        sig { returns(PipCompileFileMatcher) }
+        def pip_compile_file_matcher
           @pip_compile_file_matcher ||= T.let(
             PipCompileFileMatcher.new(pip_compile_files), T.nilable(PipCompileFileMatcher)
           )
-          @pip_compile_file_matcher.compiled_files_for_manifest(filename, compiled_files)
         end
 
         sig { params(compiled_file: T.nilable(Dependabot::DependencyFile)).returns(T::Boolean) }

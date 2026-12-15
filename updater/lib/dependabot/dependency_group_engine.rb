@@ -193,17 +193,7 @@ module Dependabot
       # Groups with update-types rules are complementary, not competing.
       # Filter out groups with non-overlapping update-types so they don't
       # prevent each other from receiving dependencies during assignment.
-      current_update_types = group.update_types
-      eligible_groups = if current_update_types
-                          @dependency_groups.reject do |other|
-                            other_update_types = other.update_types
-                            next false unless other_update_types
-
-                            !current_update_types.intersect?(other_update_types)
-                          end
-                        else
-                          @dependency_groups
-                        end
+      eligible_groups = specificity_calculator.competing_groups_for(group, @dependency_groups)
 
       Dependabot.logger.info(
         "Checking specificity for #{dependency.name} in group '#{group.name}' (applies_to: #{applies_to || 'nil'})"

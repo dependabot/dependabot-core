@@ -133,7 +133,9 @@ module Dependabot
 
       sig { override.returns(T::Boolean) }
       def group_update_types_use_resolved_versions?
-        resolver_type == :requirements && pip_version_resolver.constraints_dependency?
+        return false unless dependency.package_manager == "pip" && resolver_type == :requirements
+
+        pip_version_resolver.constraints_dependency?
       end
 
       private

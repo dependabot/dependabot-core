@@ -109,5 +109,16 @@ RSpec.describe Dependabot::Python::PipCompileFileMatcher do
       expect(matcher.compiled_files_for_manifest(requirements_in_file.name, files)).to eq([root_output])
       expect(matcher.compiled_files_for_manifest(nested_manifest.name, files)).to eq([nested_output])
     end
+
+    it "does not treat a constraint option operand as a source manifest" do
+      constraints = Dependabot::DependencyFile.new(name: "pins.in", content: "requests==2.32.5\n")
+      matcher = described_class.new([requirements_in_file, constraints])
+      output = Dependabot::DependencyFile.new(
+        name: "requirements.txt",
+        content: "# pip-compile --constraint pins.in --output-file=requirements.txt requirements.in\n"
+      )
+
+      expect(matcher.manifests_for_pip_compile_lockfile(output)).to eq([requirements_in_file])
+    end
   end
 end

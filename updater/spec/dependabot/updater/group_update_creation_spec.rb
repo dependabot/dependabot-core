@@ -1349,10 +1349,19 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     let(:group) do
       Dependabot::DependencyGroup.new(name: "patches", rules: { "patterns" => ["*"], "update-types" => ["patch"] })
     end
+    let(:advisories) do
+      [instance_double(Dependabot::SecurityAdvisory).tap do |advisory|
+        allow(advisory).to receive(:affects_version?) { |version| version == "1.0.0" }
+      end]
+    end
 
     before do
       allow(Dependabot::Utils).to receive(:version_class_for_package_manager).with("pip").and_return(Dependabot::Version)
-      allow(job).to receive(:package_manager).and_return("pip")
+      allow(job).to receive_messages(package_manager: "pip", security_updates_only?: true, ignore_conditions_for: [])
+      allow(job).to receive(:security_advisories_for) { |dep| dep.name == "core" ? advisories : [] }
+      allow(job).to receive(:allowed_update?) do |dep, check_vulnerability:, **|
+        dep.name == "core" || !check_vulnerability
+      end
       allow(test_instance).to receive_messages(
         update_checker_for: checker,
         raise_on_ignored?: false,
@@ -1371,6 +1380,21 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
     it "groups a patch security fix and its companion even when the latest release is a major update" do
       expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq(updates)
+    end
+
+    it "does not accept an upgrade for a lead that is already safe" do
+      allow(job).to receive(:security_advisories_for).and_return([])
+
+      expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to be_empty
+    end
+
+    it "does not materialize part of an atomic update when a resolved peer belongs to a more specific group" do
+      competing_group = Dependabot::DependencyGroup.new(
+        name: "sdk-patches", rules: { "patterns" => ["sdk"], "update-types" => ["patch"] }
+      )
+      allow(dependency_snapshot).to receive(:groups).and_return([group, competing_group])
+
+      expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to be_empty
     end
   end
 

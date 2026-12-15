@@ -4,10 +4,20 @@
 require "pathname"
 require "shellwords"
 
+require "dependabot/python/name_normaliser"
+require "dependabot/python/requirement_parser"
+
 module Dependabot
   module Python
     class PipCompileFileMatcher
       extend T::Sig
+
+      OPTIONS_WITH_VALUES = %w(
+        -c --constraint -f --find-links -i --index-url --extra-index-url -o --output-file
+        -P --upgrade-package --allow-unsafe-package --unsafe-package --annotation-style
+        --cache-dir --cert --client-cert --config --extra --max-rounds --newline
+        --no-binary --only-binary --pip-args --resolver --trusted-host
+      ).freeze
 
       sig { params(requirements_in_files: T::Array[DependencyFile]).void }
       def initialize(requirements_in_files)
@@ -45,6 +55,20 @@ module Dependabot
         matches.partition { |file| compile_header(file) }.flatten
       end
 
+      sig { params(dependency: Dependency, files: T::Array[DependencyFile]).returns(T::Boolean) }
+      def unsupported_output_for?(dependency, files)
+        paths = dependency.requirements.filter_map(&:file)
+        name = NameNormaliser.normalise(dependency.name)
+        files.any? do |file|
+          header = compile_header(file)
+          next false unless header && unsupported_header?(header)
+
+          constraints = header_manifests(header, file.name, constraint_paths(header))
+          inputs = manifests_for_pip_compile_lockfile(file) + constraints
+          inputs.any? { |manifest| paths.include?(manifest.name) } || output_contains_pin?(file, name)
+        end
+      end
+
       private
 
       sig { params(file: Dependabot::DependencyFile).returns(T::Array[Dependabot::DependencyFile]) }
@@ -54,7 +78,7 @@ module Dependabot
         header = compile_header(file)
         return [manifest_for_lockfile_name(file.name)].compact unless header
 
-        manifests_from_header(header, file.name)
+        header_manifests(header, file.name, source_paths(header))
       end
 
       sig { returns(T::Array[DependencyFile]) }
@@ -67,16 +91,65 @@ module Dependabot
         file.content&.match(/^[ \t]*\#[^\r\n]*#{output_option}[^\r\n]*/)&.to_s
       end
 
-      sig { params(header: String, filename: String).returns(T::Array[Dependabot::DependencyFile]) }
-      def manifests_from_header(header, filename)
+      sig { params(header: String, filename: String, paths: T::Array[String]).returns(T::Array[DependencyFile]) }
+      def header_manifests(header, filename, paths)
         tokens = Shellwords.split(header)
         output = output_path_from_header(tokens)
         relative_output = !output.nil? && Pathname.new(output).cleanpath.to_s != filename
-        tokens.grep(/\.in\z/).filter_map do |path|
+        paths.filter_map do |path|
           manifest_for_header_path(path, File.dirname(filename), relative_output)
         end
       rescue ArgumentError
         []
+      end
+
+      sig { params(header: String).returns(T::Array[String]) }
+      def source_paths(header)
+        tokens = command_arguments(header)
+        sources = T.let([], T::Array[String])
+        while (token = tokens.shift)
+          return sources + tokens if token == "--"
+          next tokens.shift if OPTIONS_WITH_VALUES.include?(token)
+          next if token.start_with?("-")
+
+          sources << token
+        end
+        sources
+      end
+
+      sig { params(header: String).returns(T::Array[String]) }
+      def constraint_paths(header)
+        tokens = command_arguments(header)
+        tokens.each_with_index.filter_map do |token, index|
+          case token
+          when "-c", "--constraint" then tokens[index + 1]
+          when /\A--constraint=/ then token.delete_prefix("--constraint=")
+          when /\A-c.+/ then token.delete_prefix("-c").delete_prefix("=")
+          end
+        end
+      end
+
+      sig { params(header: String).returns(T::Array[String]) }
+      def command_arguments(header)
+        tokens = Shellwords.split(header)
+        tokens.drop_while { |token| File.basename(token) != "pip-compile" }.drop(1)
+      rescue ArgumentError
+        []
+      end
+
+      sig { params(header: String).returns(T::Boolean) }
+      def unsupported_header?(header)
+        sources = source_paths(header)
+        # The compiler can only replay one input and cannot replay a command-line constraint.
+        sources.length != 1 || !T.must(sources.first).end_with?(".in") || constraint_paths(header).any?
+      end
+
+      sig { params(file: DependencyFile, name: String).returns(T::Boolean) }
+      def output_contains_pin?(file, name)
+        file.content.to_s.each_line.any? do |line|
+          match = line.match(RequirementParser::INSTALL_REQ_WITH_REQUIREMENT)
+          match && NameNormaliser.normalise(T.must(match[:name])) == name
+        end
       end
 
       sig { params(tokens: T::Array[String]).returns(T.nilable(String)) }
