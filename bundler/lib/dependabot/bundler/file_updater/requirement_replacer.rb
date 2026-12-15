@@ -143,29 +143,22 @@ module Dependabot
             raise "File type must be :gemfile or :gemspec. Got #{file_type}."
           end
 
-          sig { params(node: T.untyped).void }
+          sig { params(node: Parser::AST::Node).void }
           def on_send(node)
-            return unless declares_targeted_gem?(node)
+            return unless declaration_methods.include?(node.children[1])
 
-            req_nodes = node.children[3..-1]
-            req_nodes = req_nodes.reject { |child| child.type == :hash }
+            name = DeclarationArguments.first(node)
+            return unless name.children.first == dependency.name
 
+            req_nodes = DeclarationArguments.remaining(node).reject { |child| child.type == :hash }
             return if req_nodes.none? && !insert_if_bare?
             return if req_nodes.any? { |n| SKIPPED_TYPES.include?(n.type) }
 
-            quote_characters = extract_quote_characters_from(req_nodes)
-            space_after_specifier = space_after_specifier?(req_nodes)
-            use_equality_operator = use_equality_operator?(req_nodes)
-
-            new_req = new_requirement_string(
-              quote_characters: quote_characters,
-              space_after_specifier: space_after_specifier,
-              use_equality_operator: use_equality_operator
-            )
+            new_req = formatted_requirement(req_nodes.first)
             if req_nodes.any?
               replace(range_for(req_nodes), new_req)
             else
-              insert_after(range_for(node.children[2..2]), ", #{new_req}")
+              insert_after(DeclarationArguments.expression(name), ", #{new_req}")
             end
           end
 
@@ -193,64 +186,38 @@ module Dependabot
                add_development_dependency)
           end
 
-          sig { params(node: T.untyped).returns(T::Boolean) }
-          def declares_targeted_gem?(node)
-            return false unless declaration_methods.include?(node.children[1])
-
-            node.children[2].children.first == dependency.name
-          end
-
-          sig { params(requirement_nodes: T::Array[T.untyped]).returns([String, String]) }
-          def extract_quote_characters_from(requirement_nodes)
-            return ['"', '"'] if requirement_nodes.none?
-
-            case requirement_nodes.first.type
-            when :str, :dstr, :sym
-              [
-                requirement_nodes.first.loc.begin.source,
-                requirement_nodes.first.loc.end.source
-              ]
-            else
-              [
-                requirement_nodes.first.children.first.loc.begin.source,
-                requirement_nodes.first.children.first.loc.end.source
-              ]
-            end
-          end
-
-          sig { params(requirement_nodes: T::Array[T.untyped]).returns(T::Boolean) }
-          def space_after_specifier?(requirement_nodes)
-            return true if requirement_nodes.none?
-
-            req_string =
-              case requirement_nodes.first.type
-              when :str, :dstr, :sym
-                requirement_nodes.first.loc.expression.source
-              else
-                requirement_nodes.first.children.first.loc.expression.source
-              end
-
-            ops = Gem::Requirement::OPS.keys
-            return true if ops.none? { |op| req_string.index(op) }
-
-            req_string.include?(" ")
-          end
-
           EQUALITY_OPERATOR = /(?<![<>!])=/
 
-          sig { params(requirement_nodes: T::Array[T.untyped]).returns(T::Boolean) }
-          def use_equality_operator?(requirement_nodes)
-            return true if requirement_nodes.none?
+          sig { params(node: T.nilable(Parser::AST::Node)).returns(String) }
+          def formatted_requirement(node)
+            unless node
+              return new_requirement_string(
+                quote_characters: ['"', '"'], space_after_specifier: true, use_equality_operator: true
+              )
+            end
 
-            req_string =
-              case requirement_nodes.first.type
-              when :str, :dstr, :sym
-                requirement_nodes.first.loc.expression.source
-              else
-                requirement_nodes.first.children.first.loc.expression.source
-              end
+            literal = node.type == :array ? node.children.first : node
+            unless literal.is_a?(Parser::AST::Node) && %i(str dstr sym).include?(literal.type)
+              raise TypeError, "Expected a requirement literal"
+            end
 
-            req_string.match?(EQUALITY_OPERATOR)
+            source = DeclarationArguments.expression(literal).source
+            has_operator = Gem::Requirement::OPS.keys.any? { |op| source.include?(op) }
+            new_requirement_string(
+              quote_characters: quote_characters(literal),
+              space_after_specifier: !has_operator || source.include?(" "),
+              use_equality_operator: source.match?(EQUALITY_OPERATOR)
+            )
+          end
+
+          sig { params(literal: Parser::AST::Node).returns([String, String]) }
+          def quote_characters(literal)
+            location = literal.loc
+            unless location.is_a?(Parser::Source::Map::Collection) && location.begin && location.end
+              raise TypeError, "Expected requirement delimiters"
+            end
+
+            [location.begin.source, location.end.source]
           end
 
           sig do
@@ -290,9 +257,9 @@ module Dependabot
             tmp_req.strip
           end
 
-          sig { params(nodes: T::Array[T.untyped]).returns(T.untyped) }
+          sig { params(nodes: T::Array[Parser::AST::Node]).returns(Parser::Source::Range) }
           def range_for(nodes)
-            nodes.first.loc.begin.begin.join(nodes.last.loc.expression)
+            DeclarationArguments.expression(nodes.fetch(0)).join(DeclarationArguments.expression(T.must(nodes.last)))
           end
         end
       end
