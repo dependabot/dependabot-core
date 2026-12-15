@@ -103,6 +103,11 @@ module Dependabot
         )
       end
 
+      sig { void }
+      def prefer_lockfile_versions_for_git!
+        options[:prefer_lockfile_versions_for_git] = true
+      end
+
       private
 
       sig { returns(PackageManagerHelper) }
@@ -404,6 +409,11 @@ module Dependabot
         options.fetch(:dealias_packages, false) ? true : false
       end
 
+      sig { returns(T::Boolean) }
+      def prefer_lockfile_versions_for_git?
+        options.fetch(:prefer_lockfile_versions_for_git, false) ? true : false
+      end
+
       # Resolves an aliased manifest entry to its real package name and requirement.
       # Yarn-style: "my-fetch-factory@npm:fetch-factory": "0.0.2"
       # npm-style: "my-fetch-factory": "npm:fetch-factory@0.0.2"
@@ -498,6 +508,11 @@ module Dependabot
           git_revision = git_revision_for(lockfile_details)
           version_from_git_revision(requirement, git_revision) || git_revision
         elsif git_url?(requirement)
+          if prefer_lockfile_versions_for_git?
+            semver_version = lockfile_version_for(lockfile_details)
+            return semver_version if semver_version
+          end
+
           git_revision_for(lockfile_details)
         elsif lockfile_details
           lockfile_version_for(lockfile_details)

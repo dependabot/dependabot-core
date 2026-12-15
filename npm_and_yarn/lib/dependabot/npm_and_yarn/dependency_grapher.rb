@@ -65,6 +65,11 @@ module Dependabot
         # in the dependency graph for security scanning.
         file_parser.dealias_packages!
 
+        # Use the lockfile's semver version for git dependencies so manifest and
+        # lockfile entries deduplicate and match relationship resolver keys.
+        parser = file_parser
+        parser.prefer_lockfile_versions_for_git! if parser.is_a?(NpmAndYarn::FileParser)
+
         # Graph jobs never call `FileParser#parse` through `#ecosystem` (unlike
         # update/security jobs), so without this the npm engine constraint for
         # this directory would never be set up, and the thread-local npm
