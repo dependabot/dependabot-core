@@ -36,33 +36,39 @@ module Dependabot
 
           fetcher = PackageDetailsFetcher.new(dependency: dependency, dependency_files: [], credentials: [])
           files = fetcher.simple_distributions(response, index_url).fetch(version, [])
-          python = Python::Version.new(python_version)
-          applicable = files.select { |file| supports_python?(file, python) }.uniq(&:url)
+          applicable = applicable_distributions(files, python_version)
           return if applicable.empty?
 
           # A constraints file may be used on multiple platforms. Require compatibility with every possible artifact.
+          index = URI.parse(index_url)
           applicable.flat_map do |file|
-            requirements = read(file, index: URI.parse(index_url))
+            requirements = read(file, index: index)
             return nil unless requirements
 
             requirements
           end.uniq
+        rescue Dependabot::SharedHelpers::HelperSubprocessFailed
+          nil
         end
 
-        sig { params(file: Distribution, python: Python::Version).returns(T::Boolean) }
-        private_class_method def self.supports_python?(file, python)
-          return false unless Python::Requirement.new(file.requires_python).satisfied_by?(python)
+        sig { params(files: T::Array[Distribution], python_version: String).returns(T::Array[Distribution]) }
+        private_class_method def self.applicable_distributions(files, python_version)
+          python = Python::Version.new(python_version)
+          eligible = files.uniq(&:url).select do |file|
+            Python::Requirement.new(file.requires_python).satisfied_by?(python)
+          rescue Gem::Requirement::BadRequirementError
+            true
+          end
+          return [] if eligible.empty?
 
-          filename = File.basename(URI.parse(file.url.to_s).path.to_s)
-          return true unless filename.end_with?(".whl")
+          filenames = eligible.map { |file| distribution_filename(URI.parse(file.url.to_s)) }
+          indexes = T.cast(run_helper("compatible_distribution_indexes", [filenames, python_version]), T::Array[Integer])
+          indexes.map { |index| eligible.fetch(index) }
+        end
 
-          tags, abi, = filename.delete_suffix(".whl").split("-").last(3)
-          return true unless tags && abi&.match?(/\Acp\d/)
-
-          tag = "cp#{python.release_segment.first(2).join}"
-          tags.split(".").any? { |value| !value.match?(/\Acp\d+\z/) || value == tag }
-        rescue Gem::Requirement::BadRequirementError
-          true
+        sig { params(uri: URI::Generic).returns(String) }
+        private_class_method def self.distribution_filename(uri)
+          File.basename(T.cast(URI::DEFAULT_PARSER.unescape(uri.path.to_s), String))
         end
 
         sig { params(file: Distribution, index: URI::Generic).returns(T.nilable(T::Array[String])) }
@@ -72,38 +78,41 @@ module Dependabot
 
           path = uri.path.to_s
           uri.fragment = nil
-          if index.is_a?(URI::HTTP) && uri.origin == index.origin &&
-             path.start_with?(index.path.to_s.sub(%r{/simple/?\z}i, "/"))
-            uri.userinfo = index.userinfo
-          end
+          uri.userinfo = index.userinfo if index.is_a?(URI::HTTP) && uri.origin == index.origin
+          filename = distribution_filename(uri)
           if file.core_metadata
             sidecar = uri.dup
             sidecar.path = "#{path}.metadata"
-            requirements = download(sidecar, wheel: false)
+            requirements = download(sidecar, filename: filename, sidecar: true)
             return requirements if requirements
           end
 
-          download(uri, wheel: true) if path.end_with?(".whl")
+          download(uri, filename: filename, sidecar: false) if filename.end_with?(".whl", ".tar.gz", ".zip")
         end
 
-        sig { params(uri: URI::HTTP, wheel: T::Boolean).returns(T.nilable(T::Array[String])) }
-        private_class_method def self.download(uri, wheel:)
+        sig { params(uri: URI::HTTP, filename: String, sidecar: T::Boolean).returns(T.nilable(T::Array[String])) }
+        private_class_method def self.download(uri, filename:, sidecar:)
           Tempfile.create("dependabot-python-distribution", binmode: true) do |file|
             response = get(String(uri), response_block: download_into(file))
             next unless response.status == 200
 
             file.flush
             T.cast(
-              SharedHelpers.run_helper_subprocess(
-                command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
-                function: "read_distribution_requirements",
-                args: [file.path, wheel]
-              ),
+              run_helper("read_distribution_requirements", [file.path, filename, sidecar]),
               T.nilable(T::Array[String])
             )
           end
         rescue DownloadTooLarge, Dependabot::SharedHelpers::HelperSubprocessFailed
           nil
+        end
+
+        sig { params(function: String, args: Object).returns(Object) }
+        private_class_method def self.run_helper(function, args)
+          SharedHelpers.run_helper_subprocess(
+            command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
+            function: function,
+            args: args
+          )
         end
 
         sig { params(file: File).returns(T.proc.params(chunk: String, _remaining: Integer, _total: Integer).void) }

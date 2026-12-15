@@ -2,6 +2,8 @@ import json
 import os
 import subprocess
 import sys
+import tarfile
+from io import BytesIO
 from zipfile import ZipFile
 
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
@@ -59,9 +61,21 @@ class TestRunRouting:
                 "Requires-Dist: typing-extensions>=4.14;\n python_version < '3.13'\n",
             )
 
-        result = run_helper("read_distribution_requirements", [str(wheel), True])
+        result = run_helper("read_distribution_requirements", [str(wheel), wheel.name, False])
 
         assert result["result"] == [
             "pydantic-core==2.50.5",
             "typing-extensions>=4.14; python_version < '3.13'",
         ]
+
+    def test_does_not_use_nonstatic_source_metadata(self, tmp_path):
+        source = tmp_path / "pydantic-2.14.4.tar.gz"
+        for version, fields in [("2.1", ""), ("2.2", "Dynamic: Requires-Dist\n")]:
+            metadata = f"Metadata-Version: {version}\nName: pydantic\nVersion: 2.14.4\n{fields}".encode()
+            with tarfile.open(source, "w:gz") as archive:
+                entry = tarfile.TarInfo("pydantic-2.14.4/PKG-INFO")
+                entry.size = len(metadata)
+                archive.addfile(entry, BytesIO(metadata))
+
+            result = run_helper("read_distribution_requirements", [str(source), source.name, False])
+            assert result["result"] is None

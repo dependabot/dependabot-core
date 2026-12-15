@@ -22,3 +22,5 @@ if __name__ == "__main__":
         print(hasher.get_pyproject_hash(*args["args"]))
     elif args["function"] == "read_distribution_requirements":
         print(json.dumps({"result": distribution_metadata.read_distribution_requirements(*args["args"])}))
+    elif args["function"] == "compatible_distribution_indexes":
+        print(json.dumps({"result": distribution_metadata.compatible_distribution_indexes(*args["args"])}))

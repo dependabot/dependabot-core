@@ -3,6 +3,9 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "rubygems/package"
+require "stringio"
+require "zlib"
 require "dependabot/config/ignore_condition"
 
 require "dependabot/dependency_file"
@@ -383,21 +386,30 @@ RSpec.describe Dependabot::Python::UpdateChecker do
 
     context "when the security fix is published on a Simple-only index" do
       let(:index) { "https://registry.example.com" }
-      let(:pypi_url) { "#{index}/simple/pydantic/" }
+      let(:pypi_url) { "#{index}/api/simple/pydantic/" }
       let(:auth) { %w(user token) }
       let(:credentials) do
         [Dependabot::Credential.new(
           "type" => "python_index",
-          "index-url" => "#{index}/simple/",
+          "index-url" => "#{index}/api/simple/",
           "token" => auth.join(":"),
           "replaces-base" => true
         )]
       end
       let(:pypi_response) do
-        '<a href="../../files/pydantic-2.14.4-cp310-cp310-win_amd64.whl" ' \
-          'data-core-metadata="true">pydantic-2.14.4-cp310-cp310-win_amd64.whl</a>' \
-          '<a href="../../files/pydantic-2.14.4-py3-none-any.whl" data-core-metadata="true">' \
-          "pydantic-2.14.4-py3-none-any.whl</a>"
+        wheels = %w(cp310-cp310-win_amd64 cp313-abi3-win_amd64 py2-none-any cp310-abi3-win_amd64).map do |tag|
+          file = "pydantic-2.14.4-#{tag}.whl"
+          %(<a href="/packages/#{file}" data-core-metadata="true">#{file}</a>)
+        end
+        wheels.join + '<a href="/packages/pydantic-2.14.4.tar.gz">pydantic-2.14.4.tar.gz</a>'
+      end
+      let(:source_archive) do
+        buffer = StringIO.new("".b)
+        metadata = "Metadata-Version: 2.2\nName: pydantic\nVersion: 2.14.4\nRequires-Dist: pydantic-core>=2.50.5\n"
+        Gem::Package::TarWriter.new(buffer) do |tar|
+          tar.add_file_simple("pydantic-2.14.4/PKG-INFO", 0o644, metadata.bytesize) { |file| file.write(metadata) }
+        end
+        Zlib.gzip(buffer.string)
       end
       let(:dependency_files) do
         super() + [Dependabot::DependencyFile.new(name: ".python-version", content: "3.12.3")]
@@ -409,16 +421,20 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       end
 
       before do
-        stub_request(:get, %r{\A#{Regexp.escape(index)}/pypi/}).to_return(status: 404)
-        stub_request(:get, "#{index}/simple/pydantic-core/").to_return(
+        stub_request(:get, %r{\A#{Regexp.escape(index)}/api/pypi/}).to_return(status: 404)
+        stub_request(:get, "#{index}/api/simple/pydantic-core/").to_return(
           body: %w(2.46.5 2.50.5).map do |version|
             file = "pydantic_core-#{version}-py3-none-any.whl"
             "<a href=\"https://files.example.com/#{file}\" data-dist-info-metadata=\"true\">#{file}</a>"
           end.join
         )
-        stub_request(:get, "#{index}/files/pydantic-2.14.4-py3-none-any.whl.metadata").with(basic_auth: auth).to_return(
-          body: "Metadata-Version: 2.1\nName: pydantic\nVersion: 2.14.4\nRequires-Dist: pydantic-core==2.50.5\n"
-        )
+        metadata = "Metadata-Version: 2.1\nName: pydantic\nVersion: 2.14.4\nRequires-Dist: pydantic-core==2.50.5\n"
+        stub_request(:get, "#{index}/packages/pydantic-2.14.4-cp310-abi3-win_amd64.whl.metadata")
+          .with(basic_auth: auth)
+          .to_return(body: metadata)
+        stub_request(:get, "#{index}/packages/pydantic-2.14.4.tar.gz")
+          .with(basic_auth: auth)
+          .to_return(body: source_archive)
         %w(2.46.5 2.50.5).each do |version|
           stub_request(:get, "https://files.example.com/pydantic_core-#{version}-py3-none-any.whl.metadata")
             .with { |request| !request.headers.key?("Authorization") }
@@ -438,6 +454,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
 
         expect(files.find { |file| file.name == "constraints.txt" }.content)
           .to include("pydantic==2.14.4\npydantic-core==2.50.5\n")
+        expect(a_request(:get, "#{index}/packages/pydantic-2.14.4.tar.gz")).to have_been_made.once
       end
 
       context "when another applicable wheel needs a different pin" do
