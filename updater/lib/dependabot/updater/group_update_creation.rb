@@ -175,7 +175,7 @@ module Dependabot
             next
           end
 
-          updated_dependencies = compile_updates_for(dependency, dependency_files, group)
+          updated_dependencies = compile_updates_for(dependency, dependency_files, group, reparsed_dependencies)
           if original_dependency &&
              Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(dependency)
             original_dependency.metadata[
@@ -489,19 +489,22 @@ module Dependabot
       #
       # This method **must** must return an Array when it errors
       #
+      # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
       sig do
         params(
           dependency: Dependabot::Dependency,
           dependency_files: T::Array[Dependabot::DependencyFile],
-          group: Dependabot::DependencyGroup
+          group: Dependabot::DependencyGroup,
+          parsed_dependencies: T::Array[Dependabot::Dependency]
         )
           .returns(T::Array[Dependabot::Dependency])
       end
-      def compile_updates_for(dependency, dependency_files, group) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
+      def compile_updates_for(dependency, dependency_files, group, parsed_dependencies = [])
         checker = update_checker_for(
           dependency,
           dependency_files,
           group,
+          parsed_dependencies,
           raise_on_ignored: raise_on_ignored?(dependency)
         )
 
@@ -575,6 +578,7 @@ module Dependabot
         error_handler.handle_dependency_error(error: e, dependency: dependency, dependency_group: group)
         [] # return an empty set
       end
+      # rubocop:enable Metrics/MethodLength, Metrics/AbcSize
 
       sig { params(dependency: Dependabot::Dependency, group: Dependabot::DependencyGroup, reason: String).void }
       def mark_handled_for_group_by_name(dependency, group, reason)
@@ -604,11 +608,12 @@ module Dependabot
           dependency: Dependabot::Dependency,
           dependency_files: T::Array[Dependabot::DependencyFile],
           dependency_group: Dependabot::DependencyGroup,
+          parsed_dependencies: T::Array[Dependabot::Dependency],
           raise_on_ignored: T::Boolean
         )
           .returns(Dependabot::UpdateCheckers::Base)
       end
-      def update_checker_for(dependency, dependency_files, dependency_group, raise_on_ignored:)
+      def update_checker_for(dependency, dependency_files, dependency_group, parsed_dependencies, raise_on_ignored:)
         Dependabot::UpdateCheckers.for_package_manager(job.package_manager).new(
           dependency: dependency,
           dependency_files: dependency_files,
@@ -620,15 +625,16 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: group_checker_options
+          options: group_checker_options(parsed_dependencies)
         )
       end
 
-      sig { returns(T::Hash[Symbol, T.anything]) }
-      def group_checker_options
+      sig { params(parsed_dependencies: T::Array[Dependabot::Dependency]).returns(T::Hash[Symbol, T.anything]) }
+      def group_checker_options(parsed_dependencies)
         return job.experiments unless job.package_manager == "pip"
 
         job.experiments.merge(
+          coupled_pin_dependencies: parsed_dependencies,
           coupled_peer_ignored_versions: ->(peer) { job.ignore_conditions_for(T.cast(peer, Dependabot::Dependency)) }
         )
       end

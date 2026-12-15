@@ -3,6 +3,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "dependabot/config/ignore_condition"
 
 require "dependabot/dependency_file"
 require "dependabot/dependency"
@@ -331,7 +332,10 @@ RSpec.describe Dependabot::Python::UpdateChecker do
         options: checker_options
       )
     end
-    let(:checker_options) { {} }
+    let(:checker_options) { { coupled_pin_dependencies: parsed_dependencies } }
+    let(:parsed_dependencies) do
+      Dependabot::Python::FileParser.new(dependency_files: dependency_files, source: nil).parse
+    end
     let(:dependency_group) do
       Dependabot::DependencyGroup.new(name: "pydantic", rules: { "patterns" => ["pydantic", "pydantic-*"] })
     end
@@ -387,9 +391,13 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       end
     end
 
-    context "when the companion version is ignored" do
+    context "when minor updates to the installed companion are ignored" do
       let(:checker_options) do
-        { coupled_peer_ignored_versions: ->(_peer) { ["== 2.50.5"] } }
+        condition = Dependabot::Config::IgnoreCondition.new(
+          dependency_name: "pydantic-core",
+          update_types: ["version-update:semver-minor"]
+        )
+        super().merge(coupled_peer_ignored_versions: ->(peer) { condition.ignored_versions(peer, false) })
       end
 
       it "does not update the coupled pins" do
@@ -399,7 +407,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
 
     context "when the companion is still in cooldown" do
       let(:cooldown_options) do
-        Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7, include: ["pydantic-core"])
+        Dependabot::Package::ReleaseCooldownOptions.new(semver_minor_days: 7, include: ["pydantic-core"])
       end
 
       before do

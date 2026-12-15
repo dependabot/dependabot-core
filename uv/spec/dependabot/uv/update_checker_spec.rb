@@ -6,6 +6,7 @@ require "spec_helper"
 
 require "dependabot/dependency_file"
 require "dependabot/dependency"
+require "dependabot/dependency_group"
 require "dependabot/uv/file_updater"
 require "dependabot/uv/update_checker"
 require "dependabot/requirements_update_strategy"
@@ -80,6 +81,43 @@ RSpec.describe Dependabot::Uv::UpdateChecker do
   end
 
   it_behaves_like "an update checker"
+
+  describe "coupled constraints pins" do
+    let(:dependency_version) { "2.13.5" }
+    let(:dependency_name) { "pydantic" }
+    let(:dependency_requirements) do
+      [{ file: "constraints.txt", requirement: "==2.13.5", groups: [], source: nil }]
+    end
+    let(:dependency_files) do
+      [Dependabot::DependencyFile.new(
+        name: "constraints.txt",
+        content: "pydantic==2.13.5\n    # via project\npydantic-core==2.46.5\n    # via pydantic\n"
+      )]
+    end
+    let(:pypi_url) { "https://pypi.org/simple/pydantic/" }
+    let(:pypi_response) do
+      '<a href="https://files.example.com/pydantic-2.14.4.tar.gz">pydantic-2.14.4.tar.gz</a>'
+    end
+    let(:checker) do
+      described_class.new(
+        dependency: dependency,
+        dependency_files: dependency_files,
+        credentials: credentials,
+        dependency_group: Dependabot::DependencyGroup.new(name: "pydantic", rules: { "patterns" => ["pydantic*"] }),
+        options: { coupled_pin_dependencies: [dependency] }
+      )
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.14.4/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["pydantic-core==2.50.5"] } }.to_json)
+    end
+
+    it "does not attempt a coupled update that uv cannot write" do
+      expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+      expect(a_request(:get, "https://pypi.org/pypi/pydantic/2.14.4/json/")).not_to have_been_made
+    end
+  end
 
   describe "#requirements_update_strategy" do
     subject(:strategy) { checker.requirements_update_strategy }

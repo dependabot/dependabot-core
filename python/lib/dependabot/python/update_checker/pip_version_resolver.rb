@@ -28,7 +28,7 @@ module Dependabot
         class ConstraintsPin < T::Struct
           const :name, String
           const :version, String
-          const :requirement, Dependabot::DependencyRequirement
+          const :file, String
           prop :dependents, T.nilable(T::Array[String])
         end
 
@@ -95,25 +95,23 @@ module Dependabot
           nil
         end
 
-        # When the latest version requires other exact pins from the same constraints file
+        # When the target release requires other exact pins from the same constraints file
         # (e.g. pydantic requires pydantic-core==x), returns the pins that must move with it.
-        sig { returns(T.nilable(CoupledUpdate)) }
-        def coupled_update
-          candidate = latest_version_finder.latest_version(language_version: language_version_manager.python_version)
-          return nil if candidate.nil?
-          return nil unless compatible_with_pinned_pyproject_dependencies?(candidate)
-          return nil unless constraints_pins_allow?(candidate)
+        sig { params(parsed_dependencies: T::Array[Dependabot::Dependency]).returns(T.nilable(CoupledUpdate)) }
+        def coupled_update(parsed_dependencies)
+          candidate = coupled_candidate
+          return nil unless candidate && compatible_with_pinned_pyproject_dependencies?(candidate)
 
           conflicts = candidate_pin_conflicts(candidate)
           return nil if conflicts.empty?
 
-          peers = conflicts.map { |pin, requirements| coupled_peer(pin, requirements, candidate) }
-          return nil if peers.any?(&:nil?)
+          peers = conflicts.filter_map do |pin, requirements|
+            installed = parsed_dependencies.find { |dep| dep.name == pin.name }
+            coupled_peer(pin, requirements, installed) if installed
+          end
+          return nil unless peers.length == conflicts.length && proposed_pins_compatible?(candidate, peers)
 
-          resolved_peers = peers.compact
-          return nil unless proposed_pins_compatible?(candidate, resolved_peers)
-
-          CoupledUpdate.new(version: candidate, peers: resolved_peers)
+          CoupledUpdate.new(version: candidate, peers: peers)
         end
 
         sig { returns(T.nilable(Dependabot::Version)) }
@@ -133,6 +131,21 @@ module Dependabot
         end
 
         private
+
+        sig { returns(T.nilable(Dependabot::Version)) }
+        def coupled_candidate
+          return if constraints_pins.empty?
+          return unless constraints_pins.map(&:name).uniq.length == constraints_pins.length
+
+          python_version = language_version_manager.python_version
+          installed = dependency.numeric_version
+          candidate = if installed && security_advisories.any? { |advisory| advisory.vulnerable?(installed) }
+                        latest_version_finder.lowest_security_fix_version(language_version: python_version)
+                      else
+                        latest_version_finder.latest_version(language_version: python_version)
+                      end
+          candidate if candidate && constraints_pins_allow?(candidate)
+        end
 
         sig { returns(Dependabot::Dependency) }
         attr_reader :dependency
@@ -207,8 +220,8 @@ module Dependabot
         # Checks that pins which depend on this dependency accept the candidate.
         sig { params(candidate: Dependabot::Version).returns(T::Boolean) }
         def constraints_pins_allow?(candidate)
-          own_pin = constraints_pins.find { |pin| pin.name == normalised_dependency_name }
-          dependents = own_pin&.dependents
+          own_pins = constraints_pins.select { |pin| pin.name == normalised_dependency_name }
+          dependents = own_pins.first&.dependents if own_pins.one?
 
           constraints_pins.all? do |pin|
             next true if pin.name == normalised_dependency_name
@@ -241,31 +254,43 @@ module Dependabot
           params(
             pin: ConstraintsPin,
             requirements: T::Array[String],
-            candidate: Dependabot::Version
+            installed: Dependabot::Dependency
           ).returns(T.nilable(Dependabot::Dependency))
         end
-        def coupled_peer(pin, requirements, candidate)
+        def coupled_peer(pin, requirements, installed)
+          previous_requirement = companion_requirement(pin, installed)
+          return nil unless previous_requirement
+
           exact_versions = requirements.filter_map { |req| req.match(/\A===?\s*(?<version>\S+)\z/)&.[](:version) }
           return nil unless exact_versions.uniq.length == 1
 
           new_version = T.must(exact_versions.first)
           return nil unless Python::Version.correct?(new_version)
           return nil unless requirements_satisfied?(requirements, Python::Version.new(new_version))
-          return nil unless pin_allows?(name: pin.name, version: new_version, candidate: candidate)
+          return nil unless eligible_companion_release?(installed, new_version)
 
-          peer = Dependabot::Dependency.new(
+          Dependabot::Dependency.new(
             name: pin.name,
             version: new_version,
-            previous_version: pin.version,
+            previous_version: installed.version,
             requirements: [
-              Dependabot::DependencyRequirement.create(pin.requirement.merge(requirement: "==#{new_version}"))
+              Dependabot::DependencyRequirement.create(previous_requirement.merge(requirement: "==#{new_version}"))
             ],
-            previous_requirements: [pin.requirement],
-            package_manager: dependency.package_manager
+            previous_requirements: installed.requirements,
+            package_manager: installed.package_manager,
+            metadata: installed.metadata
           )
-          return nil unless eligible_companion_release?(peer, new_version)
+        end
 
-          peer
+        sig do
+          params(pin: ConstraintsPin, installed: Dependabot::Dependency)
+            .returns(T.nilable(Dependabot::DependencyRequirement))
+        end
+        def companion_requirement(pin, installed)
+          return unless installed.version == pin.version && installed.requirements.one?
+
+          requirement = installed.requirements.first
+          requirement if requirement&.file == pin.file && requirement&.requirement_string == "==#{pin.version}"
         end
 
         sig { params(peer: Dependabot::Dependency, version: String).returns(T::Boolean) }
@@ -336,22 +361,16 @@ module Dependabot
 
         sig { returns(T::Array[ConstraintsPin]) }
         def constraints_pins
-          @constraints_pins ||= dependency.requirements.flat_map do |requirement|
-            raw_file = requirement.file
-            next [] unless raw_file && constraints_file?(raw_file, normalize_path(raw_file))
+          @constraints_pins ||= dependency.requirements.filter_map(&:file).uniq.flat_map do |raw_file|
+            next [] unless constraints_file?(raw_file, normalize_path(raw_file))
 
             file = dependency_files.find { |f| normalize_path(f.name) == normalize_path(raw_file) }
-            file ? pins_in(file, requirement) : []
-          end.uniq(&:name)
+            file ? pins_in(file) : []
+          end
         end
 
-        sig do
-          params(
-            file: Dependabot::DependencyFile,
-            requirement: Dependabot::DependencyRequirement
-          ).returns(T::Array[ConstraintsPin])
-        end
-        def pins_in(file, requirement)
+        sig { params(file: Dependabot::DependencyFile).returns(T::Array[ConstraintsPin]) }
+        def pins_in(file)
           pins = T.let([], T::Array[ConstraintsPin])
           in_via = T.let(false, T::Boolean)
           file.content.to_s.gsub(/\\\s*\n\s*/, " ").each_line do |line|
@@ -369,9 +388,7 @@ module Dependabot
             pins << ConstraintsPin.new(
               name: name,
               version: version,
-              requirement: Dependabot::DependencyRequirement.create(
-                requirement.merge(file: file.name, requirement: "==#{version}")
-              )
+              file: file.name
             )
           end
           pins
@@ -381,12 +398,23 @@ module Dependabot
         def parse_constraints_pin(line)
           without_hashes = line.gsub(/\s+--hash(?:=|\s+)\S+/, "")
           requirement_string, marker = split_requirement_and_marker(without_hashes.sub(/\s#.*/, "").strip)
-          return nil unless requirement_string && marker_satisfied_for_python?(marker)
+          return nil unless requirement_string && pin_marker_applies?(marker)
 
           match = requirement_string.match(CONSTRAINTS_PIN_REGEX)
           return nil unless match && Python::Version.correct?(match[:version])
 
           [NameNormaliser.normalise(T.must(match[:name])), T.must(match[:version])]
+        end
+
+        sig { params(marker: T.nilable(String)).returns(T::Boolean) }
+        def pin_marker_applies?(marker)
+          return true if marker.nil? || marker.empty?
+
+          evaluator = @pin_marker_evaluator ||= T.let(
+            Dependabot::Python::MarkerEvaluator.new(non_python_markers_satisfied: true),
+            T.nilable(Dependabot::Python::MarkerEvaluator)
+          )
+          evaluator.marker_satisfied?(marker: marker, python_version: language_version_manager.python_version)
         end
 
         # pip-compile style "# via" annotations list the packages that depend on a pin,

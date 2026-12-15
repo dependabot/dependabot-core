@@ -212,12 +212,20 @@ module Dependabot
 
         @coupled_update = T.let(nil, T.nilable(PipVersionResolver::CoupledUpdate))
         group = dependency_group
-        return unless group && !git_dependency? && resolver_type == :requirements
+        return unless group && coupled_constraints_supported?
 
-        update = pip_version_resolver.coupled_update
+        parsed_dependencies = T.cast(options[:coupled_pin_dependencies], T.nilable(T::Array[Dependabot::Dependency]))
+        return unless parsed_dependencies
+
+        update = pip_version_resolver.coupled_update(parsed_dependencies)
         return unless update&.peers&.all? { |peer| group.contains?(peer) && group_allows_peer?(group, peer) }
 
         @coupled_update = update
+      end
+
+      sig { returns(T::Boolean) }
+      def coupled_constraints_supported?
+        dependency.package_manager == "pip" && !git_dependency? && resolver_type == :requirements
       end
 
       sig { params(group: Dependabot::DependencyGroup, peer: Dependabot::Dependency).returns(T::Boolean) }
