@@ -314,8 +314,7 @@ RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
         .with("pip").and_return(Dependabot::Bundler::Requirement)
       allow(stub_update_checker_class).to receive(:new) do |options:, **|
         candidates = options.fetch(:coupled_pin_dependencies)
-        allowed = candidates.include?(installed_dependencies.last) &&
-                  options.fetch(:security_coupled_peer_allowed).call(companion_update)
+        allowed = candidates.include?(installed_dependencies.last)
         allow(stub_update_checker).to receive(:can_update?).with(requirements_to_unlock: :own).and_return(false)
         allow(stub_update_checker).to receive(:can_update?).with(requirements_to_unlock: :all).and_return(allowed)
         allow(stub_update_checker).to receive(:updated_dependencies)
@@ -343,6 +342,17 @@ RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
       it "does not submit a partial update" do
         expect(perform.updated_dependencies).to be_empty
         expect(mock_service).not_to have_received(:create_pull_request)
+        expect(Dependabot::DependencyChangeBuilder).not_to have_received(:create_from)
+      end
+    end
+
+    context "when the allow rules exclude the lead" do
+      let(:allowed_updates) { [{ "dependency-name" => "pydantic-core", "update-type" => "security" }] }
+
+      it "does not write either pin" do
+        expect(perform.updated_dependencies).to be_empty
+        expect(mock_service).not_to have_received(:create_pull_request)
+        expect(Dependabot::DependencyChangeBuilder).not_to have_received(:create_from)
       end
     end
 

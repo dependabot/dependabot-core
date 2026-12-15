@@ -218,7 +218,7 @@ module Dependabot
         return unless parsed_dependencies
 
         update = pip_version_resolver.coupled_update(parsed_dependencies)
-        return unless update&.peers&.all? { |peer| eligible_coupled_peer?(group, peer) }
+        return unless update&.peers&.all? { |peer| group.contains?(peer) && group_allows_peer?(group, peer) }
 
         @coupled_update = update
       end
@@ -226,17 +226,6 @@ module Dependabot
       sig { returns(T::Boolean) }
       def coupled_constraints_supported?
         dependency.package_manager == "pip" && !git_dependency? && resolver_type == :requirements
-      end
-
-      sig { params(group: Dependabot::DependencyGroup, peer: Dependabot::Dependency).returns(T::Boolean) }
-      def eligible_coupled_peer?(group, peer)
-        return false unless group.contains?(peer) && group_allows_peer?(group, peer)
-
-        allowed = T.cast(
-          options[:security_coupled_peer_allowed],
-          T.nilable(T.proc.params(peer: Dependabot::Dependency).returns(T::Boolean))
-        )
-        allowed.nil? || (vulnerable? && allowed.call(peer))
       end
 
       sig { params(group: Dependabot::DependencyGroup, peer: Dependabot::Dependency).returns(T::Boolean) }
@@ -397,6 +386,7 @@ module Dependabot
               T.nilable(T.proc.params(peer: Dependabot::Dependency).returns(T::Array[String]))
             ),
             metadata_cache: T.cast(options[:pip_pin_metadata_cache], T.nilable(PipVersionResolver::MetadataCache)),
+            metadata_failures: T.cast(options[:pip_pin_metadata_failures], T.nilable(T::Hash[String, Integer])),
             security_advisories: security_advisories
           ),
           T.nilable(PipVersionResolver)

@@ -460,6 +460,12 @@ module Dependabot
           .returns(T.any(Dependabot::DependencyChange, FalseClass))
       end
       def create_change_for(lead_dependency, updated_dependencies, dependency_files, dependency_group)
+        if job.package_manager == "pip" &&
+           updated_dependencies.any? { |dep| dep.metadata_boolean(:coupled_pin_companion) }
+          selector = GroupDependencySelector.new(group: dependency_group, dependency_snapshot: dependency_snapshot)
+          return false unless updated_dependencies.all? { |dep| selector.includes_update?(dep, job: job) }
+        end
+
         Dependabot.logger.info(
           "Creating dependency change for #{lead_dependency.name} (#{lead_dependency.version}) " \
           "in group #{dependency_group.name}"
@@ -644,14 +650,7 @@ module Dependabot
         options = job.update_checker_options.merge(
           coupled_peer_ignored_versions: ->(peer) { job.ignore_conditions_for(T.cast(peer, Dependabot::Dependency)) }
         )
-        if job.security_updates_only?
-          selector = GroupDependencySelector.new(group: group, dependency_snapshot: dependency_snapshot)
-          peer_allowed = ->(peer) { selector.allows_coupled_peer?(T.cast(peer, Dependabot::Dependency), job: job) }
-          return options.merge(
-            coupled_pin_dependencies: parsed_dependencies,
-            security_coupled_peer_allowed: peer_allowed
-          )
-        end
+        return options.merge(coupled_pin_dependencies: parsed_dependencies) if job.security_updates_only?
 
         assigned_names = group.dependencies.select { |dep| dependency_in_current_directory?(dep) }.to_set(&:name)
         options.merge(

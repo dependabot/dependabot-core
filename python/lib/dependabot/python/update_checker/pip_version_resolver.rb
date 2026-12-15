@@ -42,7 +42,8 @@ module Dependabot
           \A(?<name>[A-Za-z0-9][A-Za-z0-9._\-]*)(?:\[[^\]]+\])?\s*==\s*(?<version>[^\s;]+)\z
         /x
         PLATFORM_MARKER = /\b(?:os_name|sys_platform|platform_\w+|implementation_(?:name|version))\b/
-        MetadataCache = T.type_alias { T::Hash[[T::Array[String], String, String], T.nilable(T::Array[String])] }
+        MetadataCache = T.type_alias { T::Hash[[String, String, String, String], T.nilable(T::Array[String])] }
+        MAX_OPTIONAL_METADATA_FAILURES = 3
 
         sig do
           params(
@@ -54,7 +55,8 @@ module Dependabot
             update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
             raise_on_ignored: T::Boolean,
             peer_ignored_versions: T.nilable(T.proc.params(peer: Dependabot::Dependency).returns(T::Array[String])),
-            metadata_cache: T.nilable(MetadataCache)
+            metadata_cache: T.nilable(MetadataCache),
+            metadata_failures: T.nilable(T::Hash[String, Integer])
           ).void
         end
         def initialize(
@@ -66,7 +68,8 @@ module Dependabot
           update_cooldown: nil,
           raise_on_ignored: false,
           peer_ignored_versions: nil,
-          metadata_cache: nil
+          metadata_cache: nil,
+          metadata_failures: nil
         )
           @dependency = dependency
           @dependency_files = dependency_files
@@ -82,6 +85,7 @@ module Dependabot
           @marker_evaluator = T.let(nil, T.nilable(Dependabot::Python::MarkerEvaluator))
           @registry_urls = T.let(nil, T.nilable(T::Array[String]))
           @requires_dist_cache = T.let(metadata_cache || {}, MetadataCache)
+          @metadata_failures = T.let(metadata_failures || {}, T::Hash[String, Integer])
           @constraints_pins = T.let(nil, T.nilable(T::Array[ConstraintsPin]))
           @constraints_files = T.let(nil, T.nilable(T::Array[String]))
           @constraints_file_basenames = T.let(nil, T.nilable(T::Array[String]))
@@ -142,12 +146,11 @@ module Dependabot
 
           python_version = language_version_manager.python_version
           installed = dependency.numeric_version
-          candidate = if installed && security_advisories.any? { |advisory| advisory.vulnerable?(installed) }
-                        latest_version_finder.lowest_security_fix_version(language_version: python_version)
-                      else
-                        latest_version_finder.latest_version(language_version: python_version)
-                      end
-          candidate if candidate && constraints_pins_allow?(candidate)
+          if installed && security_advisories.any? { |advisory| advisory.vulnerable?(installed) }
+            latest_version_finder.lowest_security_fix_version(language_version: python_version)
+          else
+            latest_version_finder.latest_version(language_version: python_version)
+          end
         end
 
         sig { returns(Dependabot::Dependency) }
@@ -215,35 +218,39 @@ module Dependabot
 
         sig { params(candidate: Dependabot::Version).returns(T::Boolean) }
         def compatible_with_pins?(candidate)
-          compatible_with_pinned_pyproject_dependencies?(candidate) &&
-            constraints_pins_allow?(candidate) &&
+          return false unless compatible_with_pinned_pyproject_dependencies?(candidate)
+          return true unless dependency.package_manager == "pip"
+
+          unchanged_pins_allow?(normalised_dependency_name => candidate) &&
             candidate_pin_conflicts(candidate)&.empty? == true
         end
 
-        # Checks that pins which depend on this dependency accept the candidate.
-        sig { params(candidate: Dependabot::Version).returns(T::Boolean) }
-        def constraints_pins_allow?(candidate)
+        sig { params(updates: T::Hash[String, Dependabot::Version]).returns(T::Boolean) }
+        def unchanged_pins_allow?(updates)
           constraints_pins.all? do |pin|
-            next true if pin.name == normalised_dependency_name
+            next true if updates.key?(pin.name)
 
-            pin_allows?(name: pin.name, version: pin.version, candidate: candidate)
+            updates.all? do |name, version|
+              pin_allows?(name: pin.name, version: pin.version, candidate: version, target: name)
+            end
           end
         end
 
         # Finds pins that the candidate itself requires at a different version.
         sig do
-          params(candidate: Dependabot::Version).returns(T.nilable(T::Array[[ConstraintsPin, T::Array[String]]]))
+          params(candidate: Dependabot::Version, name: String, updates: T::Hash[String, Dependabot::Version])
+            .returns(T.nilable(T::Array[[ConstraintsPin, T::Array[String]]]))
         end
-        def candidate_pin_conflicts(candidate)
-          peers = constraints_pins.reject { |pin| pin.name == normalised_dependency_name }
+        def candidate_pin_conflicts(candidate, name: normalised_dependency_name, updates: {})
+          peers = constraints_pins.reject { |pin| pin.name == name }
           return [] if peers.empty?
 
-          requires_dist = requires_dist_for(name: dependency.name, version: candidate.to_s)
+          requires_dist = requires_dist_for(name: name, version: candidate.to_s, required: true)
           return nil if requires_dist.nil?
 
           peers.filter_map do |pin|
             requirements = requirements_on(target: pin.name, requires_dist: requires_dist)
-            next if requirements_satisfied?(requirements, Python::Version.new(pin.version))
+            next if requirements_satisfied?(requirements, updates[pin.name] || Python::Version.new(pin.version))
 
             [pin, requirements]
           end
@@ -314,12 +321,15 @@ module Dependabot
 
         sig { params(candidate: Dependabot::Version, peers: T::Array[Dependabot::Dependency]).returns(T::Boolean) }
         def safe_coupled_pins?(candidate, peers)
-          return false if compiled_output_pins?([normalised_dependency_name, *peers.map(&:name)])
-          return false unless peers.all? do |peer|
-            compatible_with_pinned_pyproject_dependencies?(Python::Version.new(peer.version), target: peer.name)
-          end
+          updates = T.let({ normalised_dependency_name => candidate }, T::Hash[String, Dependabot::Version])
+          peers.each { |peer| updates[peer.name] = Python::Version.new(peer.version) }
+          return false if compiled_output_pins?(updates.keys) || !unchanged_pins_allow?(updates)
 
-          proposed_pins_compatible?(candidate, peers)
+          peers.all? do |peer|
+            version = updates.fetch(peer.name)
+            compatible_with_pinned_pyproject_dependencies?(version, target: peer.name) &&
+              candidate_pin_conflicts(version, name: peer.name, updates: updates)&.empty? == true
+          end
         end
 
         sig { params(names: T::Array[String]).returns(T::Boolean) }
@@ -327,27 +337,6 @@ module Dependabot
           matcher = PipCompileFileMatcher.new(dependency_files.select { |file| file.name.end_with?(".in") })
           dependency_files.any? do |file|
             matcher.lockfile_for_pip_compile_file?(file) && pins_in(file).any? { |pin| names.include?(pin.name) }
-          end
-        end
-
-        sig { params(candidate: Dependabot::Version, peers: T::Array[Dependabot::Dependency]).returns(T::Boolean) }
-        def proposed_pins_compatible?(candidate, peers)
-          versions = constraints_pins.to_h { |pin| [pin.name, pin.version] }
-          versions[normalised_dependency_name] = candidate.to_s
-          peers.each { |peer| versions[NameNormaliser.normalise(peer.name)] = peer.version.to_s }
-          changed = [normalised_dependency_name, *peers.map { |peer| NameNormaliser.normalise(peer.name) }]
-
-          versions.all? do |name, version|
-            requirements = requires_dist_for(name: name, version: version)
-            next false if requirements.nil? && changed.include?(name)
-            next true if requirements.nil?
-
-            versions.all? do |target, target_version|
-              requirements_satisfied?(
-                requirements_on(target: target, requires_dist: requirements),
-                Python::Version.new(target_version)
-              )
-            end
           end
         end
 
@@ -528,24 +517,22 @@ module Dependabot
         end
 
         # A failed lookup is distinct from a release with no requirements.
-        sig { params(name: String, version: String).returns(T.nilable(T::Array[String])) }
-        def requires_dist_for(name:, version:)
-          cache_key = [registry_urls, NameNormaliser.normalise(name), version]
-          return @requires_dist_cache[cache_key] if @requires_dist_cache.key?(cache_key)
+        sig { params(name: String, version: String, required: T::Boolean).returns(T.nilable(T::Array[String])) }
+        def requires_dist_for(name:, version:, required: false)
+          name = NameNormaliser.normalise(name)
+          registry_urls.each do |url|
+            key = [url, language_version_manager.python_version, name, version]
+            unless @requires_dist_cache.key?(key)
+              next if !required && @metadata_failures.fetch(url, 0) >= MAX_OPTIONAL_METADATA_FAILURES
 
-          requires_dist = fetch_requires_dist(name: name, version: version)
-          if requires_dist.nil?
-            Dependabot.logger.warn(
-              "Skipping #{name}==#{version} in compatibility check for #{dependency.name}: metadata unavailable"
-            )
-          end
-          @requires_dist_cache[cache_key] = requires_dist
-        end
-
-        sig { params(name: String, version: String).returns(T.nilable(T::Array[String])) }
-        def fetch_requires_dist(name:, version:)
-          registry_urls.each do |registry_url|
-            requirements = fetch_registry_requirements(registry_url: registry_url, name: name, version: version)
+              @requires_dist_cache[key] = fetch_registry_requirements(registry_url: url, name: name, version: version)
+              unless @requires_dist_cache[key]
+                Dependabot.logger.warn(
+                  "Skipping #{name}==#{version} in compatibility check for #{dependency.name}: metadata unavailable"
+                )
+              end
+            end
+            requirements = @requires_dist_cache[key]
             return requirements if requirements
           end
           nil
@@ -554,26 +541,35 @@ module Dependabot
         sig { params(registry_url: String, name: String, version: String).returns(T.nilable(T::Array[String])) }
         def fetch_registry_requirements(registry_url:, name:, version:)
           json_url = registry_url.sub(%r{/simple/?$}i, "/pypi/")
-          url = "#{json_url}#{NameNormaliser.normalise(name)}/#{version}/json/"
-          response = Dependabot::RegistryClient.get(url: url, cache_errors: false)
+          response = Package::DistributionRequirements.get("#{json_url}#{name}/#{version}/json/")
           return requires_dist_from_response(response) if response.status == 200
 
           if response.status == 404
             return if Package::MAIN_PYPI_INDEXES.include?(registry_url)
 
-            return Package::DistributionRequirements.new(dependency_files: dependency_files, credentials: credentials)
-                                                    .fetch(index_url: registry_url, name: name, version: version)
+            return Package::DistributionRequirements.fetch(
+              index_url: registry_url,
+              name: name,
+              version: version,
+              python_version: language_version_manager.python_version
+            )
           end
 
           Dependabot.logger.warn(
             "Unexpected python dependency metadata response #{response.status} for #{name}@#{version}"
           )
           nil
-        rescue JSON::ParserError
+        rescue JSON::ParserError, Dependabot::DependencyFileNotResolvable
           Dependabot.logger.warn("Failed to parse python dependency metadata JSON response")
           nil
-        rescue Excon::Error::Timeout, Excon::Error::Socket, URI::InvalidURIError
+        rescue Excon::Error
+          failures = @metadata_failures[registry_url] = @metadata_failures.fetch(registry_url, 0) + 1
+          if failures == MAX_OPTIONAL_METADATA_FAILURES
+            Dependabot.logger.warn("Skipping further optional Python pin metadata lookups for an unavailable index")
+          end
           Dependabot.logger.warn("Failed to fetch python dependency metadata for #{name}@#{version}")
+          nil
+        rescue URI::InvalidURIError
           nil
         end
 

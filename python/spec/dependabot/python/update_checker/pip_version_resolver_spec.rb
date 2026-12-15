@@ -373,6 +373,13 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     context "when metadata for a pinned dependent is unavailable" do
       let(:dependency_name) { "idna" }
       let(:dependency_version) { "3.6" }
+      let(:security_advisories) do
+        [Dependabot::SecurityAdvisory.new(
+          dependency_name: "idna",
+          package_manager: "pip",
+          vulnerable_versions: [Dependabot::Python::Requirement.new("<3.7")]
+        )]
+      end
 
       before do
         stub_versions("idna", %w(3.6 3.7))
@@ -381,7 +388,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       end
 
       it "skips that pin with a warning" do
-        expect(resolver.latest_resolvable_version).to eq(Dependabot::Python::Version.new("3.7"))
+        expect(resolver.lowest_resolvable_security_fix_version.to_s).to eq("3.7")
         expect(Dependabot.logger).to have_received(:warn)
           .with(/Skipping requests==2.31.0 in compatibility check for idna: metadata unavailable/)
       end
@@ -394,6 +401,23 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
         expect(a_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")).to have_been_made.once
         expect(a_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")).to have_been_made.once
+      end
+
+      context "when the index is repeatedly unavailable" do
+        let(:constraints_file) do
+          file = super().dup
+          file.content += "flask==3.1.0\n"
+          file
+        end
+
+        it "bounds peer requests without skipping the security candidate's metadata" do
+          stub_request(:get, %r{\Ahttps://pypi.org/pypi/(pydantic|pydantic-core|requests)/})
+            .to_return(status: 503)
+
+          expect(resolver.lowest_resolvable_security_fix_version.to_s).to eq("3.7")
+          expect(a_request(:get, "https://pypi.org/pypi/flask/3.1.0/json/")).not_to have_been_made
+          expect(a_request(:get, "https://pypi.org/pypi/idna/3.7/json/")).to have_been_made.once
+        end
       end
     end
   end

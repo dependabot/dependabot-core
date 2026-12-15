@@ -459,9 +459,10 @@ module Dependabot
       return experiments unless package_manager == "pip"
 
       cache = @pip_pin_metadata_cache ||= T.let(
-        {}, T.nilable(T::Hash[[T::Array[String], String, String], T.nilable(T::Array[String])])
+        {}, T.nilable(T::Hash[[String, String, String, String], T.nilable(T::Array[String])])
       )
-      experiments.merge(pip_pin_metadata_cache: cache)
+      failures = @pip_pin_metadata_failures ||= T.let({}, T.nilable(T::Hash[String, Integer]))
+      experiments.merge(pip_pin_metadata_cache: cache, pip_pin_metadata_failures: failures)
     end
 
     sig { returns(T::Hash[Symbol, Object]) }

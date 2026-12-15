@@ -117,12 +117,17 @@ module Dependabot
 
       sig { returns(T::Array[DependencyFile]) }
       def updated_requirement_based_files
-        RequirementFileUpdater.new(
-          dependencies: dependencies,
-          dependency_files: dependency_files,
-          credentials: credentials,
-          index_urls: pip_compile_index_urls
-        ).updated_dependency_files
+        changed_files = T.let({}, T::Hash[String, DependencyFile])
+        dependencies.each do |dependency|
+          files = dependency_files.map { |file| changed_files.fetch(file.path, file) }
+          RequirementFileUpdater.new(
+            dependencies: [dependency],
+            dependency_files: files,
+            credentials: credentials,
+            index_urls: pip_compile_index_urls
+          ).updated_dependency_files.each { |file| changed_files[file.path] = file }
+        end
+        changed_files.values
       end
 
       sig { returns(T::Array[T.nilable(String)]) }

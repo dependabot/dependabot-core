@@ -14,7 +14,7 @@ module Dependabot
         extend T::Sig
 
         RequirementChange = T.type_alias do
-          [Dependabot::Dependency, Dependabot::DependencyRequirement, T.nilable(Dependabot::DependencyRequirement)]
+          [Dependabot::DependencyRequirement, T.nilable(Dependabot::DependencyRequirement)]
         end
 
         require_relative "requirement_replacer"
@@ -51,15 +51,22 @@ module Dependabot
 
         private
 
+        sig { returns(Dependabot::Dependency) }
+        def dependency
+          # For now, we'll only ever be updating a single dependency
+          T.must(dependencies.first)
+        end
+
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def fetch_updated_dependency_files
           updated_contents = T.let({}, T::Hash[String, String])
 
-          unique_requirement_changes.each do |changed_dependency, new_req, old_req|
+          unique_requirement_changes.each do |pair|
+            new_req = pair[0]
+            old_req = pair[1]
             filename = T.must(new_req.file)
             content = updated_contents[filename] || T.must(T.must(get_original_file(filename)).content)
-            updated_contents[filename] =
-              updated_requirement_or_setup_file_content(content, changed_dependency, new_req, old_req)
+            updated_contents[filename] = updated_requirement_or_setup_file_content(content, new_req, old_req)
           end
 
           updated_contents.filter_map do |filename, content|
@@ -71,23 +78,24 @@ module Dependabot
           end
         end
 
-        # Deduplicates requirements for a dependency that share the same file and requirement strings.
+        # Deduplicates requirements that share the same file and requirement strings.
         # The replacer's regex matches all extras variants at once, so one call per
-        # unique (dependency, file, old_requirement, new_requirement) is sufficient.
+        # unique (file, old_requirement, new_requirement) is sufficient.
         sig { returns(T::Array[RequirementChange]) }
         def unique_requirement_changes
-          changes = dependencies.flat_map do |changed_dependency|
-            previous_reqs = changed_dependency.previous_requirements || []
-            changed_dependency.requirements.each_with_index.filter_map do |new_req, index|
-              old_req = matching_previous_requirement(changed_dependency, new_req, previous_reqs, index)
-              next if new_req == old_req
+          previous_reqs = dependency.previous_requirements || []
 
-              T.let([changed_dependency, new_req, old_req], RequirementChange)
-            end
+          changes = dependency.requirements.each_with_index.filter_map do |new_req, index|
+            old_req = matching_previous_requirement(new_req, previous_reqs, index)
+            next if new_req == old_req
+
+            T.let([new_req, old_req], RequirementChange)
           end
 
-          changes.uniq do |changed_dependency, new_req, old_req|
-            [changed_dependency.name, new_req.file, old_req&.requirement, new_req.requirement]
+          changes.uniq do |pair|
+            new_req = pair[0]
+            old_req = pair[1]
+            [new_req.file, old_req&.requirement, new_req.requirement]
           end
         end
 
@@ -97,13 +105,12 @@ module Dependabot
         # matching on file and groups alone can pick the wrong declaration.
         sig do
           params(
-            dependency: Dependabot::Dependency,
             new_req: Dependabot::DependencyRequirement,
             previous_reqs: T::Array[Dependabot::DependencyRequirement],
             index: Integer
           ).returns(T.nilable(Dependabot::DependencyRequirement))
         end
-        def matching_previous_requirement(dependency, new_req, previous_reqs, index)
+        def matching_previous_requirement(new_req, previous_reqs, index)
           positional = previous_reqs[index]
           if previous_reqs.length == dependency.requirements.length &&
              positional&.file == new_req.file && positional&.groups == new_req.groups
@@ -116,12 +123,11 @@ module Dependabot
         sig do
           params(
             content: String,
-            dependency: Dependabot::Dependency,
             new_req: Dependabot::DependencyRequirement,
             old_req: T.nilable(Dependabot::DependencyRequirement)
           ).returns(String)
         end
-        def updated_requirement_or_setup_file_content(content, dependency, new_req, old_req)
+        def updated_requirement_or_setup_file_content(content, new_req, old_req)
           # A version specifier is optional in Python packaging (PEP 508, pip
           # requirements format, PEP 621 / [tool.uv.sources]). When the new
           # requirement carries none there is nothing to rewrite, so leave the

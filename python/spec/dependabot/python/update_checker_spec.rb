@@ -384,14 +384,23 @@ RSpec.describe Dependabot::Python::UpdateChecker do
     context "when the security fix is published on a Simple-only index" do
       let(:index) { "https://registry.example.com" }
       let(:pypi_url) { "#{index}/simple/pydantic/" }
+      let(:auth) { %w(user token) }
+      let(:credentials) do
+        [Dependabot::Credential.new(
+          "type" => "python_index",
+          "index-url" => "#{index}/simple/",
+          "token" => auth.join(":"),
+          "replaces-base" => true
+        )]
+      end
       let(:pypi_response) do
-        '<a href="../../files/pydantic-2.14.4-py3-none-any.whl" data-core-metadata="true">' \
+        '<a href="../../files/pydantic-2.14.4-cp310-cp310-win_amd64.whl" ' \
+          'data-core-metadata="true">pydantic-2.14.4-cp310-cp310-win_amd64.whl</a>' \
+          '<a href="../../files/pydantic-2.14.4-py3-none-any.whl" data-core-metadata="true">' \
           "pydantic-2.14.4-py3-none-any.whl</a>"
       end
       let(:dependency_files) do
-        super() + [
-          Dependabot::DependencyFile.new(name: "pip.conf", content: "[global]\nindex-url = #{index}/simple/\n")
-        ]
+        super() + [Dependabot::DependencyFile.new(name: ".python-version", content: "3.12.3")]
       end
       let(:security_advisories) do
         [Dependabot::SecurityAdvisory.new(
@@ -404,16 +413,16 @@ RSpec.describe Dependabot::Python::UpdateChecker do
         stub_request(:get, "#{index}/simple/pydantic-core/").to_return(
           body: %w(2.46.5 2.50.5).map do |version|
             file = "pydantic_core-#{version}-py3-none-any.whl"
-            "<a href=\"../../files/#{file}\" data-dist-info-metadata=\"true\">#{file}</a>"
+            "<a href=\"https://files.example.com/#{file}\" data-dist-info-metadata=\"true\">#{file}</a>"
           end.join
         )
-        stub_request(:get, "#{index}/files/pydantic-2.14.4-py3-none-any.whl.metadata").to_return(
+        stub_request(:get, "#{index}/files/pydantic-2.14.4-py3-none-any.whl.metadata").with(basic_auth: auth).to_return(
           body: "Metadata-Version: 2.1\nName: pydantic\nVersion: 2.14.4\nRequires-Dist: pydantic-core==2.50.5\n"
         )
         %w(2.46.5 2.50.5).each do |version|
-          stub_request(:get, "#{index}/files/pydantic_core-#{version}-py3-none-any.whl.metadata").to_return(
-            body: "Metadata-Version: 2.1\nName: pydantic-core\nVersion: #{version}\n"
-          )
+          stub_request(:get, "https://files.example.com/pydantic_core-#{version}-py3-none-any.whl.metadata")
+            .with { |request| !request.headers.key?("Authorization") }
+            .to_return(body: "Metadata-Version: 2.1\nName: pydantic-core\nVersion: #{version}\n")
         end
       end
 
@@ -429,6 +438,21 @@ RSpec.describe Dependabot::Python::UpdateChecker do
 
         expect(files.find { |file| file.name == "constraints.txt" }.content)
           .to include("pydantic==2.14.4\npydantic-core==2.50.5\n")
+      end
+
+      context "when another applicable wheel needs a different pin" do
+        let(:pypi_response) do
+          super() + '<a href="https://files.example.com/pydantic-2.14.4-cp312-cp312-win_amd64.whl" ' \
+                    'data-core-metadata="true">pydantic-2.14.4-cp312-cp312-win_amd64.whl</a>'
+        end
+
+        it "does not choose a pin based on index ordering" do
+          stub_request(:get, "https://files.example.com/pydantic-2.14.4-cp312-cp312-win_amd64.whl.metadata").to_return(
+            body: "Metadata-Version: 2.1\nName: pydantic\nVersion: 2.14.4\nRequires-Dist: pydantic-core==2.46.5\n"
+          )
+
+          expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+        end
       end
     end
 

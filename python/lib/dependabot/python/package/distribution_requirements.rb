@@ -14,51 +14,82 @@ module Dependabot
         MAX_DOWNLOAD_BYTES = T.let(32 * 1024 * 1024, Integer)
         class DownloadTooLarge < StandardError; end
 
-        sig do
-          params(
-            dependency_files: T::Array[Dependabot::DependencyFile],
-            credentials: T::Array[Dependabot::Credential]
-          ).void
-        end
-        def initialize(dependency_files:, credentials:)
-          @dependency_files = dependency_files
-          @credentials = credentials
+        sig { params(url: String, options: SharedHelpers::ExconOptions).returns(Excon::Response) }
+        def self.get(url, options = {})
+          defaults = SharedHelpers.excon_defaults(options)
+          Excon.get(url, **defaults, retry_limit: 0, read_timeout: 5, redirect_limit: 2, expects: 200..499)
         end
 
-        sig { params(index_url: String, name: String, version: String).returns(T.nilable(T::Array[String])) }
-        def fetch(index_url:, name:, version:)
+        sig do
+          params(index_url: String, name: String, version: String, python_version: String)
+            .returns(T.nilable(T::Array[String]))
+        end
+        def self.fetch(index_url:, name:, version:, python_version:)
           dependency = Dependabot::Dependency.new(
             name: name, version: version, package_manager: "pip", requirements: []
           )
-          fetcher = PackageDetailsFetcher.new(
-            dependency: dependency,
-            dependency_files: @dependency_files,
-            credentials: @credentials
+          response = get(
+            "#{index_url}#{NameNormaliser.normalise(name)}/",
+            headers: { "Accept" => PackageDetailsFetcher::SIMPLE_API_ACCEPT }
           )
-          files = fetcher.simple_distributions_for_metadata(index_url).fetch(version, [])
-          sidecar = files.find(&:core_metadata)&.url
-          requirements = read(sidecar, wheel: false) if sidecar
-          return requirements if requirements
+          return unless response.status == 200
 
-          wheel = files.filter_map(&:url).find { |url| URI.parse(url).path.to_s.end_with?(".whl") }
-          read(wheel, wheel: true) if wheel
-        rescue Excon::Error, URI::InvalidURIError, Dependabot::DependencyFileNotResolvable
-          nil
+          fetcher = PackageDetailsFetcher.new(dependency: dependency, dependency_files: [], credentials: [])
+          files = fetcher.simple_distributions(response, index_url).fetch(version, [])
+          python = Python::Version.new(python_version)
+          applicable = files.select { |file| supports_python?(file, python) }.uniq(&:url)
+          return if applicable.empty?
+
+          # A constraints file may be used on multiple platforms. Require compatibility with every possible artifact.
+          applicable.flat_map do |file|
+            requirements = read(file, index: URI.parse(index_url))
+            return nil unless requirements
+
+            requirements
+          end.uniq
         end
 
-        private
+        sig { params(file: Distribution, python: Python::Version).returns(T::Boolean) }
+        private_class_method def self.supports_python?(file, python)
+          return false unless Python::Requirement.new(file.requires_python).satisfied_by?(python)
 
-        sig { params(url: String, wheel: T::Boolean).returns(T.nilable(T::Array[String])) }
-        def read(url, wheel:)
-          uri = URI.parse(url)
-          return unless uri.is_a?(URI::HTTP)
+          filename = File.basename(URI.parse(file.url.to_s).path.to_s)
+          return true unless filename.end_with?(".whl")
 
+          tags, abi, = filename.delete_suffix(".whl").split("-").last(3)
+          return true unless tags && abi&.match?(/\Acp\d/)
+
+          tag = "cp#{python.release_segment.first(2).join}"
+          tags.split(".").any? { |value| !value.match?(/\Acp\d+\z/) || value == tag }
+        rescue Gem::Requirement::BadRequirementError
+          true
+        end
+
+        sig { params(file: Distribution, index: URI::Generic).returns(T.nilable(T::Array[String])) }
+        private_class_method def self.read(file, index:)
+          uri = URI.parse(file.url.to_s)
+          return unless uri.is_a?(URI::HTTP) && uri.host
+
+          path = uri.path.to_s
           uri.fragment = nil
-          uri.path = "#{uri.path}.metadata" unless wheel
+          if index.is_a?(URI::HTTP) && uri.origin == index.origin &&
+             path.start_with?(index.path.to_s.sub(%r{/simple/?\z}i, "/"))
+            uri.userinfo = index.userinfo
+          end
+          if file.core_metadata
+            sidecar = uri.dup
+            sidecar.path = "#{path}.metadata"
+            requirements = download(sidecar, wheel: false)
+            return requirements if requirements
+          end
+
+          download(uri, wheel: true) if path.end_with?(".whl")
+        end
+
+        sig { params(uri: URI::HTTP, wheel: T::Boolean).returns(T.nilable(T::Array[String])) }
+        private_class_method def self.download(uri, wheel:)
           Tempfile.create("dependabot-python-distribution", binmode: true) do |file|
-            response = Dependabot::RegistryClient.get(
-              url: String(uri), options: { response_block: download_into(file) }, cache_errors: false
-            )
+            response = get(String(uri), response_block: download_into(file))
             next unless response.status == 200
 
             file.flush
@@ -71,12 +102,12 @@ module Dependabot
               T.nilable(T::Array[String])
             )
           end
-        rescue DownloadTooLarge, Excon::Error, Dependabot::SharedHelpers::HelperSubprocessFailed
+        rescue DownloadTooLarge, Dependabot::SharedHelpers::HelperSubprocessFailed
           nil
         end
 
         sig { params(file: File).returns(T.proc.params(chunk: String, _remaining: Integer, _total: Integer).void) }
-        def download_into(file)
+        private_class_method def self.download_into(file)
           lambda do |chunk, _remaining, _total|
             data = T.cast(chunk, String)
             raise DownloadTooLarge if file.pos + data.bytesize > MAX_DOWNLOAD_BYTES

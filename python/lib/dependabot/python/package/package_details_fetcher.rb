@@ -81,16 +81,15 @@ module Dependabot
           )
         end
 
-        sig { params(index_url: String).returns(T::Hash[String, T::Array[Distribution]]) }
-        def simple_distributions_for_metadata(index_url)
-          response = Dependabot::RegistryClient.get(
-            url: index_url + normalised_name + "/",
-            headers: { "Accept" => simple_api_accept },
-            cache_errors: false
-          )
-          return {} unless response.status == 200
+        SIMPLE_API_ACCEPT = "application/vnd.pypi.simple.v1+json, " \
+                            "application/vnd.pypi.simple.v1+html;q=0.2, text/html;q=0.01"
 
-          simple_distributions(response, index_url)
+        sig { params(response: Excon::Response, index_url: String).returns(T::Hash[String, T::Array[Distribution]]) }
+        def simple_distributions(response, index_url)
+          project_url = project_url_for(response, index_url)
+          return distributions_from_html(response.body, project_url: project_url) unless simple_json_response?(response)
+
+          SimpleApiParser.new(dependency: dependency, project_url: project_url).parse(response.body)
         end
 
         private
@@ -140,20 +139,12 @@ module Dependabot
           Dependabot.logger.info(
             "Fetching release information from simple registry at #{sanitized_url(index_url)} for #{dependency.name}"
           )
-          response = registry_response_for_dependency(index_url, accept: simple_api_accept)
+          response = registry_response_for_dependency(index_url, accept: SIMPLE_API_ACCEPT)
           check_authentication_response(response, index_url)
           version_releases = simple_distributions(response, index_url)
 
           format_version_releases(version_releases, preserve_distributions: simple_json_response?(response))
             .sort_by(&:version).reverse
-        end
-
-        sig { params(response: Excon::Response, index_url: String).returns(T::Hash[String, T::Array[Distribution]]) }
-        def simple_distributions(response, index_url)
-          project_url = project_url_for(response, index_url)
-          return distributions_from_html(response.body, project_url: project_url) unless simple_json_response?(response)
-
-          SimpleApiParser.new(dependency: dependency, project_url: project_url).parse(response.body)
         end
 
         # Example JSON Response Format:
@@ -269,12 +260,6 @@ module Dependabot
         sig { params(response: Excon::Response).returns(T::Boolean) }
         def simple_json_response?(response)
           response.headers["Content-Type"].to_s.split(";", 2).first.to_s.strip.downcase == APPLICATION_PYPI_SIMPLE_JSON
-        end
-
-        sig { returns(String) }
-        def simple_api_accept
-          "application/vnd.pypi.simple.v1+json, " \
-            "application/vnd.pypi.simple.v1+html;q=0.2, text/html;q=0.01"
         end
 
         sig { params(response: Excon::Response, index_url: String).void }

@@ -111,7 +111,7 @@ module Dependabot
       end
 
       sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
-      def allows_coupled_peer?(dep, job:)
+      def includes_update?(dep, job:)
         determine_filtering_reason(dep, job.source.directory || ".", job) == :direct
       end
 
