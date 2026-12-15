@@ -1464,6 +1464,224 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
         end
       end
     end
+
+    context "with a direct git dependency in a v3 package-lock.json" do
+      let(:commit_sha) { "3e6b41564b4c18c863e13a9040e6d3c825d3c79d" }
+      let(:git_url) { "git+https://x-access-token@github.com/example/private-dep.git##{commit_sha}" }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: JSON.generate(
+              name: "app",
+              dependencies: { "@example/private-dep" => git_url }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "package-lock.json",
+            content: JSON.generate(
+              name: "app",
+              lockfileVersion: 3,
+              packages: {
+                "" => {
+                  name: "app",
+                  dependencies: { "@example/private-dep" => git_url }
+                },
+                "node_modules/@example/private-dep" => {
+                  version: "1.0.0",
+                  resolved: git_url,
+                  dependencies: { "minimist" => "1.2.0" }
+                },
+                "node_modules/minimist" => {
+                  version: "1.2.0",
+                  resolved: "https://registry.npmjs.org/minimist/-/minimist-1.2.0.tgz"
+                }
+              }
+            )
+          )
+        ]
+      end
+
+      it "emits a single direct semver dependency with its subdependencies" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.keys).to contain_exactly(
+          "pkg:npm/%40example/private-dep@1.0.0",
+          "pkg:npm/minimist@1.2.0"
+        )
+
+        git_dep = resolved.fetch("pkg:npm/%40example/private-dep@1.0.0")
+        expect(git_dep.direct).to be(true)
+        expect(git_dep.runtime).to be(true)
+        expect(git_dep.dependencies).to eq(["pkg:npm/minimist@1.2.0"])
+
+        minimist = resolved.fetch("pkg:npm/minimist@1.2.0")
+        expect(minimist.direct).to be(false)
+        expect(minimist.runtime).to be(true)
+      end
+
+      it "preserves sanitized source_url metadata when the experiment is enabled" do
+        Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+        git_dep = grapher.resolved_dependencies.fetch("pkg:npm/%40example/private-dep@1.0.0")
+        expect(git_dep.metadata).to eq(
+          "source_url" => "git+https://github.com/example/private-dep.git"
+        )
+      ensure
+        Dependabot::Experiments.reset!
+      end
+    end
+
+    context "with a direct dev git dependency alongside a separate transitive version" do
+      let(:commit_sha) { "3e6b41564b4c18c863e13a9040e6d3c825d3c79d" }
+      let(:git_url) { "git+https://github.com/example/shared-pkg.git##{commit_sha}" }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: JSON.generate(
+              name: "app",
+              dependencies: { "parent-pkg" => "1.0.0" },
+              devDependencies: { "shared-pkg" => git_url }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "package-lock.json",
+            content: JSON.generate(
+              name: "app",
+              lockfileVersion: 3,
+              packages: {
+                "" => {
+                  name: "app",
+                  dependencies: { "parent-pkg" => "1.0.0" },
+                  devDependencies: { "shared-pkg" => git_url }
+                },
+                "node_modules/shared-pkg" => {
+                  version: "1.0.0",
+                  resolved: git_url,
+                  dev: true
+                },
+                "node_modules/parent-pkg" => {
+                  version: "1.0.0",
+                  resolved: "https://registry.npmjs.org/parent-pkg/-/parent-pkg-1.0.0.tgz",
+                  dependencies: { "shared-pkg" => "2.0.0" }
+                },
+                "node_modules/parent-pkg/node_modules/shared-pkg" => {
+                  version: "2.0.0",
+                  resolved: "https://registry.npmjs.org/shared-pkg/-/shared-pkg-2.0.0.tgz"
+                }
+              }
+            )
+          )
+        ]
+      end
+
+      it "merges only the matching lockfile version and keeps the transitive version indirect" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.keys).to contain_exactly(
+          "pkg:npm/parent-pkg@1.0.0",
+          "pkg:npm/shared-pkg@1.0.0",
+          "pkg:npm/shared-pkg@2.0.0"
+        )
+
+        git_dep = resolved.fetch("pkg:npm/shared-pkg@1.0.0")
+        expect(git_dep.direct).to be(true)
+        expect(git_dep.runtime).to be(false)
+
+        transitive_dep = resolved.fetch("pkg:npm/shared-pkg@2.0.0")
+        expect(transitive_dep.direct).to be(false)
+        expect(transitive_dep.runtime).to be(true)
+      end
+    end
+
+    context "with a direct git dependency in a v1 package-lock.json without semver version" do
+      let(:commit_sha) { "3e6b41564b4c18c863e13a9040e6d3c825d3c79d" }
+      let(:git_url) { "git+https://github.com/example/private-dep.git##{commit_sha}" }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: JSON.generate(
+              name: "app",
+              dependencies: { "private-dep" => git_url }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "package-lock.json",
+            content: JSON.generate(
+              name: "app",
+              lockfileVersion: 1,
+              dependencies: {
+                "private-dep" => {
+                  version: git_url,
+                  from: git_url
+                }
+              }
+            )
+          )
+        ]
+      end
+
+      it "keeps the commit SHA version when no semver lockfile entry exists" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.keys).to contain_exactly("pkg:npm/private-dep@#{commit_sha}")
+        expect(resolved.fetch("pkg:npm/private-dep@#{commit_sha}").direct).to be(true)
+      end
+    end
+
+    context "with a direct git dependency in a Yarn Berry lockfile" do
+      let(:commit_sha) { "3e6b41564b4c18c863e13a9040e6d3c825d3c79d" }
+      let(:git_url) { "https://github.com/example/private-dep.git##{commit_sha}" }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: JSON.generate(
+              name: "app",
+              dependencies: { "@example/private-dep" => git_url }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "yarn.lock",
+            content: <<~YAML
+              __metadata:
+                version: 8
+                cacheKey: 10c0
+
+              "@example/private-dep@#{git_url}":
+                version: 1.0.0
+                resolution: "@example/private-dep@https://github.com/example/private-dep.git#commit=#{commit_sha}"
+                dependencies:
+                  minimist: "npm:1.2.0"
+                languageName: node
+                linkType: hard
+
+              "minimist@npm:1.2.0":
+                version: 1.2.0
+                resolution: "minimist@npm:1.2.0"
+                languageName: node
+                linkType: hard
+            YAML
+          )
+        ]
+      end
+
+      it "emits a single direct semver dependency with its subdependencies" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.keys).to contain_exactly(
+          "pkg:npm/%40example/private-dep@1.0.0",
+          "pkg:npm/minimist@1.2.0"
+        )
+
+        git_dep = resolved.fetch("pkg:npm/%40example/private-dep@1.0.0")
+        expect(git_dep.direct).to be(true)
+        expect(git_dep.runtime).to be(true)
+        expect(git_dep.dependencies).to eq(["pkg:npm/minimist@1.2.0"])
+      end
+    end
   end
 
   describe "registration" do

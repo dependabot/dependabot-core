@@ -62,6 +62,37 @@ module Dependabot
           (\s*\\?\s*\[\s*(?<extras>#{EXTRA}(\s*,\s*#{EXTRA})*)\s*\])?
         /x
 
+      class CompiledRequirement < T::ImmutableStruct
+        extend T::Sig
+
+        const :text, String
+        const :name, String
+        const :version, String
+        const :hashes, T.nilable(String)
+        const :algorithm, T.nilable(String)
+
+        sig { returns(String) }
+        def required_algorithm
+          algorithm || raise(TypeError, "Missing hash algorithm for #{name}")
+        end
+      end
+
+      sig { params(content: String).returns(T::Array[CompiledRequirement]) }
+      def self.compiled_requirements(content)
+        entries = T.let([], T::Array[CompiledRequirement])
+        content.scan(/^#{INSTALL_REQ_WITH_REQUIREMENT}/o) do
+          match = T.must(Regexp.last_match)
+          entries << CompiledRequirement.new(
+            text: match.to_s,
+            name: T.must(match[:name]),
+            version: T.must(match[:version]),
+            hashes: match[:hashes],
+            algorithm: match[:algorithm]
+          )
+        end
+        entries
+      end
+
       # Parses a single pip requirement string (e.g. "types-requests==2.31.0.10")
       # into a structured hash. Returns nil if the string is not a valid requirement
       # or has no version constraint.
