@@ -172,6 +172,35 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         expect(coupled_update).to be_nil
       end
 
+      context "when the parent pin matches the Python major and minor version" do
+        let(:python_version_content) { "3.11.18\n" }
+        let(:constraints_file) do
+          Dependabot::DependencyFile.new(
+            name: "constraints.txt",
+            content: "pydantic==2.13.5; python_version == '3.11'\npydantic-core==2.46.5\n"
+          )
+        end
+
+        it "includes the marked pin when the interpreter version has a patch component" do
+          expect(resolver.latest_resolvable_version).to be_nil
+        end
+      end
+
+      context "when setuptools selects an extra on the pinned parent" do
+        let(:dependency_files) do
+          super() + [Dependabot::DependencyFile.new(
+            name: "setup.cfg",
+            content: "[options]\ninstall_requires =\n    pydantic[feature]\n"
+          )]
+        end
+
+        it "honors the pin required by the selected extra" do
+          stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5; extra == 'feature'"])
+
+          expect(resolver.latest_resolvable_version).to be_nil
+        end
+      end
+
       context "when a manifest not named requirements selects an extra on the pinned dependent" do
         let(:dependency_files) do
           super() + [Dependabot::DependencyFile.new(name: "base.txt", content: "pydantic[feature]\n")]
@@ -285,6 +314,28 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
           .to include(file: "constraints.txt", requirement: "==2.50.5")
       end
 
+      it "blocks a standalone update that activates an unchecked extra on an unchanged pin" do
+        stub_requires_dist("pydantic", "2.14.4", ["pydantic-core[feature]==2.46.5"])
+        stub_requires_dist("pydantic-core", "2.46.5", ["idna>=4; extra == 'feature'"])
+
+        expect(resolver.latest_resolvable_version).to be_nil
+      end
+
+      it "finds an eligible equivalent release that satisfies the compound specifier" do
+        stub_versions("pydantic-core", %w(2.46.5 2.50.5.0))
+        stub_requires_dist("pydantic", "2.14.4", ["pydantic-core (==2.50.5,>=2.0)"])
+        stub_requires_dist("pydantic-core", "2.50.5.0", [])
+
+        expect(coupled_update.peers.map(&:version)).to eq(["2.50.5.0"])
+      end
+
+      it "does not treat an equivalent release as satisfying arbitrary equality" do
+        stub_versions("pydantic-core", %w(2.46.5 2.50.5.0))
+        stub_requires_dist("pydantic", "2.14.4", ["pydantic-core===2.50.5"])
+
+        expect(coupled_update).to be_nil
+      end
+
       it "does not update the candidate when its own metadata returns 503" do
         stub_request(:get, "https://pypi.org/pypi/pydantic/2.14.4/json/").to_return(status: 503)
 
@@ -312,7 +363,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         stub_request(:get, "https://pypi.org/simple/pydantic-core/").to_return(status: 503)
         allow(Dependabot.logger).to receive(:warn)
         expect(coupled_update).to be_nil
-        expect(Dependabot.logger).to have_received(:warn).with(/Skipping pydantic-core==2.50.5 in coupled update/)
+        expect(Dependabot.logger).to have_received(:warn).with(/Skipping pydantic-core in coupled update/)
       end
 
       it "rejects an unchanged pin that requires the old companion" do
@@ -397,6 +448,20 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
             name: "requirements.txt",
             content: "-c constraints.txt\npydantic-core==2.46.5\n"
           )
+        end
+
+        context "when the companion is also listed without a version" do
+          let(:dependency_files) do
+            super() + [Dependabot::DependencyFile.new(
+              name: "requirements.txt",
+              content: "-c constraints.txt\npydantic-core\n"
+            )]
+          end
+
+          it "updates the exact pin and preserves the unversioned declaration" do
+            requirements = coupled_update.peers.first.requirements.to_h { |req| [req.file, req.requirement_string] }
+            expect(requirements).to eq("requirements.txt" => nil, "constraints.txt" => "==2.50.5")
+          end
         end
 
         it "does not leave the second pin unchanged in a coupled update" do

@@ -17,6 +17,7 @@ require "dependabot/python/update_checker"
 require "dependabot/python/update_checker/latest_version_finder"
 require "dependabot/python/file_parser/python_requirement_parser"
 require "dependabot/python/file_parser/pyproject_document"
+require "dependabot/python/file_parser/setup_file_parser"
 require "dependabot/python/marker_evaluator"
 
 module Dependabot
@@ -41,6 +42,7 @@ module Dependabot
 
         PLATFORM_MARKER = /\b(?:os_name|sys_platform|platform_\w+|implementation_(?:name|version))\b/
         REQUIREMENT_NAME_WITH_EXTRAS = /\A#{RequirementParser::NAME_WITH_EXTRAS}/
+        EXACT_SPECIFIER = /\A===?\s*#{Python::Version::VERSION_PATTERN}\z/
         MetadataCache = T.type_alias { T::Hash[[String, String, String, String], T.nilable(T::Array[String])] }
         MAX_OPTIONAL_METADATA_FAILURES = 3
 
@@ -219,9 +221,11 @@ module Dependabot
         def compatible_with_pins?(candidate)
           return false unless compatible_with_pinned_pyproject_dependencies?(candidate)
           return true unless dependency.package_manager == "pip"
+          return true if constraints_pins.empty?
 
           unchanged_pins_allow?(normalised_dependency_name => candidate) &&
-            candidate_pin_conflicts(candidate)&.empty? == true
+            candidate_pin_conflicts(candidate)&.empty? == true &&
+            validates_pinned_extras?(normalised_dependency_name, candidate)
         end
 
         sig { params(updates: T::Hash[String, Dependabot::Version]).returns(T::Boolean) }
@@ -266,21 +270,22 @@ module Dependabot
           previous_requirement = companion_requirement(pin, installed)
           return nil unless previous_requirement
 
-          exact_versions = requirements.filter_map { |req| req.match(/\A===?\s*(?<version>\S+)\z/)&.[](:version) }
-          return nil unless exact_versions.uniq.length == 1
+          specifiers = requirements.flat_map { |req| req.split(",").map(&:strip) }
+          return nil unless specifiers.any? { |req| req.match?(EXACT_SPECIFIER) }
 
-          new_version = T.must(exact_versions.first)
-          return nil unless Python::Version.correct?(new_version)
-          return nil unless requirements_satisfied?(requirements, Python::Version.new(new_version))
-          return nil unless eligible_companion_release?(installed, new_version)
+          new_version = eligible_companion_version(installed, specifiers.join(","))
+          return nil unless new_version
+          return nil unless companion_requirements_allow?(installed, previous_requirement, new_version)
 
           Dependabot::Dependency.new(
             name: pin.name,
-            version: new_version,
+            version: new_version.to_s,
             previous_version: installed.version,
-            requirements: [
-              Dependabot::DependencyRequirement.create(previous_requirement.merge(requirement: "==#{new_version}"))
-            ],
+            requirements: installed.requirements.map do |requirement|
+              next requirement unless requirement == previous_requirement
+
+              Dependabot::DependencyRequirement.create(requirement.merge(requirement: "==#{new_version}"))
+            end,
             previous_requirements: installed.requirements,
             package_manager: installed.package_manager,
             metadata: installed.metadata.merge(coupled_pin_companion: true)
@@ -292,14 +297,28 @@ module Dependabot
             .returns(T.nilable(Dependabot::DependencyRequirement))
         end
         def companion_requirement(pin, installed)
-          return unless installed.version == pin.version && installed.requirements.one?
+          return unless installed.version == pin.version
 
-          requirement = installed.requirements.first
-          requirement if requirement&.file == pin.file && requirement&.requirement_string == "==#{pin.version}"
+          installed.requirements.find { |req| req.file == pin.file && req.requirement_string == "==#{pin.version}" }
         end
 
-        sig { params(peer: Dependabot::Dependency, version: String).returns(T::Boolean) }
-        def eligible_companion_release?(peer, version)
+        sig do
+          params(peer: Dependabot::Dependency, pin: Dependabot::DependencyRequirement, version: Dependabot::Version)
+            .returns(T::Boolean)
+        end
+        def companion_requirements_allow?(peer, pin, version)
+          peer.requirements.all? do |requirement|
+            next true if requirement == pin
+
+            requirement.source.nil? && Python::Requirement.new(requirement.requirement_string).satisfied_by?(version)
+          end
+        rescue Gem::Requirement::BadRequirementError
+          false
+        end
+
+        sig { params(peer: Dependabot::Dependency, specifiers: String).returns(T.nilable(Dependabot::Version)) }
+        def eligible_companion_version(peer, specifiers)
+          requirement = Python::Requirement.new(specifiers)
           finder = LatestVersionFinder.new(
             dependency: peer,
             dependency_files: dependency_files,
@@ -309,13 +328,16 @@ module Dependabot
             security_advisories: []
           )
           eligible = finder.eligible_releases(language_version: language_version_manager.python_version)
-          return true if eligible&.any? { |release| release.version.to_s == version }
+          match = eligible&.find { |release| requirement.satisfied_by?(release.version) }
+          return match.version if match
 
-          Dependabot.logger.warn("Skipping #{peer.name}==#{version} in coupled update: release not eligible")
-          false
+          Dependabot.logger.warn("Skipping #{peer.name} in coupled update: no eligible release for #{specifiers}")
+          nil
+        rescue Gem::Requirement::BadRequirementError
+          nil
         rescue Excon::Error, Dependabot::DependencyFileNotResolvable
-          Dependabot.logger.warn("Skipping #{peer.name}==#{version} in coupled update: release metadata unavailable")
-          false
+          Dependabot.logger.warn("Skipping #{peer.name} in coupled update: release metadata unavailable")
+          nil
         end
 
         sig { params(candidate: Dependabot::Version, peers: T::Array[Dependabot::Dependency]).returns(T::Boolean) }
@@ -334,25 +356,32 @@ module Dependabot
 
         sig { params(name: String, version: Dependabot::Version).returns(T::Boolean) }
         def validates_pinned_extras?(name, version)
+          pinned_names = constraints_pins.map(&:name)
+          return true if pinned_names.none? { |pin| pin != name }
+
           requirements = requires_dist_for(name: name, version: version.to_s, required: true)
           return false unless requirements
 
-          pinned_names = constraints_pins.map(&:name)
           requirements.none? do |entry|
-            requirement, marker = split_requirement_and_marker(entry)
-            match = requirement&.match(REQUIREMENT_NAME_WITH_EXTRAS)
-            next false unless match && match[:extras]
+            target = target_with_unvalidated_extras(entry, name, pinned_names)
+            next false unless target
 
-            target = NameNormaliser.normalise(T.must(match[:name]))
-            next false unless pinned_names.include?(target) && marker_applies_to_release?(marker, name)
-
-            # Coupled pin checks only evaluate extras already selected by the project.
-            unvalidated = extra_names(T.must(match[:extras])) - selected_extras_for(target)
-            next false if unvalidated.empty?
-
-            Dependabot.logger.warn("Skipping coupled update for #{name}: it activates unvalidated extras on #{target}")
+            Dependabot.logger.warn("Skipping update for #{name}: it activates unvalidated extras on #{target}")
             true
           end
+        end
+
+        sig { params(entry: String, source: String, pinned_names: T::Array[String]).returns(T.nilable(String)) }
+        def target_with_unvalidated_extras(entry, source, pinned_names)
+          requirement, marker = split_requirement_and_marker(entry)
+          match = requirement&.match(REQUIREMENT_NAME_WITH_EXTRAS)
+          return unless match && match[:extras]
+
+          target = NameNormaliser.normalise(T.must(match[:name]))
+          return unless pinned_names.include?(target) && marker_applies_to_release?(marker, source)
+
+          # Pin checks only evaluate extras already selected by the project.
+          target unless (extra_names(T.must(match[:extras])) - selected_extras_for(target)).empty?
         end
 
         sig { params(names: T::Array[String]).returns(T::Boolean) }
@@ -831,10 +860,27 @@ module Dependabot
 
         sig { params(name: String).returns(T::Array[String]) }
         def selected_extras_for(name)
-          extras = requested_extras.fetch(name, [])
+          extras = requested_extras.fetch(name, []) + setup_extras.fetch(name, [])
           return extras unless name == normalised_dependency_name
 
           extras + extra_names(dependency.metadata_string(:extras).to_s)
+        end
+
+        sig { returns(T::Hash[String, T::Array[String]]) }
+        def setup_extras
+          @setup_extras ||= T.let(
+            parse_setup_extras,
+            T.nilable(T::Hash[String, T::Array[String]])
+          )
+        end
+
+        sig { returns(T::Hash[String, T::Array[String]]) }
+        def parse_setup_extras
+          return {} unless dependency_files.any? { |file| file.name == "setup.py" || file.name == "setup.cfg" }
+
+          FileParser::SetupFileParser.new(dependency_files: dependency_files).dependency_set.dependencies.to_h do |dep|
+            [dep.name, extra_names(dep.metadata_string(:extras).to_s)]
+          end
         end
 
         sig { params(extras: String).returns(T::Array[String]) }

@@ -247,11 +247,14 @@ module Dependabot
         return default if condition.nil?
 
         candidate = strip_wrapping_parentheses(condition.strip)
-        match = candidate.match(/\Apython(?:_full)?_version\s*(<=|>=|<|>|==|!=)\s*['\"]([^'\"]+)['\"]\z/)
+        match = candidate.match(
+          /\Apython(?<full>_full)?_version\s*(?<operator><=|>=|<|>|==|!=)\s*['\"](?<version>[^'\"]+)['\"]\z/
+        )
         return default unless match
 
-        operator = T.must(match[1])
-        version = T.must(match[2])
+        operator = T.must(match[:operator])
+        version = T.must(match[:version])
+        python_version = python_version.split(".").first(2).join(".") unless match[:full]
         lhs = Dependabot::Python::Version.new(python_version)
         rhs = Dependabot::Python::Version.new(version)
 

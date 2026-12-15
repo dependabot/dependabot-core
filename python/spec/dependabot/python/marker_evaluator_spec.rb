@@ -28,6 +28,15 @@ RSpec.describe Dependabot::Python::MarkerEvaluator do
   describe "#marker_satisfied?" do
     let(:python_version) { "3.11.0" }
 
+    it "compares the patch component only for python_full_version" do
+      expect(
+        marker_evaluator.marker_satisfied?(
+          marker: "python_version == '3.11' and python_full_version == '3.11.18'",
+          python_version: "3.11.18"
+        )
+      ).to be(true)
+    end
+
     it "applies unary not only to the following term before evaluating and" do
       marker = "not python_version >= '3.0' and python_version < '3.0'"
 
