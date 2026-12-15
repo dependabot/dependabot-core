@@ -35,7 +35,10 @@ module Dependabot
           return unless response.status == 200
 
           fetcher = PackageDetailsFetcher.new(dependency: dependency, dependency_files: [], credentials: [])
-          files = fetcher.simple_distributions(response, index_url).fetch(version, [])
+          requested_version = Python::Version.new(version)
+          files = fetcher.simple_distributions(response, index_url).flat_map do |release_version, distributions|
+            Python::Version.new(release_version) == requested_version ? distributions : []
+          end
           applicable = applicable_distributions(files, python_version)
           return if applicable.empty?
 

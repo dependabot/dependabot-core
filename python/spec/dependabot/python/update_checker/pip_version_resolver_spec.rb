@@ -172,6 +172,18 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         expect(coupled_update).to be_nil
       end
 
+      context "when the parent pin has parentheses" do
+        let(:constraints_file) do
+          file = super().dup
+          file.content = file.content.sub("pydantic==2.13.5", "pydantic (==2.13.5)")
+          file
+        end
+
+        it "still protects the parent's exact requirement" do
+          expect(resolver.latest_resolvable_version).to be_nil
+        end
+      end
+
       context "when a stale via annotation omits the pinned dependent" do
         let(:constraints_file) do
           Dependabot::DependencyFile.new(
@@ -225,6 +237,29 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
       let(:dependency_version) { "2.13.5" }
 
       before { stub_versions("pydantic", %w(2.13.5 2.14.4)) }
+
+      context "when the requirement belongs to an extra" do
+        before do
+          stub_requires_dist(
+            "pydantic", "2.14.4", ["pydantic-core==2.50.5; python_version >= '3.0' and extra == 'feature'"]
+          )
+        end
+
+        it "leaves an unrequested extra out of the compatibility check" do
+          expect(resolver.latest_resolvable_version.to_s).to eq("2.14.4")
+        end
+
+        context "when the manifest selects the extra" do
+          let(:dependency_files) do
+            super() + [Dependabot::DependencyFile.new(name: "requirements.txt", content: "pydantic[feature]\n")]
+          end
+
+          it "blocks the standalone bump and finds the required companion" do
+            expect(resolver.latest_resolvable_version).to be_nil
+            expect(coupled_update.peers.map(&:version)).to eq(["2.50.5"])
+          end
+        end
+      end
 
       it "returns the pin that must be updated with it" do
         expect(resolver.latest_resolvable_version).to be_nil

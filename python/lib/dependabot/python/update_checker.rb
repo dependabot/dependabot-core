@@ -200,17 +200,14 @@ module Dependabot
 
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def updated_dependencies_after_full_unlock
-        update = coupled_update
-        raise NotImplementedError unless update
-
-        [updated_dependency_for(update.version), *update.peers]
+        coupled_update || raise(NotImplementedError)
       end
 
-      sig { returns(T.nilable(PipVersionResolver::CoupledUpdate)) }
+      sig { returns(T.nilable(T::Array[Dependabot::Dependency])) }
       def coupled_update
         return @coupled_update if defined?(@coupled_update)
 
-        @coupled_update = T.let(nil, T.nilable(PipVersionResolver::CoupledUpdate))
+        @coupled_update = T.let(nil, T.nilable(T::Array[Dependabot::Dependency]))
         group = dependency_group
         return unless group && coupled_constraints_supported?
 
@@ -218,14 +215,23 @@ module Dependabot
         return unless parsed_dependencies
 
         update = pip_version_resolver.coupled_update(parsed_dependencies)
-        return unless update&.peers&.all? { |peer| group.contains?(peer) && group_allows_peer?(group, peer) }
+        return unless update
+        return unless group_allows_peers?(group, update.peers)
 
-        @coupled_update = update
+        lead = updated_dependency_for(update.version)
+        return if lead.requirements.any? { |requirement| requirement.requirement == :unfixable }
+
+        @coupled_update = [lead, *update.peers]
       end
 
       sig { returns(T::Boolean) }
       def coupled_constraints_supported?
         dependency.package_manager == "pip" && !git_dependency? && resolver_type == :requirements
+      end
+
+      sig { params(group: Dependabot::DependencyGroup, peers: T::Array[Dependabot::Dependency]).returns(T::Boolean) }
+      def group_allows_peers?(group, peers)
+        peers.all? { |peer| group.contains?(peer) && group_allows_peer?(group, peer) }
       end
 
       sig { params(group: Dependabot::DependencyGroup, peer: Dependabot::Dependency).returns(T::Boolean) }

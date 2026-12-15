@@ -384,6 +384,16 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       expect(updated.map { |dep| dep.requirements.first[:requirement] }).to eq(%w(==2.14.4 ==2.50.5))
     end
 
+    context "when setup.py excludes the new lead version" do
+      let(:dependency_requirements) do
+        super() + [{ file: "setup.py", requirement: "!=2.14.4", groups: [], source: nil }]
+      end
+
+      it "does not accept an update that cannot be written" do
+        expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
+      end
+    end
+
     context "when the security fix is published on a Simple-only index" do
       let(:index) { "https://registry.example.com" }
       let(:pypi_url) { "#{index}/api/simple/pydantic/" }
@@ -459,13 +469,13 @@ RSpec.describe Dependabot::Python::UpdateChecker do
 
       context "when another applicable wheel needs a different pin" do
         let(:pypi_response) do
-          super() + '<a href="https://files.example.com/pydantic-2.14.4-cp312-cp312-win_amd64.whl" ' \
-                    'data-core-metadata="true">pydantic-2.14.4-cp312-cp312-win_amd64.whl</a>'
+          super() + '<a href="https://files.example.com/pydantic-2.14.4.0-cp312-cp312-win_amd64.whl" ' \
+                    'data-core-metadata="true">pydantic-2.14.4.0-cp312-cp312-win_amd64.whl</a>'
         end
 
         it "does not choose a pin based on index ordering" do
-          stub_request(:get, "https://files.example.com/pydantic-2.14.4-cp312-cp312-win_amd64.whl.metadata").to_return(
-            body: "Metadata-Version: 2.1\nName: pydantic\nVersion: 2.14.4\nRequires-Dist: pydantic-core==2.46.5\n"
+          stub_request(:get, "https://files.example.com/pydantic-2.14.4.0-cp312-cp312-win_amd64.whl.metadata").to_return(
+            body: "Metadata-Version: 2.1\nName: pydantic\nVersion: 2.14.4.0\nRequires-Dist: pydantic-core==2.46.5\n"
           )
 
           expect(checker.can_update?(requirements_to_unlock: :all)).to be(false)
@@ -1493,8 +1503,8 @@ RSpec.describe Dependabot::Python::UpdateChecker do
             ]
           end
 
-          it "evaluates nested python marker terms and still applies the python constraint" do
-            expect(latest_resolvable_version).to be_nil
+          it "does not apply the requirement for an unrequested extra" do
+            expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
           end
         end
 
@@ -1519,8 +1529,8 @@ RSpec.describe Dependabot::Python::UpdateChecker do
             ]
           end
 
-          it "still applies the python constraint" do
-            expect(latest_resolvable_version).to be_nil
+          it "does not apply the requirement just because the python condition matches" do
+            expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
           end
         end
 
@@ -1571,7 +1581,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
             ]
           end
 
-          it "still uses only python marker semantics for compatibility checks" do
+          it "applies the requirement when both negated conditions match" do
             expect(latest_resolvable_version).to be_nil
           end
         end
@@ -1584,8 +1594,8 @@ RSpec.describe Dependabot::Python::UpdateChecker do
             ]
           end
 
-          it "does not treat non-python unary not term as satisfying python marker checks" do
-            expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
+          it "applies the requirement when the extra condition matches without the python condition" do
+            expect(latest_resolvable_version).to be_nil
           end
         end
 

@@ -1,6 +1,7 @@
 # typed: strong
 # frozen_string_literal: true
 
+require "dependabot/python/name_normaliser"
 require "dependabot/python/version"
 
 module Dependabot
@@ -40,9 +41,9 @@ module Dependabot
         [requirement_part&.strip, marker_part&.strip]
       end
 
-      sig { params(marker: String, python_version: String).returns(T::Boolean) }
-      def marker_satisfied?(marker:, python_version:)
-        evaluate_marker_expression(marker, python_version)
+      sig { params(marker: String, python_version: String, extra: T.nilable(String)).returns(T::Boolean) }
+      def marker_satisfied?(marker:, python_version:, extra: nil)
+        evaluate_marker_expression(marker, python_version, extra)
       rescue ArgumentError
         # If we cannot safely parse a python marker, treat it as applicable.
         # This avoids silently skipping transitive constraints that may break installs.
@@ -51,32 +52,55 @@ module Dependabot
 
       private
 
-      sig { params(expression: String, python_version: String).returns(T::Boolean) }
-      def evaluate_marker_expression(expression, python_version)
+      sig { params(expression: String, python_version: String, extra: T.nilable(String)).returns(T::Boolean) }
+      def evaluate_marker_expression(expression, python_version, extra)
         expr = strip_wrapping_parentheses(expression.strip)
 
         or_parts = split_top_level(expr, "or")
-        return or_parts.any? { |part| evaluate_marker_expression(part, python_version) } if or_parts.length > 1
+        return or_parts.any? { |part| evaluate_marker_expression(part, python_version, extra) } if or_parts.length > 1
 
         and_parts = split_top_level(expr, "and")
         if and_parts.length > 1
           return and_parts.all? do |part|
-            evaluate_marker_expression(part, python_version) || !python_marker?(part)
+            evaluate_marker_expression(part, python_version, extra) || (extra.nil? && !python_marker?(part))
           end
         end
 
-        not_expression = strip_top_level_not(expr)
-        if not_expression
-          return @non_python_markers_satisfied unless python_marker?(not_expression)
+        evaluate_marker_term(expr, python_version, extra)
+      end
 
-          return !evaluate_marker_expression(not_expression, python_version)
+      sig { params(expression: String, python_version: String, extra: T.nilable(String)).returns(T::Boolean) }
+      def evaluate_marker_term(expression, python_version, extra)
+        not_expression = strip_top_level_not(expression)
+        if not_expression
+          return @non_python_markers_satisfied unless extra || python_marker?(not_expression)
+
+          return !evaluate_marker_expression(not_expression, python_version, extra)
         end
 
+        return extra_condition_satisfied?(expression, extra) if extra && expression.match?(/\bextra\b/)
+
         evaluate_python_version_condition(
-          expr,
+          expression,
           python_version,
-          default: python_marker?(expr) || @non_python_markers_satisfied
+          default: python_marker?(expression) || @non_python_markers_satisfied
         )
+      end
+
+      sig { params(expression: String, extra: String).returns(T::Boolean) }
+      def extra_condition_satisfied?(expression, extra)
+        match = expression.match(/\A(extra|['"][^'"]*['"])\s*(==|!=|not\s+in|in)\s*(extra|['"][^'"]*['"])\z/)
+        return true unless match
+
+        lhs, rhs = match.values_at(1, 3).map do |operand|
+          NameNormaliser.normalise(operand == "extra" ? extra : operand.to_s[1...-1].to_s)
+        end
+        case match[2]
+        when "==" then lhs == rhs
+        when "!=" then lhs != rhs
+        when "in" then T.must(rhs).include?(T.must(lhs))
+        else !T.must(rhs).include?(T.must(lhs))
+        end
       end
 
       sig { params(expression: String).returns(T.nilable(String)) }

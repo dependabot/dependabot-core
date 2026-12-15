@@ -9,6 +9,7 @@ require "excon"
 require "dependabot/registry_client"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
+require "dependabot/python/requirement_parser"
 require "dependabot/python/package/distribution_requirements"
 require "dependabot/python/package/package_registry_finder"
 require "dependabot/python/pip_compile_file_matcher"
@@ -38,9 +39,6 @@ module Dependabot
           const :peers, T::Array[Dependabot::Dependency]
         end
 
-        CONSTRAINTS_PIN_REGEX = /
-          \A(?<name>[A-Za-z0-9][A-Za-z0-9._\-]*)(?:\[[^\]]+\])?\s*==\s*(?<version>[^\s;]+)\z
-        /x
         PLATFORM_MARKER = /\b(?:os_name|sys_platform|platform_\w+|implementation_(?:name|version))\b/
         MetadataCache = T.type_alias { T::Hash[[String, String, String, String], T.nilable(T::Array[String])] }
         MAX_OPTIONAL_METADATA_FAILURES = 3
@@ -249,7 +247,7 @@ module Dependabot
           return nil if requires_dist.nil?
 
           peers.filter_map do |pin|
-            requirements = requirements_on(target: pin.name, requires_dist: requires_dist)
+            requirements = requirements_on(source: name, target: pin.name, requires_dist: requires_dist)
             next if requirements_satisfied?(requirements, updates[pin.name] || Python::Version.new(pin.version))
 
             [pin, requirements]
@@ -353,7 +351,8 @@ module Dependabot
           requires_dist = requires_dist_for(name: name, version: version)
           return true if requires_dist.nil?
 
-          requirements_satisfied?(requirements_on(target: target, requires_dist: requires_dist), candidate)
+          requirements = requirements_on(source: name, target: target, requires_dist: requires_dist)
+          requirements_satisfied?(requirements, candidate)
         end
 
         sig { params(requirements: T::Array[String], version: Dependabot::Version).returns(T::Boolean) }
@@ -391,10 +390,11 @@ module Dependabot
           requirement_string, marker = split_requirement_and_marker(without_hashes.sub(/\s#.*/, "").strip)
           return nil unless requirement_string && pin_marker_applies?(marker)
 
-          match = requirement_string.match(CONSTRAINTS_PIN_REGEX)
-          return nil unless match && Python::Version.correct?(match[:version])
+          match = requirement_string.match(RequirementParser::VALID_REQ_TXT_REQUIREMENT)
+          version = match&.[](:requirements)&.match(/\A==\s*(\S+)\z/)&.[](1)
+          return nil unless match && version && Python::Version.correct?(version)
 
-          [NameNormaliser.normalise(T.must(match[:name])), T.must(match[:version])]
+          [NameNormaliser.normalise(T.must(match[:name])), version]
         end
 
         sig { params(marker: T.nilable(String)).returns(T::Boolean) }
@@ -582,11 +582,38 @@ module Dependabot
           ).registry_urls
         end
 
-        sig { params(target: String, requires_dist: T::Array[String]).returns(T::Array[String]) }
-        def requirements_on(target:, requires_dist:)
+        sig { params(source: String, target: String, requires_dist: T::Array[String]).returns(T::Array[String]) }
+        def requirements_on(source:, target:, requires_dist:)
           requires_dist.filter_map do |requirement_string|
-            parse_target_requirement(requirement_string, target)
+            parse_target_requirement(requirement_string, target, source)
           end.uniq
+        end
+
+        sig { returns(T::Hash[String, T::Array[String]]) }
+        def requested_extras
+          @requested_extras ||= T.let(
+            dependency_files.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |file, extras|
+              manifest_requirement_entries(file).each do |entry|
+                requirement, marker = split_requirement_and_marker(entry)
+                next unless pin_marker_applies?(marker)
+
+                match = requirement&.match(/\A#{RequirementParser::NAME_WITH_EXTRAS}/)
+                next unless match && match[:extras]
+
+                name = NameNormaliser.normalise(T.must(match[:name]))
+                (extras[name] ||= []).concat(T.must(match[:extras]).split(",").map(&:strip))
+              end
+            end,
+            T.nilable(T::Hash[String, T::Array[String]])
+          )
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
+        def manifest_requirement_entries(file)
+          return pyproject_document_for(file).pip_dependencies if File.basename(file.name) == "pyproject.toml"
+          return file.content.to_s.lines if requirements_manifest_file?(file)
+
+          []
         end
 
         sig { returns(T::Array[String]) }
@@ -742,10 +769,9 @@ module Dependabot
           end
         end
 
-        sig { params(requirement_string: String, target: String).returns(T.nilable(String)) }
-        def parse_target_requirement(requirement_string, target)
+        sig { params(requirement_string: String, target: String, source: String).returns(T.nilable(String)) }
+        def parse_target_requirement(requirement_string, target, source)
           package_requirement, marker = split_requirement_and_marker(requirement_string)
-          return nil unless marker_satisfied_for_python?(marker)
           return nil if package_requirement.nil?
 
           match = package_requirement.match(
@@ -754,8 +780,30 @@ module Dependabot
           )
           return nil unless match
           return nil unless NameNormaliser.normalise(T.must(match[:name])) == NameNormaliser.normalise(target)
+          return nil unless marker_applies_to_release?(marker, source)
 
           (match[:requirement] || match[:bare])&.strip
+        end
+
+        sig { params(marker: T.nilable(String), source: String).returns(T::Boolean) }
+        def marker_applies_to_release?(marker, source)
+          return marker_satisfied_for_python?(marker) unless marker&.match?(/\bextra\b/)
+
+          name = NameNormaliser.normalise(source)
+          extras = requested_extras.fetch(name, [])
+          extras += dependency.metadata_string(:extras).to_s.split(",") if name == normalised_dependency_name
+          evaluator = if marker.match?(PLATFORM_MARKER)
+                        MarkerEvaluator.new(non_python_markers_satisfied: true)
+                      else
+                        marker_evaluator
+                      end
+          ["", *extras].uniq.any? do |extra|
+            evaluator.marker_satisfied?(
+              marker: marker,
+              python_version: language_version_manager.python_version,
+              extra: extra
+            )
+          end
         end
 
         sig { params(requirement_string: String).returns([T.nilable(String), T.nilable(String)]) }
