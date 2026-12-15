@@ -2,6 +2,8 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require "dependabot/dependency_file"
+require "dependabot/errors"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/requirement"
 
@@ -61,6 +63,18 @@ module Dependabot
         /\s*\\?\s*(?<name>#{NAME})
           (\s*\\?\s*\[\s*(?<extras>#{EXTRA}(\s*,\s*#{EXTRA})*)\s*\])?
         /x
+
+      sig { params(file: Dependabot::DependencyFile).returns(String) }
+      def self.content_for_helper(file)
+        content = file.content
+        return content.to_s if file.path.end_with?(".tar.gz", ".whl", ".zip")
+        raise Dependabot::DependencyFileNotParseable, file.path if content.nil?
+
+        content.lines
+               .reject { |line| line.match?(/^['"]?(?<path>\..*?)(?=\[|#|'|"|$)/) }
+               .reject { |line| line.match?(/^(?:-e)\s+['"]?(?<path>.*?)(?=\[|#|'|"|$)/) }
+               .join
+      end
 
       class CompiledRequirement < T::ImmutableStruct
         extend T::Sig
