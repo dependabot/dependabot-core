@@ -510,6 +510,27 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
           expect(coupled_update.peers.map(&:version)).to eq(["2.50.5"])
         end
+
+        it "does not couple a companion that requires a different version of that pin" do
+          stub_requires_dist("flask", "3.1.0", [])
+          stub_requires_dist("pydantic-core", "2.50.5", ["flask>=4"])
+
+          expect(coupled_update).to be_nil
+        end
+      end
+
+      context "when setup.cfg pins another package" do
+        let(:dependency_files) do
+          super() + [Dependabot::DependencyFile.new(
+            name: "setup.cfg", content: "[options]\ninstall_requires =\n    flask==3.1.0\n"
+          )]
+        end
+
+        it "does not couple a companion that pin rejects" do
+          stub_requires_dist("flask", "3.1.0", ["pydantic-core<2.50.5"])
+
+          expect(coupled_update).to be_nil
+        end
       end
 
       it "rejects a transitive conflict with another pinned dependency" do

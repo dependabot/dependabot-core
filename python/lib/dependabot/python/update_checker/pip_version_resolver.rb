@@ -415,29 +415,72 @@ module Dependabot
           peers.each { |peer| updates[peer.name] = Python::Version.new(peer.version) }
           return false if compiled_output_pins?(updates.keys)
 
-          metadata = unchanged_pin_metadata(updates.keys).merge(manifest_pin_metadata(updates.keys))
+          external = external_pins(updates.keys)
+          metadata = unchanged_pin_metadata(updates.keys).merge(
+            external.to_h { |pin| [pin, requires_dist_for(name: pin.name, version: pin.version) || []] }
+          )
           extras = activated_pin_extras(metadata)
           return false unless unchanged_pins_allow?(updates, metadata, extras)
 
-          updates.all? do |name, version|
-            compatible_with_pinned_pyproject_dependencies?(version, target: name) &&
-              validates_pinned_extras?(name, version, extras) &&
-              candidate_pin_conflicts(
-                version, name: name, updates: updates, activated_extras: extras[name]
-              )&.empty? == true
-          end
+          updates.all? { |name, version| coupled_version_allowed?(name, version, updates, extras, external) }
         end
 
-        # Exact pins in other requirements files are installed alongside the coupled pins.
-        sig { params(updated_names: T::Array[String]).returns(T::Hash[ConstraintsPin, T::Array[String]]) }
-        def manifest_pin_metadata(updated_names)
+        sig do
+          params(
+            name: String,
+            version: Dependabot::Version,
+            updates: T::Hash[String, Dependabot::Version],
+            extras: T::Hash[String, T::Array[String]],
+            external: T::Array[ConstraintsPin]
+          ).returns(T::Boolean)
+        end
+        def coupled_version_allowed?(name, version, updates, extras, external)
+          compatible_with_pinned_pyproject_dependencies?(version, target: name) &&
+            validates_pinned_extras?(name, version, extras) &&
+            candidate_pin_conflicts(
+              version, name: name, updates: updates, activated_extras: extras[name]
+            )&.empty? == true &&
+            external_pins_allow?(name, version, external, extras[name])
+        end
+
+        # Exact pins outside the constraints files are installed alongside the coupled pins.
+        sig { params(updated_names: T::Array[String]).returns(T::Array[ConstraintsPin]) }
+        def external_pins(updated_names)
           checked_files = constraints_pins.map { |pin| normalize_path(pin.file) }
-          pins = dependency_files.flat_map do |file|
+          manifest_pins = dependency_files.flat_map do |file|
             next [] unless requirements_manifest_file?(file) && !checked_files.include?(normalize_path(file.name))
 
-            pins_in(file).reject { |pin| updated_names.include?(pin.name) }
+            pins_in(file)
           end
-          pins.to_h { |pin| [pin, requires_dist_for(name: pin.name, version: pin.version) || []] }
+          pyproject_pins = pinned_pyproject_dependencies.map do |name, version|
+            ConstraintsPin.new(name: name, version: version, file: "pyproject.toml")
+          end
+          pins = (manifest_pins + pyproject_pins + setup_pins).select do |pin|
+            !updated_names.include?(pin.name) && Python::Version.correct?(pin.version)
+          end
+          pins.uniq { |pin| [pin.name, pin.version] }
+        end
+
+        sig do
+          params(
+            name: String,
+            version: Dependabot::Version,
+            pins: T::Array[ConstraintsPin],
+            activated_extras: T.nilable(T::Array[String])
+          ).returns(T::Boolean)
+        end
+        def external_pins_allow?(name, version, pins, activated_extras)
+          return true if pins.empty?
+
+          requires_dist = requires_dist_for(name: name, version: version.to_s, required: true)
+          return false unless requires_dist
+
+          pins.all? do |pin|
+            requirements = requirements_on(
+              source: name, target: pin.name, requires_dist: requires_dist, activated_extras: activated_extras
+            )
+            requirements_satisfied?(requirements, Python::Version.new(pin.version))
+          end
         end
 
         sig do
@@ -981,14 +1024,32 @@ module Dependabot
           )
         end
 
+        sig { returns(T::Array[[String, T::Array[String], T.nilable(String), T.nilable(String)]]) }
+        def setup_declarations
+          @setup_declarations ||= T.let(
+            if dependency_files.any? { |file| file.name == "setup.py" || file.name == "setup.cfg" }
+              FileParser::SetupFileParser.new(dependency_files: dependency_files).declarations
+            else
+              []
+            end,
+            T.nilable(T::Array[[String, T::Array[String], T.nilable(String), T.nilable(String)]])
+          )
+        end
+
+        sig { returns(T::Array[ConstraintsPin]) }
+        def setup_pins
+          setup_declarations.filter_map do |declaration|
+            name, _extras, marker, requirement = declaration
+            version = requirement&.match(EXACT_SPECIFIER)&.[](:version)
+            ConstraintsPin.new(name: name, version: version, file: "setup.py") if version && pin_marker_applies?(marker)
+          end
+        end
+
         sig { returns(T::Hash[String, T::Array[String]]) }
         def parse_setup_extras
-          return {} unless dependency_files.any? { |file| file.name == "setup.py" || file.name == "setup.cfg" }
-
-          declarations = FileParser::SetupFileParser.new(dependency_files: dependency_files).extras_declarations
-          declarations.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |declaration, result|
+          setup_declarations.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |declaration, result|
             name, extras, marker = declaration
-            next unless pin_marker_applies?(marker)
+            next if extras.empty? || !pin_marker_applies?(marker)
 
             result[name] = result.fetch(name, []) | extras
           end

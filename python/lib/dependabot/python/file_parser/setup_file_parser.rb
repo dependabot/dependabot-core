@@ -69,16 +69,14 @@ module Dependabot
           dependencies
         end
 
-        # Includes declarations that are not updatable, since their extras still
-        # select requirements on other packages. Markers are returned for the caller
+        # Includes declarations that are not updatable, since their extras and exact
+        # pins still constrain other packages. Markers are returned for the caller
         # to evaluate against the target Python version.
-        sig { returns(T::Array[[String, T::Array[String], T.nilable(String)]]) }
-        def extras_declarations
-          parsed_setup_file.filter_map do |dep|
-            next if dep.extras.empty?
-
+        sig { returns(T::Array[[String, T::Array[String], T.nilable(String), T.nilable(String)]]) }
+        def declarations
+          parsed_setup_file.map do |dep|
             marker = dep.markers unless dep.markers == "None"
-            [normalise(dep.name), dep.extras.map { |extra| normalise(extra) }, marker]
+            [normalise(dep.name), dep.extras.map { |extra| normalise(extra) }, marker, dep.requirement]
           end
         end
 
