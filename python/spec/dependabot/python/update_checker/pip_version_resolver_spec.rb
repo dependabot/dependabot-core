@@ -204,21 +204,31 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         let(:dependency_files) do
           super() + [Dependabot::DependencyFile.new(
             name: "setup.cfg",
-            content: "[options]\ninstall_requires =\n    pydantic[feature]\n"
+            content: "[options]\ninstall_requires =\n#{setup_requirements}"
           )]
         end
+        let(:setup_requirements) { "    pydantic[feature]\n" }
+
+        before { stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5; extra == 'feature'"]) }
 
         it "honors the pin required by the selected extra" do
-          stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5; extra == 'feature'"])
-
           expect(resolver.latest_resolvable_version).to be_nil
+        end
+
+        context "with more than one declaration of the parent" do
+          let(:setup_requirements) { "    pydantic\n    pydantic[feature]\n" }
+
+          it "honors the extra from the later setup declaration" do
+            expect(resolver.latest_resolvable_version).to be_nil
+          end
         end
       end
 
       context "when a manifest not named requirements selects an extra on the pinned dependent" do
         let(:dependency_files) do
-          super() + [Dependabot::DependencyFile.new(name: "base.txt", content: "pydantic[feature]\n")]
+          super() + [Dependabot::DependencyFile.new(name: "base.txt", content: manifest_content)]
         end
+        let(:manifest_content) { "pydantic[feature]\n" }
 
         before do
           stub_requires_dist("pydantic", "2.13.5", ["pydantic-core==2.46.5; extra == 'feature'"])
@@ -226,6 +236,14 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
         it "still protects the pin required by that extra" do
           expect(resolver.latest_resolvable_version).to be_nil
+        end
+
+        context "when the extra is on a continuation line" do
+          let(:manifest_content) { "pydantic\\\n    [feature]\n" }
+
+          it "honors the extra on the continued declaration" do
+            expect(resolver.latest_resolvable_version).to be_nil
+          end
         end
       end
 
@@ -250,6 +268,19 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
         end
 
         it "includes the pinned parent in compatibility checking" do
+          expect(resolver.latest_resolvable_version).to be_nil
+        end
+      end
+
+      context "when the parent has a compound exact pin" do
+        let(:constraints_file) do
+          Dependabot::DependencyFile.new(
+            name: "constraints.txt",
+            content: "pydantic==2.13.5,>=2.0\npydantic-core==2.46.5\n"
+          )
+        end
+
+        it "includes the exact equality member in compatibility checking" do
           expect(resolver.latest_resolvable_version).to be_nil
         end
       end

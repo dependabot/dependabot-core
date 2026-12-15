@@ -499,7 +499,7 @@ module Dependabot
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Array[ConstraintsPin]) }
         def pins_in(file)
-          file.content.to_s.gsub(/\\\s*\n\s*/, " ").each_line.filter_map do |line|
+          logical_requirement_lines(file).filter_map do |line|
             name, version = parse_constraints_pin(line)
             ConstraintsPin.new(name: name, version: version, file: file.name) if name && version
           end
@@ -512,8 +512,12 @@ module Dependabot
           return nil unless requirement_string && pin_marker_applies?(marker)
 
           match = requirement_string.match(RequirementParser::VALID_REQ_TXT_REQUIREMENT)
-          version = match&.[](:requirements)&.match(EXACT_SPECIFIER)&.[](:version)
-          return nil unless match && version
+          return nil unless match
+
+          version = match[:requirements].to_s.split(",").filter_map do |specifier|
+            specifier.strip.match(EXACT_SPECIFIER)&.[](:version)
+          end.first
+          return nil unless version
 
           [NameNormaliser.normalise(T.must(match[:name])), version]
         end
@@ -735,9 +739,14 @@ module Dependabot
         sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
         def manifest_requirement_entries(file)
           return pyproject_document_for(file).pip_dependency_entries if File.basename(file.name) == "pyproject.toml"
-          return file.content.to_s.lines if requirements_manifest_file?(file)
+          return logical_requirement_lines(file) if requirements_manifest_file?(file)
 
           []
+        end
+
+        sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
+        def logical_requirement_lines(file)
+          file.content.to_s.gsub(/\\\s*\n\s*/, " ").lines
         end
 
         sig { returns(T::Array[String]) }
@@ -951,9 +960,7 @@ module Dependabot
         def parse_setup_extras
           return {} unless dependency_files.any? { |file| file.name == "setup.py" || file.name == "setup.cfg" }
 
-          FileParser::SetupFileParser.new(dependency_files: dependency_files).dependency_set.dependencies.to_h do |dep|
-            [dep.name, extra_names(dep.metadata_string(:extras).to_s)]
-          end
+          FileParser::SetupFileParser.new(dependency_files: dependency_files).dependency_extras
         end
 
         sig { params(extras: String).returns(T::Array[String]) }

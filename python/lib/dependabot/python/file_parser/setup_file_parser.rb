@@ -43,15 +43,7 @@ module Dependabot
         def dependency_set
           dependencies = Dependabot::FileParsers::Base::DependencySet.new
 
-          parsed_setup_file.each do |dep|
-            # If a requirement has a `<` or `<=` marker then updating it is
-            # probably blocked. Ignore it.
-            next if dep.markers&.include?("<")
-
-            # If the requirement is our inserted version, ignore it
-            # (we wouldn't be able to update it)
-            next if dep.version == "0.0.1+dependabot"
-
+          updatable_setup_dependencies.each do |dep|
             dependencies <<
               Dependency.new(
                 name: normalise(dep.name),
@@ -69,10 +61,28 @@ module Dependabot
           dependencies
         end
 
+        sig { returns(T::Hash[String, T::Array[String]]) }
+        def dependency_extras
+          updatable_setup_dependencies.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |dep, extras|
+            next if dep.extras.empty?
+
+            name = normalise(dep.name)
+            extras[name] = extras.fetch(name, []) | dep.extras.map { |extra| normalise(extra) }
+          end
+        end
+
         private
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :dependency_files
+
+        sig { returns(T::Array[SetupDependency]) }
+        def updatable_setup_dependencies
+          parsed_setup_file.reject do |dep|
+            # Upper-bounded markers and the placeholder version are not updateable.
+            dep.markers&.include?("<") || dep.version == "0.0.1+dependabot"
+          end
+        end
 
         sig { returns(T::Array[SetupDependency]) }
         def parsed_setup_file
