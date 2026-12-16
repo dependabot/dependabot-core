@@ -120,13 +120,26 @@ module Dependabot
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def applicable_constraint_files
           paths = requirement_files_for_dependency
-          related = dependency_files.select do |file|
-            requirements_manifest_file?(file) && requirement_constraints_from_file(file).intersect?(paths)
+          pyprojects = relevant_pyproject_files_for_dependency
+          paths.concat(pyprojects.flat_map { |pyproject| constraints_for_pyproject(pyproject) })
+          files = T.let([], T::Array[Dependabot::DependencyFile])
+          visited_paths = T.let([], T::Array[String])
+
+          until paths.empty?
+            path = T.must(paths.shift)
+            normalized_path = normalize_path(path)
+            next if visited_paths.include?(normalized_path)
+
+            visited_paths << normalized_path
+            file = dependency_files.find { |candidate| normalize_path(candidate.name) == normalized_path }
+            next unless file
+
+            files << file
+            nested_paths = requirement_constraints_from_file(file)
+            paths.concat(nested_paths.reject { |nested_path| visited_paths.include?(normalize_path(nested_path)) })
           end
-          paths += related.flat_map { |file| requirement_constraints_from_file(file) }
-          dependency_files.select do |file|
-            paths.include?(normalize_path(file.name)) && file.name.end_with?(".txt")
-          end
+
+          files.uniq.select { |file| file.name.end_with?(".txt") }
         end
 
         sig { params(version: Dependabot::Version, security: T::Boolean).returns(T.nilable(Dependabot::Version)) }
@@ -203,7 +216,13 @@ module Dependabot
           requirements = dep.requirements.map do |req|
             value = req.requirement_string
             next req unless value
-            return nil unless files.include?(req.file) && value.match?(exact) && !req.source
+            return nil if req.source
+
+            unless files.include?(req.file) && value.match?(exact)
+              return nil unless Python::Requirement.new(value).satisfied_by?(Python::Version.new(version))
+
+              next req
+            end
 
             replacement = value.sub(exact, "\\k<op>#{version}")
             return nil unless Python::Requirement.new(replacement).satisfied_by?(Python::Version.new(version))
