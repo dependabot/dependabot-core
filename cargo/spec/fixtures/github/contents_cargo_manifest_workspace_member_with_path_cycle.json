@@ -1,0 +1,7 @@
+{
+  "name": "Cargo.toml",
+  "path": "packages/rust/member/Cargo.toml",
+  "type": "file",
+  "content": "W3BhY2thZ2VdCm5hbWUgPSAibWVtYmVyIgp2ZXJzaW9uID0gIjEuMC4wIgp3b3Jrc3BhY2UgPSAiLi4iCgpbZGVwZW5kZW5jaWVzXQpzZXJkZSA9IHsgd29ya3NwYWNlID0gdHJ1ZSB9Cg==",
+  "encoding": "base64"
+}

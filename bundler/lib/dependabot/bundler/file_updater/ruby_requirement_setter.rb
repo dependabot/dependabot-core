@@ -31,44 +31,25 @@ module Dependabot
 
         sig { params(content: String).returns(String) }
         def rewrite(content)
-          return content unless gemspec_declares_ruby_requirement?
+          requirement = ruby_requirement
+          return content unless requirement
 
           buffer = Parser::Source::Buffer.new("(gemfile_content)")
           buffer.source = content
           ast = Prism::Translation::ParserCurrent.new.parse(buffer)
 
-          if declares_ruby_version?(ast)
-            GemfileRewriter.new(
-              ruby_version: ruby_version
-            ).rewrite(buffer, ast)
+          version = ruby_version(requirement)
+          if find_declaration(ast, :ruby)
+            GemfileRewriter.new(ruby_version: version).rewrite(buffer, ast)
           else
-            "ruby '#{ruby_version}'\n" + content
+            "ruby '#{version}'\n" + content
           end
         end
 
         private
 
-        sig { returns(T::Boolean) }
-        def gemspec_declares_ruby_requirement?
-          !ruby_requirement.nil?
-        end
-
-        sig { params(node: T.untyped).returns(T::Boolean) }
-        def declares_ruby_version?(node)
-          return false unless node.is_a?(Parser::AST::Node)
-          return true if node.type == :send && node.children[1] == :ruby
-
-          node.children.any? { |cn| declares_ruby_version?(cn) }
-        end
-
-        sig { returns(Dependabot::Version) }
-        def ruby_version
-          requirement = if ruby_requirement.is_a?(Gem::Requirement)
-                          ruby_requirement
-                        else
-                          Dependabot::Bundler::Requirement.new(ruby_requirement)
-                        end
-
+        sig { params(requirement: Gem::Requirement).returns(Dependabot::Version) }
+        def ruby_version(requirement)
           ruby_version =
             RUBY_VERSIONS
             .map { |v| Dependabot::Bundler::Version.new(v) }.sort
@@ -85,37 +66,53 @@ module Dependabot
           ruby_version
         end
 
-        # rubocop:disable Security/Eval
-        sig { returns(T.untyped) }
+        sig { returns(T.nilable(Gem::Requirement)) }
         def ruby_requirement
           ast = Prism::Translation::ParserCurrent.parse(gemspec.content)
-          requirement_node = find_ruby_requirement_node(ast)
+          requirement_node = find_declaration(ast, :required_ruby_version=)
           return unless requirement_node
 
-          begin
-            eval(requirement_node.children[2].loc.expression.source)
+          expression = DeclarationArguments.expression(DeclarationArguments.first(requirement_node))
+          value = begin
+            eval(expression.source) # rubocop:disable Security/Eval
           rescue StandardError
-            nil # If we can't evaluate the expression just return nil
+            return nil
           end
-        end
-        # rubocop:enable Security/Eval
 
-        sig { params(node: T.untyped).returns(T.nilable(Parser::AST::Node)) }
-        def find_ruby_requirement_node(node)
-          return unless node.is_a?(Parser::AST::Node)
-          return node if declares_ruby_requirement?(node)
-
-          node.children.find do |cn|
-            requirement_node = find_ruby_requirement_node(cn)
-            break requirement_node if requirement_node
-          end
+          parse_requirement(value)
         end
 
-        sig { params(node: T.untyped).returns(T::Boolean) }
-        def declares_ruby_requirement?(node)
-          return false unless node.is_a?(Parser::AST::Node)
+        sig { params(value: Object).returns(T.nilable(Gem::Requirement)) }
+        def parse_requirement(value)
+          case value
+          when nil, Gem::Requirement then value
+          when String then Dependabot::Bundler::Requirement.new(value)
+          when Array
+            requirements = value.each_with_index.map do |item, index|
+              raise TypeError, "required_ruby_version[#{index}] must be a string" unless item.is_a?(String)
 
-          node.children[1] == :required_ruby_version=
+              item
+            end
+            Dependabot::Bundler::Requirement.new(requirements)
+          else
+            raise TypeError, "Expected a string, string array or Gem::Requirement for required_ruby_version"
+          end
+        end
+
+        sig do
+          params(node: T.nilable(Parser::AST::Node), selector: Symbol).returns(T.nilable(Parser::AST::Node))
+        end
+        def find_declaration(node, selector)
+          return unless node
+          return node if node.children[1] == selector && (selector == :required_ruby_version= || node.type == :send)
+
+          node.children.each do |child|
+            next unless child.is_a?(Parser::AST::Node)
+
+            declaration = find_declaration(child, selector)
+            return declaration if declaration
+          end
+          nil
         end
 
         class GemfileRewriter < Parser::TreeRewriter
@@ -126,26 +123,18 @@ module Dependabot
             @ruby_version = ruby_version
           end
 
-          sig { override.params(node: T.untyped).void }
+          sig { override.params(node: Parser::AST::Node).void }
           def on_send(node)
-            return unless declares_ruby_version?(node)
+            return unless node.type == :send && node.children[1] == :ruby
 
-            assigned_version_node = node.children[2]
-            replace(assigned_version_node.loc.expression, "'#{ruby_version}'")
+            argument = DeclarationArguments.first(node)
+            replace(DeclarationArguments.expression(argument), "'#{ruby_version}'")
           end
 
           private
 
           sig { returns(Dependabot::Version) }
           attr_reader :ruby_version
-
-          sig { params(node: T.untyped).returns(T::Boolean) }
-          def declares_ruby_version?(node)
-            return false unless node.is_a?(Parser::AST::Node)
-            return false unless node.type == :send
-
-            node.children[1] == :ruby
-          end
         end
       end
     end
