@@ -63,4 +63,53 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::YarnRelationshipResolv
       expect(relationships).to be_empty
     end
   end
+
+  context "with aliased parents and children" do
+    let(:result) do
+      {
+        "my-parent@npm:real-parent@^1.0.0" => {
+          "version" => "1.0.0",
+          "dependencies" => {
+            "exact" => "^1",
+            "child-alias" => "npm:real-child@^2.0.0"
+          }
+        },
+        "@my-scope/alias@npm:@real-scope/pkg@^1.0.0" => {
+          "version" => "1.2.3",
+          "dependencies" => { "exact" => "^1" }
+        },
+        "berry-parent@npm:^3.0.0" => {
+          "version" => "3.0.0",
+          "dependencies" => { "exact" => "^1" }
+        },
+        "exact@^1" => { "version" => "1.1.0" },
+        "child-alias@npm:real-child@^2.0.0" => { "version" => "2.1.0" }
+      }
+    end
+
+    it "dealiases parent and child package names while preserving Yarn Berry npm: descriptors" do
+      expect(relationships).to eq(
+        "real-parent@1.0.0" => %w(exact@1.1.0 real-child@2.1.0),
+        "@real-scope/pkg@1.2.3" => %w(exact@1.1.0),
+        "berry-parent@3.0.0" => %w(exact@1.1.0)
+      )
+    end
+  end
+
+  context "with package names ending in hyphens or dots" do
+    let(:result) do
+      {
+        "parent-@^1" => {
+          "version" => "1.0.0",
+          "dependencies" => { "child-" => "^1", "pkg." => "^2" }
+        },
+        "child-@^1" => { "version" => "1.2.3" },
+        "pkg.@^2" => { "version" => "2.0.0" }
+      }
+    end
+
+    it "splits descriptors at the first non-leading @" do
+      expect(relationships).to eq("parent-@1.0.0" => %w(child-@1.2.3 pkg.@2.0.0))
+    end
+  end
 end
