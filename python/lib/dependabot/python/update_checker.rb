@@ -216,7 +216,7 @@ module Dependabot
         return resolver.lowest_resolvable_security_fix_version if resolver_type == :requirements
 
         if resolver_type == :pipenv
-          security_fix_versions = latest_version_finder.security_fix_versions
+          security_fix_versions = latest_version_finder.security_fix_versions(language_version: resolver.python_version)
           security_fix_versions.each do |version|
             resolved_version = resolver.latest_resolvable_version(requirement: "==#{version}")
             next unless resolved_version

@@ -448,6 +448,39 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
       )
     end
 
+    it "preserves the matching predecessor fields when renaming a source on a shared endpoint" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [
+              { "name" => "old-first", "url" => "https://first:secret@packages.example/simple",
+                "verify_ssl" => false },
+              { "name" => "old-second", "url" => "https://second:secret@packages.example/simple",
+                "verify_ssl" => true }
+            ]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: { "default" => { "package" => { "index" => "renamed" } } },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [{ "name" => "renamed", "url" => "https://second:secret@packages.example/simple" }]
+      )
+
+      expect(result.sources).to eq(
+        [
+          { "name" => "old-first", "url" => "https://first:secret@packages.example/simple", "verify_ssl" => false },
+          { "name" => "renamed", "url" => "https://second:secret@packages.example/simple", "verify_ssl" => true }
+        ]
+      )
+    end
+
     it "matches renamed sources without slow pattern matching on long index URLs" do
       path = "#{'/' * 100_000}x"
       query = "#{'?a' * 5_000_000}\n"

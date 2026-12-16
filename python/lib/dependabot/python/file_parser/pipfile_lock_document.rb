@@ -297,7 +297,11 @@ module Dependabot
           ).returns(T.nilable(Integer))
         end
         def fallback_source_index(sources, source, protected_source_names, source_document)
-          sources.index do |existing|
+          exact_index = sources.index do |existing|
+            available_legacy_source?(existing, protected_source_names) &&
+              source["url"].is_a?(String) && existing["url"] == source["url"]
+          end
+          exact_index || sources.index do |existing|
             available_legacy_source?(existing, protected_source_names) &&
               source_urls_match?(existing, source, source_document)
           end

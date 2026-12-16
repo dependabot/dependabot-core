@@ -452,11 +452,53 @@ RSpec.describe Dependabot::Python::UpdateChecker do
   end
 
   describe "#lowest_resolvable_security_fix_version" do
+    it "filters incompatible Pipenv candidates before the five-version limit" do
+      pipfile = Dependabot::DependencyFile.new(
+        name: "Pipfile",
+        content: "[requires]\npython_version = \"3.11\"\n[packages]\nluigi = \"==2.0.0\"\n"
+      )
+      files = [pipfile]
+      finder = described_class::LatestVersionFinder.new(
+        dependency: dependency,
+        dependency_files: files,
+        credentials: [],
+        ignored_versions: [],
+        raise_on_ignored: false,
+        security_advisories: [],
+        cooldown_options: nil
+      )
+      language = Dependabot::Package::PackageLanguage.new(
+        name: "Python", requirement: Dependabot::Python::Requirement.new(">=3.12")
+      )
+      releases = (1..6).map do |patch|
+        Dependabot::Package::PackageRelease.new(
+          version: Dependabot::Python::Version.new("2.1.#{patch}"),
+          language: patch < 6 ? language : nil
+        )
+      end
+      resolver = described_class::PipenvVersionResolver.new(
+        dependency: dependency, dependency_files: files, credentials: [], repo_contents_path: nil
+      )
+      allow(finder).to receive(:available_versions).and_return(releases)
+      allow(checker).to receive_messages(
+        vulnerable?: true,
+        resolver_type: :pipenv,
+        lowest_security_fix_version: releases.first.version,
+        latest_version_finder: finder,
+        resolver: resolver
+      )
+      allow(resolver).to receive(:latest_resolvable_version) do |requirement:|
+        Dependabot::Python::Version.new("2.1.6") if requirement == "==2.1.6"
+      end
+
+      expect(checker.lowest_resolvable_security_fix_version).to eq(Dependabot::Python::Version.new("2.1.6"))
+    end
+
     it "returns the actual safe version resolved by Pipenv" do
       candidate = Dependabot::Python::Version.new("1.2.3")
       resolved = Dependabot::Python::Version.new("1.2.3+local")
       finder = instance_double(described_class::LatestVersionFinder, security_fix_versions: [candidate])
-      resolver = instance_double(described_class::PipenvVersionResolver)
+      resolver = instance_double(described_class::PipenvVersionResolver, python_version: "3.11")
       allow(checker).to receive_messages(
         vulnerable?: true,
         resolver_type: :pipenv,
@@ -476,7 +518,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
         candidate = Dependabot::Python::Version.new("1.2.3")
         resolved = Dependabot::Python::Version.new("1.2.3+vendor")
         finder = instance_double(described_class::LatestVersionFinder, security_fix_versions: [candidate])
-        resolver = instance_double(described_class::PipenvVersionResolver)
+        resolver = instance_double(described_class::PipenvVersionResolver, python_version: "3.11")
         allow(checker).to receive_messages(
           vulnerable?: true,
           resolver_type: :pipenv,
@@ -497,7 +539,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
         described_class::LatestVersionFinder,
         security_fix_versions: [first_version, second_version]
       )
-      resolver = instance_double(described_class::PipenvVersionResolver)
+      resolver = instance_double(described_class::PipenvVersionResolver, python_version: "3.11")
 
       allow(checker).to receive_messages(
         vulnerable?: true,

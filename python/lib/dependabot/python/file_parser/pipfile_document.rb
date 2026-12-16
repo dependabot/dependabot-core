@@ -148,17 +148,13 @@ module Dependabot
         sig { params(credentials: T::Array[Dependabot::Credential]).returns(String) }
         def with_sources(credentials)
           index_credentials = credentials.select { |entry| entry["type"] == "python_index" }
+          matching_credentials = index_credentials.select { |entry| entry["index-url"] }
           used_credentials = T.let([], T::Array[Dependabot::Credential])
           sources = source_entries.filter_map do |source|
             url = source_url(source)
             next source unless url
 
-            base_url = url.sub(/\${.*}@/, "")
-            credential = index_credentials
-                         .select { |entry| entry["index-url"] }
-                         .find do |entry|
-                           source_urls_match?(T.must(entry["index-url"]).sub(/\${.*}@/, ""), base_url)
-                         end
+            credential = matching_credential(matching_credentials, url)
             if credential
               used_credentials << credential
               next source.merge("url" => AuthedUrlBuilder.authed_url(credential: credential))
@@ -213,6 +209,16 @@ module Dependabot
         end
 
         private
+
+        sig do
+          params(credentials: T::Array[Dependabot::Credential], url: String).returns(T.nilable(Dependabot::Credential))
+        end
+        def matching_credential(credentials, url)
+          credentials.find { |entry| AuthedUrlBuilder.authed_url(credential: entry) == url } ||
+            credentials.find do |entry|
+              source_urls_match?(T.must(entry["index-url"]).sub(/\${.*}@/, ""), url.sub(/\${.*}@/, ""))
+            end
+        end
 
         sig { params(data: PyprojectValueParser::ObjectHash).returns(String) }
         def render(data)

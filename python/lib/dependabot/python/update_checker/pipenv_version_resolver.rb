@@ -80,6 +80,11 @@ module Dependabot
           @resolvable[version_key] = !!fetch_latest_resolvable_version_string(requirement: "==#{version_key}")
         end
 
+        sig { returns(String) }
+        def python_version
+          language_version_manager.python_version
+        end
+
         private
 
         sig { params(requirement: T.nilable(String)).returns(T.nilable(String)) }

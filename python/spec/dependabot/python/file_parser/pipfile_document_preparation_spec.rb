@@ -85,6 +85,30 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
     )
   end
 
+  it "prefers the matching account for sources on the same endpoint" do
+    source_document = described_class.new(
+      data: {
+        "source" => [
+          { "name" => "first", "url" => "https://first:secret@registry.example/simple" },
+          { "name" => "second", "url" => "https://second:secret@registry.example/simple" }
+        ]
+      },
+      context: "Pipfile"
+    )
+    credentials = %w(first second).map do |account|
+      Dependabot::Credential.new(
+        "type" => "python_index",
+        "index-url" => "https://registry.example/simple",
+        "token" => "#{account}:secret"
+      )
+    end
+
+    sources = TomlRB.parse(source_document.with_sources(credentials))["source"]
+
+    expect(sources.map { |source| source["url"] })
+      .to eq(%w(https://first:secret@registry.example/simple https://second:secret@registry.example/simple))
+  end
+
   it "retains sources without matching credentials" do
     source_document = described_class.new(
       data: {
