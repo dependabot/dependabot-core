@@ -121,9 +121,22 @@ module Dependabot
       NPM_V12 = 12
       NPM_V11 = 11
       NPM_V10 = 10
+      NPM_V9 = 9
       NPM_V8 = 8
       NPM_V6 = 6
       NPM_DEFAULT_VERSION = NPM_V12
+
+      # Node.js ranges (inclusive minimum, exclusive maximum) supported by each npm major, newest first.
+      # Taken from the `engines.node` field of each npm release line.
+      NPM_NODE_SUPPORT = T.let(
+        {
+          NPM_V12 => [["22.22.2", "23"], ["24.15.0", "25"], ["26.0.0", nil]],
+          NPM_V11 => [["20.17.0", "21"], ["22.9.0", nil]],
+          NPM_V10 => [["18.17.0", "19"], ["20.5.0", nil]],
+          NPM_V9 => [["14.17.0", "15"], ["16.13.0", "17"], ["18.0.0", nil]]
+        }.freeze,
+        T::Hash[Integer, T::Array[[String, T.nilable(String)]]]
+      )
 
       # Minimum npm version that supports the `--min-release-age` CLI flag.
       NPM_MINIMUM_RELEASE_AGE_VERSION = "11.10.0"
@@ -359,13 +372,46 @@ module Dependabot
       end
       private_class_method :yaml_release_age
 
+      # The npm major for an unpinned project, capped to one that runs on `node_version` when it is known.
+      sig { params(lockfile: T.nilable(DependencyFile), node_version: T.nilable(String)).returns(Integer) }
+      def self.npm_version_numeric(lockfile, node_version: nil)
+        npm_major_for_node(lockfile_npm_version(lockfile), node_version)
+      end
+
       sig { params(lockfile: T.nilable(DependencyFile)).returns(Integer) }
-      def self.npm_version_numeric(lockfile)
+      def self.lockfile_npm_version(lockfile)
+        # npm 12 dropped npm-shrinkwrap.json support.
+        return NPM_V11 if lockfile&.name&.end_with?(NpmPackageManager::SHRINKWRAP_LOCKFILE_NAME)
+
         detected_npm_version = detect_npm_version(lockfile)
 
         return NPM_DEFAULT_VERSION if detected_npm_version.nil? || detected_npm_version == NPM_V6
 
         detected_npm_version
+      end
+      private_class_method :lockfile_npm_version
+
+      # Unpinned projects run the image's npm unless another version is activated.
+      sig { params(node_version: T.nilable(String)).returns(T::Boolean) }
+      def self.image_npm_supports_node?(node_version)
+        npm_major_for_node(NPM_DEFAULT_VERSION, node_version) == NPM_DEFAULT_VERSION
+      end
+
+      # The newest npm major, not newer than `npm_version`, whose `engines.node` range includes `node_version`.
+      # Older Node.js falls back to npm 8 (engines: ^12.13.0 || ^14.15.0 || >=16.0.0).
+      sig { params(npm_version: Integer, node_version: T.nilable(String)).returns(Integer) }
+      def self.npm_major_for_node(npm_version, node_version)
+        return npm_version if npm_version < NPM_V9
+        return npm_version unless node_version && Dependabot::Version.correct?(node_version)
+
+        node = Dependabot::Version.new(node_version)
+        supported = NPM_NODE_SUPPORT.select { |major, _| major <= npm_version }.find do |_, ranges|
+          ranges.any? do |min, max|
+            node >= Dependabot::Version.new(min) && (max.nil? || node < Dependabot::Version.new(max))
+          end
+        end
+
+        supported ? supported.first : NPM_V8
       end
 
       sig { params(lockfile: T.nilable(DependencyFile)).returns(T.nilable(Integer)) }

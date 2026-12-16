@@ -550,7 +550,41 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "::npm_major_for_node" do
+    {
+      "18.17.1" => 10, "18.20.8" => 10, "20.10.0" => 10, "20.18.0" => 11, "22.8.0" => 10,
+      "22.12.0" => 11, "22.22.2" => 12, "24.14.0" => 11, "24.15.0" => 12, "26.0.0" => 12,
+      "18.16.0" => 9, "16.20.0" => 9, "14.17.0" => 9, "16.0.0" => 8, "14.16.0" => 8
+    }.each do |node, npm|
+      it "selects npm #{npm} for Node.js #{node}" do
+        expect(described_class.npm_major_for_node(12, node)).to eq(npm)
+      end
+    end
+
+    it "never selects a newer major than requested" do
+      expect(described_class.npm_major_for_node(11, "26.0.0")).to eq(11)
+    end
+
+    it "keeps the requested major when the Node.js version is unknown" do
+      expect(described_class.npm_major_for_node(12, nil)).to eq(12)
+    end
+
+    it "leaves majors older than npm 9 unchanged" do
+      expect(described_class.npm_major_for_node(8, "14.0.0")).to eq(8)
+    end
+  end
+
   describe "::npm_version_numeric" do
+    it "caps the lockfile's npm major by the given Node.js version" do
+      lockfile = Dependabot::DependencyFile.new(name: "package-lock.json", content: '{"lockfileVersion": 3}')
+      expect(described_class.npm_version_numeric(lockfile, node_version: "18.17.1")).to eq(10)
+    end
+
+    it "uses npm 11 for npm-shrinkwrap.json" do
+      lockfile = Dependabot::DependencyFile.new(name: "npm-shrinkwrap.json", content: '{"lockfileVersion": 3}')
+      expect(described_class.npm_version_numeric(lockfile)).to eq(11)
+    end
+
     context "with a package-lock.json" do
       it "returns 12 for lockfileVersion 3" do
         lockfile = Dependabot::DependencyFile.new(
