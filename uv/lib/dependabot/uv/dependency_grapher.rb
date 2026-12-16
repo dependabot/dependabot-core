@@ -115,7 +115,11 @@ module Dependabot
         params(packages: T::Array[LockfileDocument::GraphPackage], declared: T::Set[String]).returns(T::Set[String])
       end
       def root_package_names(packages, declared)
-        return declared.to_set { |name| normalised_dependency_name(name) } unless declared.empty?
+        unless declared.empty?
+          names = T.let(Set.new, T::Set[String])
+          declared.each { |name| names << normalised_dependency_name(name) }
+          return names
+        end
 
         packages.each_with_object(Set.new) do |pkg, set|
           next unless pkg.workspace_root

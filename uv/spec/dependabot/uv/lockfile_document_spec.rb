@@ -80,6 +80,105 @@ RSpec.describe Dependabot::Uv::LockfileDocument do
       end
     end
 
+    context "when manifest groups request package extras" do
+      let(:content) do
+        <<~TOML
+          [manifest.dependency-groups]
+          dev = [{ name = "requests", extras = ["socks"] }]
+
+          [[package]]
+          name = "requests"
+          version = "2.32.3"
+          [package.optional-dependencies]
+          socks = [{ name = "pysocks" }]
+
+          [[package]]
+          name = "pysocks"
+          version = "1.7.1"
+        TOML
+      end
+
+      it "includes the requested extras' dependencies" do
+        expect(document.development_dependency_names).to eq(Set["requests", "pysocks"])
+      end
+    end
+
+    context "when different forks resolve different versions of a dependency" do
+      let(:content) do
+        <<~TOML
+          [[package]]
+          name = "project"
+          version = "0.1.0"
+          source = { virtual = "." }
+          dependencies = [{ name = "foo", version = "1.0" }]
+          dev-dependencies = { dev = [{ name = "foo", version = "2.0" }] }
+
+          [[package]]
+          name = "foo"
+          version = "1.0"
+          dependencies = [{ name = "production-leaf" }]
+
+          [[package]]
+          name = "foo"
+          version = "2.0"
+          dependencies = [{ name = "development-leaf" }]
+
+          [[package]]
+          name = "production-leaf"
+          version = "1.0"
+
+          [[package]]
+          name = "development-leaf"
+          version = "1.0"
+        TOML
+      end
+
+      it "traverses only the package version selected by each dependency edge" do
+        expect(document.development_dependency_names).to include("development-leaf")
+        expect(document.development_dependency_names).not_to include("production-leaf")
+      end
+    end
+
+    context "when different forks resolve the same version from different sources" do
+      let(:content) do
+        <<~TOML
+          [[package]]
+          name = "project"
+          version = "0.1.0"
+          source = { virtual = "." }
+          dependencies = [{ name = "foo", source = { git = "https://example.com/prod.git" } }]
+          dev-dependencies = { dev = [
+            { name = "foo", source = { git = "https://example.com/dev.git" } },
+          ] }
+
+          [[package]]
+          name = "foo"
+          version = "1.0"
+          source = { git = "https://example.com/prod.git" }
+          dependencies = [{ name = "production-leaf" }]
+
+          [[package]]
+          name = "foo"
+          version = "1.0"
+          source = { git = "https://example.com/dev.git" }
+          dependencies = [{ name = "development-leaf" }]
+
+          [[package]]
+          name = "production-leaf"
+          version = "1.0"
+
+          [[package]]
+          name = "development-leaf"
+          version = "1.0"
+        TOML
+      end
+
+      it "traverses only the package source selected by each dependency edge" do
+        expect(document.development_dependency_names).to include("development-leaf")
+        expect(document.development_dependency_names).not_to include("production-leaf")
+      end
+    end
+
     context "when local dependencies are not workspace roots" do
       let(:content) do
         <<~TOML

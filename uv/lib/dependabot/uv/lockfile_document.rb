@@ -17,11 +17,14 @@ module Dependabot
       class GraphDependency < T::ImmutableStruct
         const :name, String
         const :extras, T::Array[String]
+        const :version, T.nilable(String)
+        const :source, T.nilable(String)
       end
 
       class GraphPackage < T::ImmutableStruct
         const :name, T.nilable(String)
         const :version, T.nilable(String)
+        const :source, T.nilable(String)
         const :local_source, T::Boolean
         const :workspace_root, T::Boolean
         const :dependencies, T::Array[GraphDependency]
@@ -68,6 +71,7 @@ module Dependabot
           GraphPackage.new(
             name: string_or_nil(package["name"]),
             version: string_or_nil(package["version"]),
+            source: source_identity(source),
             local_source: source.is_a?(Hash) && LOCAL_SOURCE_KEYS.any? { |key| source.key?(key) },
             workspace_root: workspace_root?(source),
             dependencies: dependency_edges(package["dependencies"]),
@@ -228,18 +232,47 @@ module Dependabot
 
           name = normalise_name(edge.name)
           dependencies << name
-          known_extras = expanded_extras[name] ||= T.let(Set.new, T::Set[String])
-          new_extras = unexpanded_extras(edge.extras, known_extras)
-          expand_package = !expanded_packages.add?(name).nil?
-          known_extras.merge(new_extras)
-          next unless expand_package || new_extras.any?
-
-          packages_by_name.fetch(name, []).each do |package|
-            pending.concat(package_dependencies(package, new_extras, expand_package))
+          matching_packages = packages_by_name.fetch(name, []).select do |package|
+            edge_matches_package?(edge, package)
+          end
+          matching_packages.each do |package|
+            pending.concat(reachable_package_dependencies(edge, package, expanded_packages, expanded_extras))
           end
         end
 
         dependencies
+      end
+
+      sig do
+        params(
+          edge: GraphDependency,
+          package: GraphPackage,
+          expanded_packages: T::Set[String],
+          expanded_extras: T::Hash[String, T::Set[String]]
+        ).returns(T::Array[GraphDependency])
+      end
+      def reachable_package_dependencies(edge, package, expanded_packages, expanded_extras)
+        identity = package_identity(package)
+        known_extras = expanded_extras[identity] ||= T.let(Set.new, T::Set[String])
+        new_extras = unexpanded_extras(edge.extras, known_extras)
+        expand_package = !expanded_packages.add?(identity).nil?
+        known_extras.merge(new_extras)
+        return [] unless expand_package || new_extras.any?
+
+        package_dependencies(package, new_extras, expand_package)
+      end
+
+      sig do
+        params(edge: GraphDependency, package: GraphPackage).returns(T::Boolean)
+      end
+      def edge_matches_package?(edge, package)
+        (edge.version.nil? || edge.version == package.version) &&
+          (edge.source.nil? || edge.source == package.source)
+      end
+
+      sig { params(package: GraphPackage).returns(String) }
+      def package_identity(package)
+        [package.name, package.version, package.source].inspect
       end
 
       sig do
@@ -268,15 +301,24 @@ module Dependabot
       def dependency_edges(entries)
         return [] unless entries.is_a?(Array)
 
-        entries.filter_map do |raw_entry|
-          entry = T.cast(raw_entry, Object)
-          entry_fields = object_hash(entry) if entry.is_a?(Hash)
-          name = entry.is_a?(Hash) ? T.must(entry_fields)["name"] : entry
-          next unless name.is_a?(String)
+        entries.filter_map { |entry| graph_dependency(T.cast(entry, Object)) }
+      end
 
-          extras = entry.is_a?(Hash) ? string_array(T.must(entry_fields)["extra"]) : []
-          GraphDependency.new(name: name, extras: extras)
-        end
+      sig { params(entry: Object).returns(T.nilable(GraphDependency)) }
+      def graph_dependency(entry)
+        return GraphDependency.new(name: entry, extras: [], version: nil, source: nil) if entry.is_a?(String)
+        return unless entry.is_a?(Hash)
+
+        fields = object_hash(entry)
+        name = string_or_nil(fields["name"])
+        return unless name
+
+        GraphDependency.new(
+          name: name,
+          extras: string_array(fields["extra"] || fields["extras"]),
+          version: string_or_nil(fields["version"]),
+          source: source_identity(fields["source"])
+        )
       end
 
       sig { params(groups: Object).returns(T::Hash[String, T::Array[GraphDependency]]) }
@@ -312,6 +354,13 @@ module Dependabot
 
         source_fields = object_hash(source)
         %w(virtual editable).any? { |key| source_fields[key] == "." }
+      end
+
+      sig { params(source: Object).returns(T.nilable(String)) }
+      def source_identity(source)
+        return unless source.is_a?(Hash)
+
+        object_hash(source).sort.to_h.to_s
       end
 
       sig { params(name: String).returns(String) }
