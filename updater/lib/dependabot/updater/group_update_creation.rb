@@ -171,7 +171,7 @@ module Dependabot
           original_dependency = original_dependencies.find { |d| d.name == dependency.name }
           updated_dependency = deduce_updated_dependency(dependency, original_dependency)
           unless updated_dependency.nil?
-            group_changes.add_updated_dependency(updated_dependency)
+            record_incidental_update(dependency, updated_dependency, dependency_files, group, group_changes)
             next
           end
 
@@ -852,6 +852,89 @@ module Dependabot
         }
 
         Dependabot::Dependency.new(**dependency_params)
+      end
+
+      # When an earlier update in the group already moved this dependency in the lockfile, bump its
+      # package.json ranges to match, as they would have been had it been updated first.
+      sig do
+        params(
+          dependency: Dependabot::Dependency,
+          updated_dependency: Dependabot::Dependency,
+          dependency_files: T::Array[Dependabot::DependencyFile],
+          group: Dependabot::DependencyGroup,
+          group_changes: Dependabot::Updater::DependencyGroupChangeBatch
+        ).void
+      end
+      def record_incidental_update(dependency, updated_dependency, dependency_files, group, group_changes)
+        change = incidental_npm_requirements_change(dependency, dependency_files, group)
+        if change
+          group_changes.merge(change)
+          store_changes(dependency)
+        else
+          group_changes.add_updated_dependency(updated_dependency)
+        end
+      end
+
+      sig do
+        params(
+          dependency: Dependabot::Dependency,
+          dependency_files: T::Array[Dependabot::DependencyFile],
+          group: Dependabot::DependencyGroup
+        ).returns(T.nilable(Dependabot::DependencyChange))
+      end
+      def incidental_npm_requirements_change(dependency, dependency_files, group)
+        return unless incidental_npm_requirements_bump?(dependency)
+
+        version = T.must(dependency.numeric_version)
+        # Update-type ignore ranges are relative to the version before the group's updates
+        original_dependency = T.must(dependency_snapshot.dependencies.find { |dep| dep.name == dependency.name })
+        checker = update_checker_for(original_dependency, dependency_files, group, raise_on_ignored: false)
+        return unless checker.requirements_update_strategy == RequirementsUpdateStrategy::BumpVersions
+        return if checker.ignore_requirements.any? { |requirement| requirement.satisfied_by?(version) }
+
+        requirements = bumped_requirements(dependency, version)
+        return if requirements == dependency.requirements
+
+        bumped_dependency = Dependabot::Dependency.new(
+          name: dependency.name,
+          version: dependency.version,
+          previous_version: original_dependency.version,
+          requirements: requirements,
+          previous_requirements: dependency.requirements,
+          package_manager: dependency.package_manager
+        )
+        create_change_for(bumped_dependency, [bumped_dependency], dependency_files, group) || nil
+      rescue StandardError => e
+        Dependabot.logger.info("Could not bump requirements for incidental update to #{dependency.name}: #{e.message}")
+        nil
+      end
+
+      sig do
+        params(dependency: Dependabot::Dependency, version: Dependabot::Version)
+          .returns(T::Array[Dependabot::DependencyRequirement])
+      end
+      def bumped_requirements(dependency, version)
+        dependency.requirements.map do |requirement|
+          T.must(
+            NpmAndYarn::UpdateChecker::RequirementsUpdater.new(
+              requirements: [requirement],
+              updated_source: requirement.source_hash,
+              latest_resolvable_version: version,
+              update_strategy: RequirementsUpdateStrategy::BumpVersions
+            ).updated_requirements.first
+          )
+        end
+      end
+
+      sig { params(dependency: Dependabot::Dependency).returns(T::Boolean) }
+      def incidental_npm_requirements_bump?(dependency)
+        return false unless dependency.package_manager == "npm_and_yarn" && dependency.top_level?
+        return false if job.security_updates_only? || dependency.numeric_version.nil?
+
+        # Workspaces resolving different versions can't all be bumped to a single version
+        all_versions = dependency.metadata_dependencies(:all_versions) || []
+        declared_versions = all_versions.select { |dep| dep.requirements.any? }
+        declared_versions.map(&:version).uniq.size <= 1
       end
 
       # Diagnoses why a dependency with a security advisory could not be updated in the
