@@ -80,6 +80,8 @@ jobs:
       - name: Build ecosystem image
         if: steps.changes.outputs[matrix.suite.path] == 'true'
         uses: docker/bake-action@018cb6412ab401ebaa809aa5f85966b74628600f # v7.4.0
+        env:
+          DEPENDABOT_UPDATER_VERSION: ""
         with:
           source: .
           targets: ${{ matrix.suite.ecosystem }}
@@ -147,6 +149,8 @@ jobs:
       # using bundler as the test updater
       - name: Build ecosystem image
         uses: docker/bake-action@018cb6412ab401ebaa809aa5f85966b74628600f # v7.4.0
+        env:
+          DEPENDABOT_UPDATER_VERSION: ""
         with:
           source: .
           targets: bundler
@@ -226,6 +230,8 @@ jobs:
 
       - name: Build ecosystem image
         uses: docker/bake-action@018cb6412ab401ebaa809aa5f85966b74628600f # v7.4.0
+        env:
+          DEPENDABOT_UPDATER_VERSION: ""
         with:
           source: .
           targets: silent
