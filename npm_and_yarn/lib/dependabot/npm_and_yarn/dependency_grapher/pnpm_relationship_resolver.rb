@@ -31,7 +31,7 @@ module Dependabot
 
             # Keys are "/name@version" (v6) or "name@version" (v9)
             name_version = key.sub(%r{^/}, "")
-            children = children_for(details)
+            children = children_for(details, entries)
 
             next if children.empty?
 
@@ -54,12 +54,32 @@ module Dependabot
 
         private
 
-        sig { params(details: T::Hash[Object, Object]).returns(T::Hash[Object, Object]) }
-        def children_for(details)
-          %w(dependencies optionalDependencies).each_with_object({}) do |field, merged|
-            entries = details[field]
-            merged.merge!(entries) if entries.is_a?(Hash)
+        sig do
+          params(details: T::Hash[Object, Object], entries: T::Hash[Object, Object])
+            .returns(T::Hash[Object, Object])
+        end
+        def children_for(details, entries)
+          deps = details["dependencies"]
+          merged = deps.is_a?(Hash) ? deps.dup : {}
+
+          optional = details["optionalDependencies"]
+          return merged unless optional.is_a?(Hash)
+
+          optional.each do |child_name, child_version|
+            merged[child_name] = child_version if entry_present?(child_name, child_version, entries)
           end
+          merged
+        end
+
+        sig do
+          params(child_name: Object, child_version: Object, entries: T::Hash[Object, Object])
+            .returns(T::Boolean)
+        end
+        def entry_present?(child_name, child_version, entries)
+          raw = child_version.to_s
+          entries.key?("#{child_name}@#{raw}") ||
+            entries.key?("/#{child_name}@#{raw}") ||
+            entries.key?(raw)
         end
       end
     end

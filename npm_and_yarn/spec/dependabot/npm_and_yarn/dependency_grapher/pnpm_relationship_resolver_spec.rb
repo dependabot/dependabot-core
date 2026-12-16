@@ -24,23 +24,44 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::PnpmRelationshipResolv
           optionalDependencies:
             '@esbuild/darwin-arm64': 0.28.2
             '@esbuild/linux-x64': 0.28.2
+            '@esbuild/missing-platform': 0.28.2
         parent@1.0.0(react@18.2.0):
           dependencies:
             child: 2.0.0(react@18.2.0)
           optionalDependencies:
-            opt-child: 3.1.0
+            opt-child: 3.1.0(react@18.2.0)
+            absent-opt: 9.9.9
         '@esbuild/darwin-arm64@0.28.2': {}
         '@esbuild/linux-x64@0.28.2': {}
         child@2.0.0(react@18.2.0): {}
-        opt-child@3.1.0: {}
+        opt-child@3.1.0(react@18.2.0): {}
     YAML
   end
   # rubocop:enable RSpec/ScatteredLet
 
-  it "resolves both dependencies and optionalDependencies and strips peer metadata" do
+  it "resolves present optionalDependencies, skips absent targets, and strips peer metadata" do
     expect(relationships).to eq(
       "esbuild@0.28.2" => %w(@esbuild/darwin-arm64@0.28.2 @esbuild/linux-x64@0.28.2),
       "parent@1.0.0" => %w(child@2.0.0 opt-child@3.1.0)
     )
+  end
+
+  context "with a v6 lockfile using /name@version keys" do
+    sig { returns(String) }
+    let(:content) do
+      <<~YAML
+        lockfileVersion: '6.0'
+        packages:
+          /parent@1.0.0:
+            optionalDependencies:
+              present-opt: 2.0.0(react@18.2.0)
+              absent-opt: 3.0.0
+          /present-opt@2.0.0(react@18.2.0): {}
+      YAML
+    end
+
+    it "matches leading-slash keys and skips absent optional targets" do
+      expect(relationships).to eq("parent@1.0.0" => %w(present-opt@2.0.0))
+    end
   end
 end
