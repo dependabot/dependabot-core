@@ -123,3 +123,21 @@ target "ecosystem" {
     { type = "gha", mode = "max", scope = item.name },
   ]
 }
+
+target "common" {
+  description = "Common test image"
+  context     = "."
+  dockerfile  = "common/Dockerfile"
+  contexts = {
+    (UPDATER_CORE_IMAGE) = "target:updater-core"
+  }
+}
+
+target "silent" {
+  description = "Silent integration test image"
+  context     = "."
+  dockerfile  = "silent/Dockerfile"
+  contexts = {
+    (UPDATER_CORE_IMAGE) = "target:updater-core"
+  }
+}
