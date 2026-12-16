@@ -2370,6 +2370,55 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
         end
       end
 
+      context "when a pnpm catalog is inherited through a YAML merge" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: { "devDependencies" => { "pkg" => "catalog:on" } }.to_json
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-workspace.yaml",
+              content: <<~YAML
+                catalog_definitions: &catalog_definitions
+                  on:
+                    pkg: 1.0.0
+                catalogs:
+                  <<: *catalog_definitions
+              YAML
+            )
+          ]
+        end
+
+        it "preserves catalog names when resolving YAML aliases and merge keys" do
+          dependency = dependencies.find { |dep| dep.name == "pkg" }
+
+          expect(dependency.requirements.first.groups).to eq(["devDependencies"])
+          expect(dependency).not_to be_production
+        end
+
+        it "preserves catalog names when catalogs directly aliases a mapping" do
+          workspace_file = Dependabot::DependencyFile.new(
+            name: "pnpm-workspace.yaml",
+            content: <<~YAML
+              catalog_definitions: &catalog_definitions
+                on:
+                  pkg: 1.0.0
+              catalogs: *catalog_definitions
+            YAML
+          )
+          parser = described_class.new(
+            dependency_files: [files.first, workspace_file],
+            source: source,
+            credentials: credentials
+          )
+          dependency = parser.parse.find { |dep| dep.name == "pkg" }
+
+          expect(dependency.requirements.first.groups).to eq(["devDependencies"])
+          expect(dependency).not_to be_production
+        end
+      end
+
       context "when a catalogued dependency also resolves to an older transitive version" do
         subject(:globals) { top_level_dependencies.find { |dep| dep.name == "globals" } }
 

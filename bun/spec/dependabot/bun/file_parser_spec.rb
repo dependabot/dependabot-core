@@ -326,16 +326,20 @@ RSpec.describe Dependabot::Bun::FileParser do
             [{
               requirement: "1.0.1",
               file: "package.json",
-              groups: ["dependencies"],
+              groups: ["devDependencies"],
               source: nil,
               metadata: { catalog: "testing" }
             }]
           )
         end
 
-        it "treats catalog dependencies as production dependencies" do
-          expect(top_level_dependencies.map(&:name)).to contain_exactly("is-number", "etag")
-          expect(top_level_dependencies).to all(be_production)
+        it "classifies catalog dependencies from their workspace usage" do
+          is_number = top_level_dependencies.find { |dependency| dependency.name == "is-number" }
+          etag = top_level_dependencies.find { |dependency| dependency.name == "etag" }
+
+          expect(is_number).to be_production
+          expect(etag.requirements.first.groups).to eq(["devDependencies"])
+          expect(etag).not_to be_production
         end
       end
 

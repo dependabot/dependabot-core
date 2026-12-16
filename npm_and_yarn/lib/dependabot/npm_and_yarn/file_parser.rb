@@ -298,21 +298,90 @@ module Dependabot
         document = Psych.parse(content)
         return content unless document&.root.is_a?(Psych::Nodes::Mapping)
 
-        document.root.children.each_slice(2) do |key, value|
-          next unless key.is_a?(Psych::Nodes::Scalar) && key.value == "catalogs"
-          next unless value.is_a?(Psych::Nodes::Mapping)
+        anchors = pnpm_workspace_yaml_anchors(document)
+        catalogs = pnpm_catalogs_node(document.root)
+        return content unless catalogs
 
-          value.children.each_slice(2) do |catalog, _|
-            next unless catalog.is_a?(Psych::Nodes::Scalar)
+        pnpm_catalog_name_nodes(catalogs, anchors).each do |catalog|
+          next unless catalog.is_a?(Psych::Nodes::Scalar)
 
-            catalog.plain = false
-            catalog.quoted = true
-            catalog.style = Psych::Nodes::Scalar::DOUBLE_QUOTED
-          end
+          catalog.plain = false
+          catalog.quoted = true
+          catalog.style = Psych::Nodes::Scalar::DOUBLE_QUOTED
         end
+
         stream = Psych::Nodes::Stream.new
         stream.children << document
         stream.to_yaml
+      end
+
+      sig do
+        params(document: Psych::Nodes::Document)
+          .returns(T::Hash[String, Psych::Nodes::Node])
+      end
+      def pnpm_workspace_yaml_anchors(document)
+        T.let({}, T::Hash[String, Psych::Nodes::Node]).tap do |anchors|
+          document.root.each do |node|
+            next unless node.is_a?(Psych::Nodes::Mapping) || node.is_a?(Psych::Nodes::Sequence)
+            next unless node.anchor
+
+            anchors[node.anchor] = node
+          end
+        end
+      end
+
+      sig { params(root: Psych::Nodes::Mapping).returns(T.nilable(Psych::Nodes::Node)) }
+      def pnpm_catalogs_node(root)
+        root.children.each_slice(2).filter_map do |key, value|
+          value if key.is_a?(Psych::Nodes::Scalar) && key.value == "catalogs"
+        end.first
+      end
+
+      sig do
+        params(
+          catalogs: Psych::Nodes::Node,
+          anchors: T::Hash[String, Psych::Nodes::Node]
+        ).returns(T::Array[Psych::Nodes::Node])
+      end
+      def pnpm_catalog_name_nodes(catalogs, anchors)
+        catalog_nodes = T.let([catalogs], T::Array[Psych::Nodes::Node])
+        catalog_keys = T.let([], T::Array[Psych::Nodes::Node])
+        visited_nodes = T.let({}.compare_by_identity, T::Hash[Psych::Nodes::Node, T::Boolean])
+        until catalog_nodes.empty?
+          node = T.must(catalog_nodes.pop)
+          next if visited_nodes[node]
+
+          visited_nodes[node] = true
+          append_pnpm_catalog_nodes(node, anchors, catalog_nodes, catalog_keys)
+        end
+
+        catalog_keys
+      end
+
+      sig do
+        params(
+          node: Psych::Nodes::Node,
+          anchors: T::Hash[String, Psych::Nodes::Node],
+          pending: T::Array[Psych::Nodes::Node],
+          catalog_keys: T::Array[Psych::Nodes::Node]
+        ).void
+      end
+      def append_pnpm_catalog_nodes(node, anchors, pending, catalog_keys)
+        case node
+        when Psych::Nodes::Alias
+          target = anchors[node.anchor]
+          pending << target if target
+        when Psych::Nodes::Mapping
+          node.children.each_slice(2) do |key, value|
+            if key.is_a?(Psych::Nodes::Scalar) && key.value == "<<"
+              pending << value
+            else
+              catalog_keys << key
+            end
+          end
+        when Psych::Nodes::Sequence
+          pending.concat(node.children)
+        end
       end
 
       sig do
