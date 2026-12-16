@@ -977,6 +977,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         let(:retry_lock) { false }
         let(:existing_override) { false }
         let(:override_path) { File.join(repo_contents_path, "zz_dependabot_override.tf") }
+        let(:cli_config_contents) { [] }
 
         def generated_override_files
           Dir.glob("*dependabot_*_override.tf") - ["zz_dependabot_override.tf"]
@@ -988,6 +989,8 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
                                                                                                **kwargs|
             if command.start_with?("terraform providers lock")
+              config_path = kwargs.dig(:env, "TF_CLI_CONFIG_FILE")
+              cli_config_contents << File.read(config_path) if config_path
               final_lock_attempts += 1 unless command.include?("-no-color")
               simulate_provider_lock(command, final_lock_attempts, original_lockfile)
             elsif retry_lock && command.start_with?("terraform init")
@@ -1137,6 +1140,8 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_wrap_original do |original, command,
                                                                                                  **kwargs|
               if command.start_with?("terraform providers lock")
+                config_path = kwargs.dig(:env, "TF_CLI_CONFIG_FILE")
+                cli_config_contents << File.read(config_path) if config_path
                 if command.include?("-no-color")
                   File.write(".terraform.lock.hcl", original_lockfile)
                 else
@@ -1183,6 +1188,76 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
 
               expect(lock).to include('version     = "3.42.0"')
               expect(lock).to include('constraints = "~> 3.42"')
+            end
+          end
+
+          context "when the provider source uses a one-part address" do
+            before do
+              manifest = files.find { |file| file.name == "versions.tf" }
+              manifest.content.sub!('source  = "hashicorp/aws"', 'source  = "aws"')
+              allow(Open3).to receive(:capture3).and_wrap_original do |original, *args, **kwargs|
+                if args.first.to_s.include?("< tmp.tf")
+                  parsed_hcl = if File.read("tmp.tf").include?("required_providers")
+                                 providers = {
+                                   "aws" => { "source" => "aws", "version" => ">= 3.37.0" },
+                                   "random" => { "source" => "hashicorp/random", "version" => "3.0.0" }
+                                 }
+                                 JSON.generate("terraform" => [{ "required_providers" => [providers] }])
+                               else
+                                 "{}"
+                               end
+                  [parsed_hcl, "", instance_double(Process::Status, success?: true)]
+                else
+                  original.call(*args, **kwargs)
+                end
+              end
+            end
+
+            it "uses the direct provider installation path for the target during lock generation" do
+              updated_dependency_files
+
+              expect(cli_config_contents).not_to be_empty
+              expect(cli_config_contents.join).to include("registry.terraform.io/hashicorp/random")
+              expect(cli_config_contents.join).not_to include('"aws" =')
+              expect(cli_config_contents.join).not_to include("registry.terraform.io/hashicorp/aws")
+            end
+          end
+
+          context "when a local child module adds provider constraints" do
+            let(:files) do
+              [
+                *super(),
+                Dependabot::DependencyFile.new(
+                  name: "modules/child/providers.tf",
+                  support_file: true,
+                  content: <<~HCL
+                    terraform {
+                      required_providers {
+                        child_aws = {
+                          source = "hashicorp/aws"
+                          version = "< 5.0, != 3.43.0"
+                        }
+                      }
+                    }
+                  HCL
+                )
+              ]
+            end
+            let(:dependencies) do
+              dependency = super().first
+              requirement = dependency.requirements.first.merge(requirement: ">= 3.40.0")
+              [
+                Dependabot::Dependency.new(
+                  **dependency.to_h.transform_keys(&:to_sym),
+                  requirements: [requirement]
+                )
+              ]
+            end
+
+            it "preserves constraints from both the root and child modules" do
+              lock = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }.content
+
+              expect(lock).to include('constraints = ">= 3.40.0, < 5.0, != 3.43.0"')
             end
           end
 

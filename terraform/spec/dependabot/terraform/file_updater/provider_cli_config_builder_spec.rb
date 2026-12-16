@@ -372,6 +372,31 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
       end
     end
 
+    context "with a provider using a one-part source address" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:terraform_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "versions.tf",
+            content: providers_json(
+              "aws" => { "source" => "aws", "version" => ">= 3.0" },
+              "random" => { "source" => "hashicorp/random", "version" => ">= 3.0" }
+            )
+          )
+        ]
+      end
+
+      after { builder.cleanup }
+
+      it "uses the default namespace when excluding the target provider" do
+        config_content = File.read(builder.env.fetch("TF_CLI_CONFIG_FILE"))
+
+        expect(config_content).to include("registry.terraform.io/hashicorp/random")
+        expect(config_content).not_to include('"aws" =')
+        expect(config_content).not_to include("registry.terraform.io/hashicorp/aws")
+      end
+    end
+
     context "with a provider using a three-part source address (custom registry)" do
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       let(:terraform_files) do

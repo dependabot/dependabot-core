@@ -347,7 +347,6 @@ module Dependabot
         constraints = if local_name
                         updated_provider_constraints(
                           provider_source,
-                          local_name,
                           updated_manifest_files,
                           original_constraints
                         )
@@ -396,7 +395,7 @@ module Dependabot
 
       sig { params(provider_source: String).returns(T.nilable(String)) }
       def provider_local_name(provider_source)
-        names = provider_declarations(terraform_files).filter_map do |provider|
+        names = provider_declarations(terraform_files.reject(&:support_file?)).filter_map do |provider|
           next unless provider.is_a?(Dependabot::FileParsers::Hcl2JsonDocument::ProviderDeclaration)
 
           provider.name if provider_source_matches?(provider, provider_source)
@@ -416,14 +415,13 @@ module Dependabot
       sig do
         params(
           provider_source: String,
-          local_name: String,
           files: T::Array[Dependabot::DependencyFile]
         ).returns(T.nilable(String))
       end
-      def provider_constraint(provider_source, local_name, files)
+      def provider_constraint(provider_source, files)
         constraints = provider_declarations(files).filter_map do |provider|
           next unless provider.is_a?(Dependabot::FileParsers::Hcl2JsonDocument::ProviderDeclaration)
-          next unless provider.name == local_name && provider_source_matches?(provider, provider_source)
+          next unless provider_source_matches?(provider, provider_source)
 
           provider.version
         end.uniq.join(", ")
@@ -433,15 +431,14 @@ module Dependabot
       sig do
         params(
           provider_source: String,
-          local_name: String,
           updated_files: T::Array[Dependabot::DependencyFile],
           original_constraints: T.nilable(String)
         ).returns(T.nilable(String))
       end
-      def updated_provider_constraints(provider_source, local_name, updated_files, original_constraints)
+      def updated_provider_constraints(provider_source, updated_files, original_constraints)
         return original_constraints if dependency.requirements == dependency.previous_requirements
 
-        provider_constraint(provider_source, local_name, updated_terraform_files(updated_files))
+        provider_constraint(provider_source, updated_terraform_files(updated_files))
       end
 
       sig do
@@ -449,7 +446,7 @@ module Dependabot
           .returns(T::Array[Dependabot::FileParsers::Hcl2JsonDocument::Provider])
       end
       def provider_declarations(files)
-        files.reject(&:support_file?).flat_map do |file|
+        files.flat_map do |file|
           helper_root = ENV.fetch("DEPENDABOT_NATIVE_HELPERS_PATH", File.join(__dir__, "../../../helpers/install-dir"))
           helper = File.join(helper_root, "terraform/bin/hcl2json")
           stdout, stderr, status = Open3.capture3(helper, stdin_data: T.must(file.content))
