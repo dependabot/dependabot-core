@@ -2196,6 +2196,53 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
         end
       end
 
+      context "when catalog dependency types are declared in workspace manifests" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(name: "package.json", content: "{}"),
+            Dependabot::DependencyFile.new(
+              name: "packages/app/package.json",
+              content: {
+                "devDependencies" => {
+                  "eslint" => "catalog:",
+                  "prettier" => "catalog:tooling",
+                  "shared" => "catalog:"
+                },
+                "dependencies" => { "shared" => "catalog:" }
+              }.to_json
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-workspace.yaml",
+              content: <<~YAML
+                catalog:
+                  eslint: 10.0.1
+                  shared: 1.0.0
+                  unused: 1.0.0
+                catalogs:
+                  tooling:
+                    prettier: 3.3.0
+              YAML
+            )
+          ]
+        end
+
+        it "classifies development-only and named catalog dependencies as development" do
+          eslint = dependencies.find { |dep| dep.name == "eslint" }
+          prettier = dependencies.find { |dep| dep.name == "prettier" }
+
+          expect(eslint.requirements.first.groups).to eq(["devDependencies"])
+          expect(prettier.requirements.first.groups).to eq(["devDependencies"])
+        end
+
+        it "keeps catalog dependencies used by production manifests in production" do
+          shared = dependencies.find { |dep| dep.name == "shared" }
+          unused = dependencies.find { |dep| dep.name == "unused" }
+
+          expect(shared.requirements.first.groups).to eq(["dependencies"])
+          expect(unused.requirements.first.groups).to eq(["dependencies"])
+        end
+      end
+
       context "when a catalogued dependency also resolves to an older transitive version" do
         subject(:globals) { top_level_dependencies.find { |dep| dep.name == "globals" } }
 
@@ -2211,7 +2258,7 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
 
         it "keeps the catalog requirement" do
           expect(globals.requirements).to eq(
-            [{ requirement: "^17.11.0", file: "pnpm-workspace.yaml", groups: ["dependencies"], source: nil }]
+            [{ requirement: "^17.11.0", file: "pnpm-workspace.yaml", groups: ["devDependencies"], source: nil }]
           )
         end
 

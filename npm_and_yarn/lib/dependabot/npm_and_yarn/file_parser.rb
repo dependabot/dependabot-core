@@ -265,24 +265,71 @@ module Dependabot
       def workspace_catalog_dependencies
         dependency_set = DependencySet.new
         workspace_config = YAML.safe_load(T.must(pnpm_workspace_yml&.content), aliases: true)
+        catalog_dependency_types = workspace_catalog_dependency_types
 
         workspace_config["catalog"]&.each do |name, version|
-          dep = build_dependency(
-            file: T.must(pnpm_workspace_yml), type: "dependencies", name: name, requirement: version
+          add_workspace_catalog_dependency(
+            dependency_set: dependency_set,
+            catalog: "default",
+            name: name,
+            version: version,
+            catalog_dependency_types: catalog_dependency_types
           )
-          dependency_set << dep if dep
         end
 
-        workspace_config["catalogs"]&.each do |_, group_depenencies|
-          group_depenencies.each do |name, version|
-            dep = build_dependency(
-              file: T.must(pnpm_workspace_yml), type: "dependencies", name: name, requirement: version
+        workspace_config["catalogs"]&.each do |catalog, group_dependencies|
+          group_dependencies.each do |name, version|
+            add_workspace_catalog_dependency(
+              dependency_set: dependency_set,
+              catalog: catalog,
+              name: name,
+              version: version,
+              catalog_dependency_types: catalog_dependency_types
             )
-            dependency_set << dep if dep
           end
         end
 
         dependency_set
+      end
+
+      sig do
+        params(
+          dependency_set: Dependabot::FileParsers::Base::DependencySet,
+          catalog: String,
+          name: String,
+          version: String,
+          catalog_dependency_types: T::Hash[String, T::Hash[String, String]]
+        ).void
+      end
+      def add_workspace_catalog_dependency(dependency_set:, catalog:, name:, version:, catalog_dependency_types:)
+        type = catalog_dependency_types.dig(catalog, name) || "dependencies"
+        dep = build_dependency(
+          file: T.must(pnpm_workspace_yml), type: type, name: name, requirement: version
+        )
+        dependency_set << dep if dep
+      end
+
+      sig { returns(T::Hash[String, T::Hash[String, String]]) }
+      def workspace_catalog_dependency_types
+        dependency_types = T.let({}, T::Hash[String, T::Hash[String, String]])
+
+        package_files.reject(&:support_file?).each do |file|
+          manifest = Dependabot::Package::NpmPackageJson.from_file(file)
+          next if manifest.flat?
+
+          manifest.each_dependency do |name, requirement, type|
+            next unless requirement.start_with?("catalog:")
+
+            catalog = requirement.delete_prefix("catalog:")
+            catalog = "default" if catalog.empty?
+            catalog_types = dependency_types[catalog] ||= {}
+            existing_type = catalog_types[name]
+            catalog_types[name] = type if existing_type.nil? ||
+                                          (existing_type == "devDependencies" && type != "devDependencies")
+          end
+        end
+
+        dependency_types
       end
 
       sig { returns(LockfileParser) }
