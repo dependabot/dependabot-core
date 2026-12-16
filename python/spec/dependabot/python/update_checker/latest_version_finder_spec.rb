@@ -923,6 +923,55 @@ RSpec.describe Dependabot::Python::UpdateChecker::LatestVersionFinder do
         expect(versions.map { |version| version.to_s.sub(/\.0+\z/, "") })
           .to eq(%w(2.1.1 2.1.2 2.1.3 2.1.4 2.1.5))
       end
+
+      it "filters yanked releases before limiting safe candidates" do
+        releases = (1..6).map do |minor|
+          Dependabot::Package::PackageRelease.new(
+            version: Dependabot::Python::Version.new("2.1.#{minor}"),
+            yanked: minor == 1
+          )
+        end
+        allow(finder).to receive(:available_versions).and_return(releases)
+
+        versions = finder.security_fix_versions
+
+        expect(versions.map(&:to_s)).to eq(%w(2.1.2 2.1.3 2.1.4 2.1.5 2.1.6))
+      end
+
+      it "filters Python-incompatible releases before limiting safe candidates" do
+        releases = (1..6).map do |minor|
+          language = if minor == 1
+                       Dependabot::Package::PackageLanguage.new(
+                         name: "Python",
+                         requirement: Dependabot::Python::Requirement.new(">=3.12")
+                       )
+                     end
+          Dependabot::Package::PackageRelease.new(
+            version: Dependabot::Python::Version.new("2.1.#{minor}"),
+            language: language
+          )
+        end
+        allow(finder).to receive(:available_versions).and_return(releases)
+
+        versions = finder.security_fix_versions(language_version: "3.11")
+
+        expect(versions.map(&:to_s)).to eq(%w(2.1.2 2.1.3 2.1.4 2.1.5 2.1.6))
+      end
+
+      context "when the first candidate is ignored" do
+        let(:ignored_versions) { ["==2.1.1"] }
+
+        it "filters ignored releases before limiting safe candidates" do
+          releases = (1..6).map do |minor|
+            Dependabot::Package::PackageRelease.new(version: Dependabot::Python::Version.new("2.1.#{minor}"))
+          end
+          allow(finder).to receive(:available_versions).and_return(releases)
+
+          versions = finder.security_fix_versions
+
+          expect(versions.map(&:to_s)).to eq(%w(2.1.2 2.1.3 2.1.4 2.1.5 2.1.6))
+        end
+      end
     end
 
     context "when the lowest version has been yanked" do

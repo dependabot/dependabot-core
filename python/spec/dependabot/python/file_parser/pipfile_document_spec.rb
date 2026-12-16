@@ -70,6 +70,25 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
     ).to eq("renamed")
   end
 
+  it "prefers an exact URL match when sources differ only by credentials" do
+    source_document = described_class.new(
+      data: {
+        "source" => [
+          { "name" => "first", "url" => "https://first:secret@packages.example/simple" },
+          { "name" => "second", "url" => "https://second:secret@packages.example/simple" }
+        ]
+      },
+      context: "Pipfile"
+    )
+
+    expect(
+      source_document.configured_source_name(
+        name: "legacy",
+        url: "https://second:secret@packages.example/simple"
+      )
+    ).to eq("second")
+  end
+
   context "with a numeric version" do
     sig { returns(String) }
     let(:content) { "[packages]\nlocal = { version = 123, path = false }\n" }

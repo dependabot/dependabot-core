@@ -403,6 +403,51 @@ RSpec.describe Dependabot::Python::FileParser::PipfileLockDocument do
       )
     end
 
+    it "prefers an exact URL match when restoring a generated source with shared endpoints" do
+      original_metadata = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [
+              { "name" => "legacy", "url" => "https://old.example/simple", "verify_ssl" => true }
+            ]
+          }
+        },
+        context: "Pipfile.lock"
+      ).preserved_metadata
+      updated_lockfile = described_class.new(
+        data: {
+          "_meta" => {
+            "sources" => [
+              {
+                "name" => "pipenv-generated-index-0",
+                "url" => "https://second:secret@packages.example/simple",
+                "verify_ssl" => true
+              }
+            ]
+          },
+          "default" => { "package" => { "index" => "pipenv-generated-index-0" } }
+        },
+        context: "Pipfile.lock"
+      )
+
+      result = document.metadata_with_updated_sources(
+        metadata: original_metadata,
+        updated_lockfile: updated_lockfile,
+        current_sources: [
+          { "name" => "first", "url" => "https://first:secret@packages.example/simple", "verify_ssl" => true },
+          { "name" => "second", "url" => "https://second:secret@packages.example/simple", "verify_ssl" => true }
+        ]
+      )
+
+      expect(result.sources).to eq(
+        [
+          { "name" => "legacy", "url" => "https://old.example/simple", "verify_ssl" => true },
+          { "name" => "pipenv-generated-index-0", "url" => "https://second:secret@packages.example/simple",
+            "verify_ssl" => true }
+        ]
+      )
+    end
+
     it "matches renamed sources without slow pattern matching on long index URLs" do
       path = "#{'/' * 100_000}x"
       query = "#{'?a' * 5_000_000}\n"

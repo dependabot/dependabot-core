@@ -206,7 +206,8 @@ module Dependabot
             next unless url
 
             safe_url = source_url_without_userinfo(url)
-            source = current_sources.find do |current_source|
+            source = current_sources.find { |current_source| current_source["url"] == url }
+            source ||= current_sources.find do |current_source|
               current_url = current_source["url"]
               current_url.is_a?(String) &&
                 source_document.source_urls_match?(source_url_without_userinfo(current_url), safe_url)

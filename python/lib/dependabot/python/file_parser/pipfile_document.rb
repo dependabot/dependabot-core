@@ -121,7 +121,8 @@ module Dependabot
           end
           return PyprojectValueParser.optional_string(source["name"], "#{@context} source name") if source
 
-          source = sources.find { |entry| url && source_urls_match?(source_url(entry), url) }
+          source = sources.find { |entry| url && source_url(entry) == url }
+          source ||= sources.find { |entry| url && source_urls_match?(source_url(entry), url) }
           return unless source
 
           PyprojectValueParser.optional_string(source["name"], "#{@context} source name")
