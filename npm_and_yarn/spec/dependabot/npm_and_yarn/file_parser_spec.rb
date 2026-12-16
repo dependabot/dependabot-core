@@ -2291,6 +2291,23 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
           expect(dependency.requirements.first.groups).to eq(["optionalDependencies"])
           expect(dependency).to be_production
         end
+
+        it "ignores production references in support manifests when classifying a catalog entry" do
+          support_manifest = Dependabot::DependencyFile.new(
+            name: "../support/package.json",
+            content: { "dependencies" => { "shared" => "catalog:" } }.to_json,
+            support_file: true
+          )
+          parser = described_class.new(
+            dependency_files: [root_manifest, development_manifest, support_manifest, workspace_file],
+            source: source,
+            credentials: credentials
+          )
+          dependency = parser.parse.find { |dep| dep.name == "shared" }
+
+          expect(dependency.requirements.first.groups).to eq(["devDependencies"])
+          expect(dependency).not_to be_production
+        end
       end
 
       context "when a pnpm catalog name is numeric" do
@@ -2310,6 +2327,46 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
         it "matches the numeric YAML key to the catalog reference" do
           expect(dependencies.find { |dep| dep.name == "pkg" }.requirements.first.groups)
             .to eq(["devDependencies"])
+        end
+      end
+
+      context "when pnpm catalog names resemble YAML boolean values" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: {
+                "devDependencies" => {
+                  "pkg-on" => "catalog:on",
+                  "pkg-yes" => "catalog:yes",
+                  "pkg-no" => "catalog:no",
+                  "pkg-false" => "catalog:false",
+                  "pkg-zero" => "catalog:01"
+                }
+              }.to_json
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-workspace.yaml",
+              content: <<~YAML
+                catalogs:
+                  on:
+                    pkg-on: 1.0.0
+                  yes:
+                    pkg-yes: 1.0.0
+                  no:
+                    pkg-no: 1.0.0
+                  "false":
+                    pkg-false: 1.0.0
+                  01:
+                    pkg-zero: 1.0.0
+              YAML
+            )
+          ]
+        end
+
+        it "matches each original catalog name to its development reference" do
+          expect(dependencies.map(&:name)).to contain_exactly("pkg-on", "pkg-yes", "pkg-no", "pkg-false", "pkg-zero")
+          expect(dependencies).to all(have_attributes(production?: false))
         end
       end
 

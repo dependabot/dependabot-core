@@ -264,7 +264,7 @@ module Dependabot
       sig { returns(Dependabot::FileParsers::Base::DependencySet) }
       def workspace_catalog_dependencies
         dependency_set = DependencySet.new
-        workspace_config = YAML.safe_load(T.must(pnpm_workspace_yml&.content), aliases: true)
+        workspace_config = YAML.safe_load(pnpm_workspace_content_with_string_catalog_keys, aliases: true)
         catalog_dependency_types = workspace_catalog_dependency_types
 
         workspace_config["catalog"]&.each do |name, version|
@@ -290,6 +290,29 @@ module Dependabot
         end
 
         dependency_set
+      end
+
+      sig { returns(String) }
+      def pnpm_workspace_content_with_string_catalog_keys
+        content = T.must(pnpm_workspace_yml&.content)
+        document = Psych.parse(content)
+        return content unless document&.root.is_a?(Psych::Nodes::Mapping)
+
+        document.root.children.each_slice(2) do |key, value|
+          next unless key.is_a?(Psych::Nodes::Scalar) && key.value == "catalogs"
+          next unless value.is_a?(Psych::Nodes::Mapping)
+
+          value.children.each_slice(2) do |catalog, _|
+            next unless catalog.is_a?(Psych::Nodes::Scalar)
+
+            catalog.plain = false
+            catalog.quoted = true
+            catalog.style = Psych::Nodes::Scalar::DOUBLE_QUOTED
+          end
+        end
+        stream = Psych::Nodes::Stream.new
+        stream.children << document
+        stream.to_yaml
       end
 
       sig do
