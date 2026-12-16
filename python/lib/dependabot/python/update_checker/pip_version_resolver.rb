@@ -28,6 +28,10 @@ module Dependabot
 
         Plan = T.type_alias { T::Hash[String, [String, String]] }
         PeerIgnores = T.type_alias { T.proc.params(dep: Dependabot::Dependency).returns(T::Array[String]) }
+        PeerAdvisories = T.type_alias do
+          T.proc.params(dep: Dependabot::Dependency).returns(T::Array[Dependabot::SecurityAdvisory])
+        end
+        CONSTRAINT_PACKAGE_MANAGERS = T.let(%w(pip uv).freeze, T::Array[String])
 
         sig do
           params(
@@ -37,7 +41,8 @@ module Dependabot
             ignored_versions: T::Array[String],
             security_advisories: T::Array[Dependabot::SecurityAdvisory],
             update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
-            raise_on_ignored: T::Boolean
+            raise_on_ignored: T::Boolean,
+            dependency_group: T.nilable(Dependabot::DependencyGroup)
           ).void
         end
         def initialize(
@@ -47,7 +52,8 @@ module Dependabot
           ignored_versions:,
           security_advisories:,
           update_cooldown: nil,
-          raise_on_ignored: false
+          raise_on_ignored: false,
+          dependency_group: nil
         )
           @dependency = dependency
           @dependency_files = dependency_files
@@ -56,6 +62,8 @@ module Dependabot
           @security_advisories = security_advisories
           @update_cooldown = update_cooldown
           @raise_on_ignored = raise_on_ignored
+          @dependency_group = dependency_group
+          @annotated_constraints = T.let(nil, T.nilable(T::Array[Dependabot::DependencyFile]))
           @latest_version_finder = T.let(nil, T.nilable(LatestVersionFinder))
           @python_requirement_parser = T.let(nil, T.nilable(FileParser::PythonRequirementParser))
           @language_version_manager = T.let(nil, T.nilable(LanguageVersionManager))
@@ -88,8 +96,11 @@ module Dependabot
           standalone_candidate(candidate, security: true) if candidate
         end
 
-        sig { params(group: Dependabot::DependencyGroup, ignored: PeerIgnores).returns(T::Array[Dependency]) }
-        def grouped_updates(group, ignored)
+        sig do
+          params(group: Dependabot::DependencyGroup, ignored: PeerIgnores, advisories: PeerAdvisories)
+            .returns(T::Array[Dependency])
+        end
+        def grouped_updates(group, ignored, advisories)
           return [] if annotated_constraints.empty?
 
           security = security_advisories.any? { |adv| adv.vulnerable?(T.must(dependency.numeric_version)) }
@@ -99,7 +110,7 @@ module Dependabot
             plan = constraint_plan(version)
             next unless plan&.any?
 
-            peers = planned_peers(plan, group, ignored)
+            peers = planned_peers(plan, group, ignored, advisories)
             lead = update_pin(dependency, version.to_s)
             return [lead, *peers] if lead && peers.size == plan.size
           end
@@ -110,19 +121,32 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def annotated_constraints
-          return [] unless dependency.package_manager == "pip" && dependency.numeric_version
-          return [] unless constraints_dependency?
-
-          files = applicable_constraint_files
-          files.any? { |file| file.content.to_s.match?(/#\s+via\b/) } ? files : []
+          @annotated_constraints ||=
+            if CONSTRAINT_PACKAGE_MANAGERS.include?(dependency.package_manager) && dependency.numeric_version
+              files = applicable_constraint_files
+              files.any? { |file| file.content.to_s.match?(/#\s+via\b/) } ? files : []
+            else
+              []
+            end
         end
 
+        # Pip installs every file reachable through `-c` from the same root together, so pins in
+        # ancestors, siblings and nested includes can all constrain each other.
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def applicable_constraint_files
-          paths = requirement_files_for_dependency
-          paths.concat(pyproject_constraints_for_dependency)
-          paths.concat(constraints_referenced_by_related_manifests(paths))
-          constraint_files_for_paths(paths)
+          paths = (requirement_files_for_dependency + pyproject_constraints_for_dependency)
+                  .map { |path| normalize_path(path) }.uniq
+          loop do
+            new_paths = local_requirement_files.flat_map do |file|
+              name = normalize_path(file.name)
+              includes = requirement_constraints_from_file(file).map { |path| normalize_path(path) }
+              paths.include?(name) || includes.intersect?(paths) ? [name, *includes] : []
+            end.uniq - paths
+            break if new_paths.empty?
+
+            paths.concat(new_paths)
+          end
+          local_requirement_files.select { |file| paths.include?(normalize_path(file.name)) }
         end
 
         sig { returns(T::Array[String]) }
@@ -132,45 +156,9 @@ module Dependabot
           end
         end
 
-        sig { params(paths: T::Array[String]).returns(T::Array[String]) }
-        def constraints_referenced_by_related_manifests(paths)
-          visited_paths = paths.map { |path| normalize_path(path) }
-          discovered_paths = T.let([], T::Array[String])
-          loop do
-            referencing_manifests = dependency_files.select do |file|
-              requirements_manifest_file?(file) && requirement_constraints_from_file(file).intersect?(visited_paths)
-            end
-            new_paths = referencing_manifests
-                        .flat_map { |file| requirement_constraints_from_file(file) }
-                        .map { |path| normalize_path(path) }
-                        .uniq
-                        .reject { |path| visited_paths.include?(path) }
-            break if new_paths.empty?
-
-            visited_paths.concat(new_paths)
-            discovered_paths.concat(new_paths)
-          end
-          discovered_paths
-        end
-
-        sig { params(paths: T::Array[String]).returns(T::Array[Dependabot::DependencyFile]) }
-        def constraint_files_for_paths(paths)
-          pending_paths = paths.map { |path| normalize_path(path) }
-          files = T.let([], T::Array[Dependabot::DependencyFile])
-          visited_paths = T.let([], T::Array[String])
-          until pending_paths.empty?
-            path = T.must(pending_paths.shift)
-            next if visited_paths.include?(path)
-
-            visited_paths << path
-            file = dependency_files.find { |candidate| normalize_path(candidate.name) == path }
-            next unless file
-
-            files << file
-            pending_paths.concat(requirement_constraints_from_file(file))
-          end
-
-          files.uniq.select { |file| file.name.end_with?(".txt") }
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        def local_requirement_files
+          dependency_files.select { |file| file.name.end_with?(".txt", ".in") }
         end
 
         sig { params(version: Dependabot::Version, security: T::Boolean).returns(T.nilable(Dependabot::Version)) }
@@ -202,7 +190,6 @@ module Dependabot
           key = version.to_s
           return @plans[key] if @plans.key?(key)
 
-          python = python_requirement_parser.user_specified_requirements.find { |v| v.match?(/\A\d+\.\d+\.\d+\z/) }
           indexes = Package::PackageRegistryFinder.new(
             dependency_files: dependency_files, credentials: credentials, dependency: dependency
           ).registry_urls
@@ -210,23 +197,67 @@ module Dependabot
             command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
             function: "resolve_constraint_edges",
             args: [annotated_constraints.map(&:content), dependency.name, key, indexes,
-                   python || language_version_manager.python_version]
+                   helper_python_version, declared_python_requirements, group_baseline]
           )
           @plans[key] = T.cast(result, T.nilable(Plan))
         end
 
-        sig { params(plan: Plan, group: Dependabot::DependencyGroup, ignored: PeerIgnores).returns(T::Array[Dependency]) }
-        def planned_peers(plan, group, ignored)
+        sig { returns(String) }
+        def helper_python_version
+          exact = python_requirement_parser.user_specified_requirements.filter_map do |requirement|
+            requirement.strip[/\A(?:===?\s*)?(\d+\.\d+\.\d+)\z/, 1]
+          end
+          exact.first || T.must(language_version_manager.python_version)
+        end
+
+        # The constraints may be installed on any Python the project declares, so markers are
+        # evaluated across that range rather than only on the updater's interpreter.
+        sig { returns(T::Array[String]) }
+        def declared_python_requirements
+          python_requirement_parser.user_specified_requirements.filter_map do |requirement|
+            value = requirement.strip
+            if value.match?(/\A\d+\.\d+\z/) then "==#{value}.*"
+            elsif value.match?(/\A\d+\.\d+\.\d+\z/) then "==#{value}"
+            elsif value.match?(/\A(?:[<>!~]|==)/) then value
+            end
+          end
+        end
+
+        # Versions before this group changed anything, so pins moved earlier in the group are
+        # revalidated even when their `# via` annotations are stale.
+        sig { returns(T::Hash[String, String]) }
+        def group_baseline
+          (@dependency_group&.dependencies || []).each_with_object({}) do |dep, baseline|
+            version = dep.version
+            baseline[dep.name] = version if version
+          end
+        end
+
+        sig do
+          params(plan: Plan, group: Dependabot::DependencyGroup, ignored: PeerIgnores, advisories: PeerAdvisories)
+            .returns(T::Array[Dependency])
+        end
+        def planned_peers(plan, group, ignored, advisories)
           plan.filter_map do |name, (old, required)|
             peer = group.dependencies.find { |dep| NameNormaliser.normalise(dep.name) == name && dep.version == old }
-            next unless peer && eligible_peer?(peer, required, ignored.call(peer))
+            next unless peer && eligible_peer?(peer, required, ignored.call(peer), advisories.call(peer))
 
             update_pin(peer, required)
           end
         end
 
-        sig { params(peer: Dependency, version: String, ignored: T::Array[String]).returns(T::Boolean) }
-        def eligible_peer?(peer, version, ignored)
+        sig do
+          params(
+            peer: Dependency,
+            version: String,
+            ignored: T::Array[String],
+            advisories: T::Array[Dependabot::SecurityAdvisory]
+          ).returns(T::Boolean)
+        end
+        def eligible_peer?(peer, version, ignored, advisories)
+          # A companion must not move to a release its own advisories still mark as vulnerable.
+          return false if advisories.any? { |advisory| advisory.vulnerable?(Python::Version.new(version)) }
+
           finder = LatestVersionFinder.new(
             dependency: peer,
             dependency_files: dependency_files,

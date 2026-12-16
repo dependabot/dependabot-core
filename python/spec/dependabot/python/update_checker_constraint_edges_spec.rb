@@ -45,12 +45,14 @@ RSpec.describe Dependabot::Python::UpdateChecker do
   sig do
     params(
       ignored: T::Array[String],
+      advisories: T::Array[Dependabot::SecurityAdvisory],
       dependency_files: T::Array[Dependabot::DependencyFile],
       dependency: Dependabot::Dependency
     ).returns(Dependabot::UpdateCheckers::Base)
   end
   def constraint_checker(
     ignored: [],
+    advisories: [],
     dependency_files: [file],
     dependency: T.must(
       pins.find do |pin|
@@ -63,7 +65,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       dependency_files: dependency_files,
       credentials: [],
       dependency_group: group,
-      options: { pip_peer_ignores: ->(_peer) { ignored } }
+      options: { pip_peer_ignores: ->(_peer) { ignored }, pip_peer_advisories: ->(_peer) { advisories } }
     )
   end
 
@@ -103,10 +105,90 @@ RSpec.describe Dependabot::Python::UpdateChecker do
     expect(constraint_checker(ignored: ["==2.0"]).can_update?(requirements_to_unlock: :all)).to be(false)
   end
 
+  it "does not unlock the pair when the companion release is still vulnerable" do
+    advisory = Dependabot::SecurityAdvisory.new(
+      dependency_name: "child", package_manager: "pip", vulnerable_versions: ["<2.1"]
+    )
+    expect(constraint_checker(advisories: [advisory]).can_update?(requirements_to_unlock: :all)).to be(false)
+  end
+
+  it "updates a parent pinned in the requirements file that includes the annotated constraints" do
+    files = [
+      Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c constraints.txt\nparent==1.0\n"),
+      Dependabot::DependencyFile.new(name: "constraints.txt", content: "child==1.0\n    # via parent\n")
+    ]
+    dependency = dependency_with_requirements(
+      "parent", "1.0", [{ file: "requirements.txt", requirement: "==1.0", groups: [], source: nil }]
+    )
+    checker = constraint_checker(dependency_files: files, dependency: dependency)
+
+    expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+    updates = checker.updated_dependencies(requirements_to_unlock: :all)
+    expect(updates.map(&:name)).to eq(%w(parent child))
+    updated = Dependabot::Python::FileUpdater.new(dependencies: updates, dependency_files: files, credentials: [])
+                                             .updated_dependency_files
+    expect(updated.to_h { |f| [f.name, f.content] }).to eq(
+      "requirements.txt" => "-c constraints.txt\nparent==2.0\n",
+      "constraints.txt" => "child==2.0\n    # via parent\n"
+    )
+  end
+
+  it "loads ancestor .in and .txt files that include a nested constraint" do
+    files = [
+      Dependabot::DependencyFile.new(name: "requirements/base.in", content: "-c ../constraints.txt\nparent==1.0\n"),
+      Dependabot::DependencyFile.new(name: "constraints.txt", content: "-c nested/base.txt\n"),
+      Dependabot::DependencyFile.new(name: "nested/base.txt", content: "child==1.0 # via parent\n"),
+      Dependabot::DependencyFile.new(name: "other.txt", content: "unrelated==1.0\n")
+    ]
+    dependency = dependency_with_requirements(
+      "child", "1.0", [{ file: "nested/base.txt", requirement: "==1.0", groups: [], source: nil }]
+    )
+    helper_call = hash_including(
+      function: "resolve_constraint_edges",
+      args: satisfy { |args| args.first == files.first(3).map(&:content) && args[1] == "child" }
+    )
+    allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).with(helper_call).and_return(nil)
+
+    checker = constraint_checker(dependency_files: files, dependency: dependency)
+    expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+    expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess).with(helper_call)
+  end
+
+  it "passes the exact project Python, its declared range and the group baseline to the helper" do
+    files = [
+      Dependabot::DependencyFile.new(
+        name: "pyproject.toml",
+        content: "[project]\nname = 'demo'\nversion = '1.0'\nrequires-python = '==3.11.4'\n"
+      ),
+      file
+    ]
+    dependency = T.must(pins.find { |pin| pin.name == "parent" })
+    checker = constraint_checker(dependency_files: files, dependency: dependency)
+
+    checker.updated_dependencies(requirements_to_unlock: :all)
+
+    expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess).with(
+      hash_including(
+        function: "resolve_constraint_edges",
+        args: satisfy do |args|
+          args.first == [file.content] &&
+            args[1] == "parent" &&
+            args[2] == "2.0" &&
+            args[4] == "3.11.4" &&
+            args[5] == ["==3.11.4"] &&
+            args[6] == { "parent" => "1.0", "child" => "1.0" }
+        end
+      )
+    )
+  end
+
   it "recursively loads included constraint files" do
     files = [
       Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c constraints.txt\n"),
-      Dependabot::DependencyFile.new(name: "constraints.txt", content: "-c nested/base.txt\nchild==1.0 # via parent\n"),
+      Dependabot::DependencyFile.new(
+        name: "constraints.txt",
+        content: "-c nested/base.txt\nchild==1.0 # via parent\n"
+      ),
       Dependabot::DependencyFile.new(name: "nested/base.txt", content: "parent==1.0\n")
     ]
     dependency = dependency_with_requirements(
@@ -117,10 +199,18 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       }]
     )
 
-    applicable = constraint_checker(dependency_files: files, dependency: dependency)
-                 .send(:pip_version_resolver).send(:applicable_constraint_files)
+    constraint_checker(dependency_files: files, dependency: dependency)
+      .updated_dependencies(requirements_to_unlock: :all)
 
-    expect(applicable.map(&:name)).to contain_exactly("requirements.txt", "constraints.txt", "nested/base.txt")
+    expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess).with(
+      hash_including(args: satisfy do |args|
+        ([
+          "-c constraints.txt\n",
+          "-c nested/base.txt\nchild==1.0 # via parent\n",
+          "parent==1.0\n"
+        ] - args.first).empty?
+      end)
+    )
   end
 
   it "loads all constraints declared by the matching pyproject" do
@@ -140,10 +230,14 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       }]
     )
 
-    applicable = constraint_checker(dependency_files: files, dependency: dependency)
-                 .send(:pip_version_resolver).send(:applicable_constraint_files)
+    constraint_checker(dependency_files: files, dependency: dependency)
+      .updated_dependencies(requirements_to_unlock: :all)
 
-    expect(applicable.map(&:name)).to contain_exactly("parent.txt", "child.txt")
+    expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess).with(
+      hash_including(args: satisfy do |args|
+        (["parent==1.0\n", "child==1.0 # via parent\n"] - args.first).empty?
+      end)
+    )
   end
 
   it "loads sibling constraints from the requirements manifest that includes the pin" do
@@ -153,17 +247,25 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       Dependabot::DependencyFile.new(name: "child.txt", content: "child==1.0 # via parent\n")
     ]
     dependency = dependency_with_requirements(
-      "child",
+      "parent",
       "1.0",
       [{
-        file: "child.txt", requirement: "==1.0", groups: [], source: nil
+        file: "parent.txt", requirement: "==1.0", groups: [], source: nil
       }]
     )
 
-    applicable = constraint_checker(dependency_files: files, dependency: dependency)
-                 .send(:pip_version_resolver).send(:applicable_constraint_files)
+    constraint_checker(dependency_files: files, dependency: dependency)
+      .updated_dependencies(requirements_to_unlock: :all)
 
-    expect(applicable.map(&:name)).to contain_exactly("parent.txt", "child.txt")
+    expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess).with(
+      hash_including(args: satisfy do |args|
+        ([
+          "-c parent.txt\n-c child.txt\n",
+          "parent==1.0\n",
+          "child==1.0 # via parent\n"
+        ] - args.first).empty?
+      end)
+    )
   end
 
   it "preserves compatible non-exact manifest requirements when updating a constraint pin" do

@@ -139,7 +139,8 @@ module Dependabot
             ignored_versions: ignored_versions,
             raise_on_ignored: @raise_on_ignored,
             update_cooldown: @update_cooldown,
-            security_advisories: security_advisories
+            security_advisories: security_advisories,
+            dependency_group: dependency_group
           ),
           T.nilable(PipVersionResolver)
         )

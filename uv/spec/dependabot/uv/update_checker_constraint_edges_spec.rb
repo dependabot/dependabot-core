@@ -1,0 +1,66 @@
+# typed: false
+# frozen_string_literal: true
+
+require "spec_helper"
+require "dependabot/dependency_group"
+require "dependabot/uv/file_updater"
+require "dependabot/uv/update_checker"
+
+RSpec.describe Dependabot::Uv::UpdateChecker do
+  let(:files) do
+    [
+      Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c constraints.txt\nparent==1.0\n"),
+      Dependabot::DependencyFile.new(name: "constraints.txt", content: "child==1.0\n    # via parent\n")
+    ]
+  end
+
+  def pin(name, file)
+    Dependabot::Dependency.new(
+      name: name,
+      version: "1.0",
+      package_manager: "uv",
+      requirements: [{ file: file, requirement: "==1.0", groups: [], source: nil }]
+    )
+  end
+
+  let(:parent) { pin("parent", "requirements.txt") }
+  let(:child) { pin("child", "constraints.txt") }
+  let(:group) do
+    Dependabot::DependencyGroup.new(name: "pair", rules: { "patterns" => ["*"] }).tap do |pair|
+      pair.dependencies.push(parent, child)
+    end
+  end
+  let(:checker) do
+    described_class.new(
+      dependency: parent,
+      dependency_files: files,
+      credentials: [],
+      dependency_group: group,
+      options: { pip_peer_ignores: ->(_peer) { [] }, pip_peer_advisories: ->(_peer) { [] } }
+    )
+  end
+
+  before do
+    %w(parent child).each do |name|
+      stub_request(:get, "https://pypi.org/simple/#{name}/")
+        .to_return(body: %(<a href="https://files.example.org/#{name}-2.0.tar.gz">#{name}-2.0.tar.gz</a>))
+    end
+    allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_call_original
+    allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+      .with(hash_including(function: "resolve_constraint_edges")).and_return("child" => %w(1.0 2.0))
+  end
+
+  it "only updates a uv constraint pin together with its compatible companion" do
+    expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+
+    updates = checker.updated_dependencies(requirements_to_unlock: :all)
+    expect(updates.map(&:name)).to eq(%w(parent child))
+
+    updated = Dependabot::Uv::FileUpdater.new(dependencies: updates, dependency_files: files, credentials: [])
+                                         .updated_dependency_files
+    expect(updated.to_h { |file| [file.name, file.content] }).to eq(
+      "requirements.txt" => "-c constraints.txt\nparent==2.0\n",
+      "constraints.txt" => "child==2.0\n    # via parent\n"
+    )
+  end
+end

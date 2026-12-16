@@ -880,8 +880,8 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
-  it "does not record a pip companion again after reparsing the updated constraints" do
-    allow(job).to receive(:package_manager).and_return("pip")
+  it "does not record a uv companion again after reparsing the updated constraints" do
+    allow(job).to receive(:package_manager).and_return("uv")
     batch = instance_double(Dependabot::Updater::DependencyGroupChangeBatch, updated_dependencies: dependencies)
     allow(batch).to receive(:add_updated_dependency)
 

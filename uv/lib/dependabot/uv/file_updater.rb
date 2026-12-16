@@ -18,8 +18,12 @@ module Dependabot
 
       sig { override.returns(T::Array[DependencyFile]) }
       def updated_dependency_files
-        updated_files = updated_pip_compile_based_files + updated_uv_lock_files
-        updated_files = updated_files.reverse.uniq(&:name).reverse
+        updated_files =
+          if dependencies.one?
+            updated_files_for(dependencies.first, dependency_files)
+          else
+            cumulative_updates
+          end
 
         if updated_files.none? ||
            updated_files.sort_by(&:name) == dependency_files.sort_by(&:name)
@@ -31,6 +35,29 @@ module Dependabot
 
       private
 
+      # The compile and lock file updaters handle a single dependency, so peers from a grouped
+      # constraint update are applied one at a time on top of each other's changes.
+      sig { returns(T::Array[DependencyFile]) }
+      def cumulative_updates
+        files = dependency_files
+        dependencies.each do |dep|
+          changes = updated_files_for(dep, files)
+          raise no_files_changed_error("No change for #{dep.name}", { dependency: dep.name }) if changes.empty?
+
+          files = files.map { |file| changes.find { |change| change.name == file.name } || file }
+        end
+        files.reject { |file| dependency_files.include?(file) }
+      end
+
+      sig do
+        params(dependency: T.nilable(Dependency), files: T::Array[DependencyFile]).returns(T::Array[DependencyFile])
+      end
+      def updated_files_for(dependency, files)
+        deps = [dependency].compact
+        updated = updated_pip_compile_based_files(deps, files) + updated_uv_lock_files(deps, files)
+        updated.reverse.uniq(&:name).reverse
+      end
+
       sig { returns(T.nilable(Symbol)) }
       def subdependency_resolver
         raise "Claimed to be a sub-dependency, but no lockfile exists!" if pip_compile_files.empty?
@@ -38,11 +65,11 @@ module Dependabot
         :pip_compile if pip_compile_files.any?
       end
 
-      sig { returns(T::Array[DependencyFile]) }
-      def updated_pip_compile_based_files
+      sig { params(deps: T::Array[Dependency], files: T::Array[DependencyFile]).returns(T::Array[DependencyFile]) }
+      def updated_pip_compile_based_files(deps, files)
         CompileFileUpdater.new(
-          dependencies: dependencies,
-          dependency_files: dependency_files,
+          dependencies: deps,
+          dependency_files: files,
           credentials: credentials,
           index_urls: pip_compile_index_urls
         ).updated_dependency_files
@@ -58,11 +85,11 @@ module Dependabot
         ).updated_dependency_files
       end
 
-      sig { returns(T::Array[DependencyFile]) }
-      def updated_uv_lock_files
+      sig { params(deps: T::Array[Dependency], files: T::Array[DependencyFile]).returns(T::Array[DependencyFile]) }
+      def updated_uv_lock_files(deps, files)
         LockFileUpdater.new(
-          dependencies: dependencies,
-          dependency_files: dependency_files,
+          dependencies: deps,
+          dependency_files: files,
           credentials: credentials,
           index_urls: pip_compile_index_urls,
           repo_contents_path: repo_contents_path

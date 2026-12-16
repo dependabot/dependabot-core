@@ -631,18 +631,27 @@ module Dependabot
 
       sig { returns(T::Hash[Symbol, T.anything]) }
       def group_checker_options
-        return job.experiments unless job.package_manager == "pip"
+        return job.experiments unless pip_constraint_ecosystem?
 
         ignores = T.let(
           ->(peer) { job.ignore_conditions_for(peer) },
           T.proc.params(peer: Dependabot::Dependency).returns(T::Array[String])
         )
-        job.experiments.merge(pip_peer_ignores: ignores)
+        advisories = T.let(
+          ->(peer) { job.security_advisories_for(peer) },
+          T.proc.params(peer: Dependabot::Dependency).returns(T::Array[Dependabot::SecurityAdvisory])
+        )
+        job.experiments.merge(pip_peer_ignores: ignores, pip_peer_advisories: advisories)
+      end
+
+      sig { returns(T::Boolean) }
+      def pip_constraint_ecosystem?
+        %w(pip uv).include?(job.package_manager)
       end
 
       sig { params(updates: T::Array[Dependency], group: DependencyGroup).returns(T::Boolean) }
       def group_allows_updates?(updates, group)
-        return true unless job.package_manager == "pip" && updates.size > 1
+        return true unless pip_constraint_ecosystem? && updates.size > 1
 
         selector = GroupDependencySelector.new(group: group, dependency_snapshot: dependency_snapshot)
         updates.all? { |dep| selector.eligible_group_update?(dep, job) }
@@ -650,7 +659,7 @@ module Dependabot
 
       sig { params(batch: DependencyGroupChangeBatch, dep: Dependency).void }
       def record_incidental_update(batch, dep)
-        return if job.package_manager == "pip" && batch.updated_dependencies.any? do |existing|
+        return if pip_constraint_ecosystem? && batch.updated_dependencies.any? do |existing|
           existing.name == dep.name && existing.version == dep.version
         end
 

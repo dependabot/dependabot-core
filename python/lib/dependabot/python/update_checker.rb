@@ -200,10 +200,15 @@ module Dependabot
       def updated_dependencies_after_full_unlock
         group = dependency_group
         ignores = options[:pip_peer_ignores]
+        advisories = options[:pip_peer_advisories] || ->(_peer) { [] }
         return [] unless group && ignores && resolver_type == :requirements && !git_dependency?
 
         @updated_dependencies_after_full_unlock ||= T.let(
-          pip_version_resolver.grouped_updates(group, T.cast(ignores, PipVersionResolver::PeerIgnores)),
+          pip_version_resolver.grouped_updates(
+            group,
+            T.cast(ignores, PipVersionResolver::PeerIgnores),
+            T.cast(advisories, PipVersionResolver::PeerAdvisories)
+          ),
           T.nilable(T::Array[Dependabot::Dependency])
         )
       end
@@ -326,7 +331,8 @@ module Dependabot
             ignored_versions: ignored_versions,
             update_cooldown: @update_cooldown,
             raise_on_ignored: @raise_on_ignored,
-            security_advisories: security_advisories
+            security_advisories: security_advisories,
+            dependency_group: dependency_group
           ),
           T.nilable(PipVersionResolver)
         )
