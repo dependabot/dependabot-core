@@ -6,6 +6,7 @@
 require "spec_helper"
 require "dependabot/source"
 require "dependabot/dependency_file"
+require "dependabot/npm_and_yarn"
 require "dependabot/npm_and_yarn/file_parser"
 require_common_spec "file_parsers/shared_examples_for_file_parsers"
 
@@ -2197,36 +2198,45 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
       end
 
       context "when catalog dependency types are declared in workspace manifests" do
+        let(:root_manifest) { Dependabot::DependencyFile.new(name: "package.json", content: "{}") }
+        let(:development_manifest) do
+          Dependabot::DependencyFile.new(
+            name: "packages/app/package.json",
+            content: {
+              "devDependencies" => {
+                "eslint" => "catalog:",
+                "prettier" => "catalog:tooling",
+                "shared" => "catalog:"
+              }
+            }.to_json
+          )
+        end
+        let(:production_manifest) do
+          Dependabot::DependencyFile.new(
+            name: "packages/production/package.json",
+            content: { "dependencies" => { "shared" => "catalog:" } }.to_json
+          )
+        end
+        let(:workspace_file) do
+          Dependabot::DependencyFile.new(
+            name: "pnpm-workspace.yaml",
+            content: <<~YAML
+              catalog:
+                eslint: 10.0.1
+                shared: 1.0.0
+                unused: 1.0.0
+              catalogs:
+                tooling:
+                  prettier: 3.3.0
+            YAML
+          )
+        end
         let(:files) do
           [
-            Dependabot::DependencyFile.new(name: "package.json", content: "{}"),
-            Dependabot::DependencyFile.new(
-              name: "packages/app/package.json",
-              content: {
-                "devDependencies" => {
-                  "eslint" => "catalog:",
-                  "prettier" => "catalog:tooling"
-                }
-              }.to_json
-            ),
-            Dependabot::DependencyFile.new(
-              name: "packages/production/package.json",
-              content: {
-                "dependencies" => { "shared" => "catalog:" }
-              }.to_json
-            ),
-            Dependabot::DependencyFile.new(
-              name: "pnpm-workspace.yaml",
-              content: <<~YAML
-                catalog:
-                  eslint: 10.0.1
-                  shared: 1.0.0
-                  unused: 1.0.0
-                catalogs:
-                  tooling:
-                    prettier: 3.3.0
-              YAML
-            )
+            root_manifest,
+            development_manifest,
+            production_manifest,
+            workspace_file
           ]
         end
 
@@ -2235,15 +2245,51 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
           prettier = dependencies.find { |dep| dep.name == "prettier" }
 
           expect(eslint.requirements.first.groups).to eq(["devDependencies"])
+          expect(eslint).not_to be_production
           expect(prettier.requirements.first.groups).to eq(["devDependencies"])
+          expect(prettier).not_to be_production
         end
 
-        it "keeps catalog dependencies used by production manifests in production" do
-          shared = dependencies.find { |dep| dep.name == "shared" }
-          unused = dependencies.find { |dep| dep.name == "unused" }
+        it "promotes a development catalog use when a later manifest uses it in production" do
+          dependency = dependencies.find { |dep| dep.name == "shared" }
 
-          expect(shared.requirements.first.groups).to eq(["dependencies"])
-          expect(unused.requirements.first.groups).to eq(["dependencies"])
+          expect(dependency.requirements.first.groups).to eq(["dependencies"])
+          expect(dependency).to be_production
+        end
+
+        it "defaults an unreferenced catalog entry to production" do
+          dependency = dependencies.find { |dep| dep.name == "unused" }
+
+          expect(dependency.requirements.first.groups).to eq(["dependencies"])
+          expect(dependency).to be_production
+        end
+
+        it "keeps production classification when the production manifest is visited first" do
+          parser = described_class.new(
+            dependency_files: [root_manifest, production_manifest, development_manifest, workspace_file],
+            source: source,
+            credentials: credentials
+          )
+          dependency = parser.parse.find { |dep| dep.name == "shared" }
+
+          expect(dependency.requirements.first.groups).to eq(["dependencies"])
+          expect(dependency).to be_production
+        end
+
+        it "treats optionalDependencies as production when catalog also appears in devDependencies" do
+          optional_manifest = Dependabot::DependencyFile.new(
+            name: "packages/optional/package.json",
+            content: { "optionalDependencies" => { "shared" => "catalog:" } }.to_json
+          )
+          parser = described_class.new(
+            dependency_files: [root_manifest, development_manifest, optional_manifest, workspace_file],
+            source: source,
+            credentials: credentials
+          )
+          dependency = parser.parse.find { |dep| dep.name == "shared" }
+
+          expect(dependency.requirements.first.groups).to eq(["optionalDependencies"])
+          expect(dependency).to be_production
         end
       end
 
