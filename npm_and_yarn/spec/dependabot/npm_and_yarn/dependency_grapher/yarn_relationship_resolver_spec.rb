@@ -95,4 +95,21 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::YarnRelationshipResolv
       )
     end
   end
+
+  context "with package names ending in hyphens or dots" do
+    let(:result) do
+      {
+        "parent-@^1" => {
+          "version" => "1.0.0",
+          "dependencies" => { "child-" => "^1", "pkg." => "^2" }
+        },
+        "child-@^1" => { "version" => "1.2.3" },
+        "pkg.@^2" => { "version" => "2.0.0" }
+      }
+    end
+
+    it "splits descriptors at the first non-leading @" do
+      expect(relationships).to eq("parent-@1.0.0" => %w(child-@1.2.3 pkg.@2.0.0))
+    end
+  end
 end

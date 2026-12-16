@@ -44,11 +44,16 @@ module Dependabot
 
         sig { params(descriptor: String).returns(T.nilable(String)) }
         def package_name_for(descriptor)
-          if descriptor.match?(/@npm:(.+@(?!npm))/)
+          if alias_descriptor?(descriptor)
             extract_real_name_from_yarn_alias(descriptor)
           else
-            descriptor.split(/(?<=\w)\@/).first
+            strip_version(descriptor)
           end
+        end
+
+        sig { params(descriptor: String).returns(T::Boolean) }
+        def alias_descriptor?(descriptor)
+          descriptor.match?(/@npm:(.+@(?!npm))/)
         end
 
         sig { params(descriptor: String).returns(T.nilable(String)) }
@@ -56,14 +61,13 @@ module Dependabot
           match = descriptor.match(/@npm:(.+)$/)
           return nil unless match
 
-          rest = T.must(match[1])
-          if rest.start_with?("@")
-            second_at = rest.index("@", 1)
-            second_at ? rest[0...second_at] : rest
-          else
-            at_index = rest.index("@")
-            at_index ? rest[0...at_index] : rest
-          end
+          strip_version(T.must(match[1]))
+        end
+
+        sig { params(descriptor: String).returns(String) }
+        def strip_version(descriptor)
+          at_index = descriptor.start_with?("@") ? descriptor.index("@", 1) : descriptor.index("@")
+          at_index ? T.must(descriptor[0...at_index]) : descriptor
         end
 
         sig do
@@ -75,7 +79,12 @@ module Dependabot
             version = resolve_child_version(child_name, child_req, parsed)
             next unless version
 
-            resolved_name = package_name_for("#{child_name}@#{child_req}") || child_name
+            descriptor = "#{child_name}@#{child_req}"
+            resolved_name = if alias_descriptor?(descriptor)
+                              extract_real_name_from_yarn_alias(descriptor) || child_name
+                            else
+                              child_name
+                            end
             "#{resolved_name}@#{version}"
           end
         end
@@ -96,7 +105,7 @@ module Dependabot
           return grouped_version if grouped_version
 
           # Fallback: find by name only if there's exactly one candidate
-          candidates = parsed.select { |k, _| k.split(/(?<=\w)\@/).first == child_name }
+          candidates = parsed.select { |k, _| strip_version(k) == child_name }
           candidate = candidates.first
           candidate.last.version if candidates.size == 1 && candidate
         end
