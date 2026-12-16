@@ -213,6 +213,8 @@ module Dependabot
         PLATFORM_PACAKGE_DEP = /Unsupported platform for (?<dep>.*)\: wanted/
         PLATFORM_VERSION_REQUIREMENT = /wanted {(?<supported_ver>.*)} \(current: (?<detected_ver>.*)\)/
         PLATFORM_PACAKGE_MANAGER = "pnpm"
+        ENGINE_WANTED_PNPM = /Unsupported engine for .*: wanted: \{.*"pnpm":"(?<supported_ver>[^"]+)".*\} \(current:/
+        ENGINE_CURRENT_PNPM = /\(current: \{.*"pnpm":"(?<detected_ver>[^"]+)".*\}\)/
 
         INVALID_PACKAGE_SPEC = /Invalid package manager specification/
 
@@ -1322,6 +1324,21 @@ module Dependabot
                 "Regenerate the lockfile with a pnpm version that satisfies the requirement."
         end
 
+        # pnpm 12 reports `Unsupported engine for <path>: wanted: {...} (current: {...})`
+        sig { params(error_message: String).returns(T.nilable(T.noreturn)) }
+        def raise_unsupported_pnpm_engine_error(error_message)
+          supported_ver = error_message.match(ENGINE_WANTED_PNPM)&.[](:supported_ver)
+          detected_ver = error_message.match(ENGINE_CURRENT_PNPM)&.[](:detected_ver)
+          return nil unless supported_ver && detected_ver
+
+          Dependabot.logger.warn(error_message)
+          raise Dependabot::ToolVersionNotSupported.new(
+            PLATFORM_PACAKGE_MANAGER,
+            sanitize_message(supported_ver),
+            sanitize_message(detected_ver)
+          )
+        end
+
         sig { params(error_message: String).returns(String) }
         def unrecognized_workspace_settings_message(error_message)
           settings = error_message.match(UNRECOGNIZED_SETTINGS_LIST)&.[](:settings).to_s
@@ -1373,6 +1390,7 @@ module Dependabot
           match_version = error_message.match(VERSION_REQUIREMENT)
 
           raise_old_lockfile_engine_conflict(match_pkg_mgr, match_version, pnpm_lock)
+          raise_unsupported_pnpm_engine_error(error_message)
 
           unless match_pkg_mgr && match_version &&
                  match_pkg_mgr.named_captures && match_version.named_captures

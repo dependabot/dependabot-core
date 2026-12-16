@@ -581,6 +581,29 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
       end
     end
 
+    context "when pnpm 12 reports an unsupported engine for pnpm" do
+      let(:project_name) { "pnpm/unsupported_engine_pnpm" }
+      let(:error_message) do
+        "ERR_PNPM_UNSUPPORTED_ENGINE  Unsupported engine for /repo: " \
+          "wanted: {\"pnpm\":\"^9 || ^10\"} (current: {\"node\":\"24.24.0\",\"pnpm\":\"12.22.0\"})"
+      end
+
+      before do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command).and_raise(
+          Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: error_message, error_context: {})
+        )
+      end
+
+      it "raises ToolVersionNotSupported with both versions" do
+        expect { updated_pnpm_lock_content }
+          .to raise_error(Dependabot::ToolVersionNotSupported) do |error|
+            expect(error.tool_name).to eq("pnpm")
+            expect(error.detected_version).to eq("^9 || ^10")
+            expect(error.supported_versions).to eq("12.22.0")
+          end
+      end
+    end
+
     context "when pnpm 8 reports an unsupported engine with an old lockfile" do
       let(:project_name) { "pnpm/simple" }
       let(:error_fixture) { "unsupported_engine.txt" }
