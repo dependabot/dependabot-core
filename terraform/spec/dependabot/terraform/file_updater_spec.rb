@@ -1164,6 +1164,28 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             end
           end
 
+          context "when the requirement is widened" do
+            let(:dependencies) do
+              dependency = super().first
+              requirements = dependency.requirements.map do |requirement|
+                requirement.merge(requirement: "~> 3.42")
+              end
+              [
+                Dependabot::Dependency.new(
+                  **dependency.to_h.transform_keys(&:to_sym),
+                  requirements: requirements
+                )
+              ]
+            end
+
+            it "pins the selected version and records the updated requirement" do
+              lock = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }.content
+
+              expect(lock).to include('version     = "3.42.0"')
+              expect(lock).to include('constraints = "~> 3.42"')
+            end
+          end
+
           context "when checking the generated override with Terraform" do
             let(:terraform_cli_output) { [] }
 
@@ -1533,9 +1555,9 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               [lockfile_provider_dependency(file: "modules/child/providers.tf")]
             end
 
-            it "falls back to normal provider resolution" do
-              lock = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }.content
-              expect(lock).to include('version     = "3.45.0"')
+            it "rejects a resolved version that differs from the selected version" do
+              expect { updated_dependency_files }
+                .to raise_error(Dependabot::DependencyFileNotResolvable, /3\.45\.0.*3\.42\.0/)
             end
           end
 
@@ -1563,9 +1585,9 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               [manifest, *super().reject { |file| file.name == "versions.tf" }]
             end
 
-            it "falls back to normal provider resolution" do
-              lock = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }.content
-              expect(lock).to include('version     = "3.45.0"')
+            it "rejects a resolved version that differs from the selected version" do
+              expect { updated_dependency_files }
+                .to raise_error(Dependabot::DependencyFileNotResolvable, /3\.45\.0.*3\.42\.0/)
             end
           end
         end
@@ -1679,13 +1701,13 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         ]
       end
 
-      it "updates the target provider in the lockfile despite the unresolvable provider" do
+      it "locks the target provider to the selected version despite the unresolvable provider" do
         actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
 
         expect(actual_lockfile.content).to include(
           <<~DEP
             provider "registry.terraform.io/hashicorp/aws" {
-              version     = "3.45.0"
+              version     = "3.42.0"
               constraints = ">= 3.42.0, < 3.46.0"
           DEP
         )
@@ -1753,13 +1775,13 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         )
       end
 
-      it "updates the aws requirement in the lockfile" do
+      it "locks the aws provider to the selected version" do
         actual_lockfile = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }
 
         expect(actual_lockfile.content).to include(
           <<~DEP
             provider "registry.terraform.io/hashicorp/aws" {
-              version     = "3.45.0"
+              version     = "3.42.0"
               constraints = ">= 3.42.0, < 3.46.0"
           DEP
         )
