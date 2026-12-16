@@ -978,6 +978,8 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         let(:existing_override) { false }
         let(:override_path) { File.join(repo_contents_path, "zz_dependabot_override.tf") }
         let(:cli_config_contents) { [] }
+        let(:remote_module_constraints) { nil }
+        let(:user_override_allows_selected) { false }
 
         def generated_override_files
           Dir.glob("*dependabot_*_override.tf") - ["zz_dependabot_override.tf"]
@@ -1015,7 +1017,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             )
           end
           version = simulated_provider_version(command, final_lock_attempts, pinned)
-          constraints = ">= 3.37.0, < 3.46.0"
+          constraints = simulated_provider_constraints(pinned)
           constraints += ", 3.42.0" if pinned
           File.write(
             ".terraform.lock.hcl",
@@ -1026,8 +1028,17 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           ""
         end
 
+        def simulated_provider_constraints(pinned)
+          if remote_module_constraints && !pinned
+            ">= 3.40.0, #{remote_module_constraints}"
+          else
+            ">= 3.37.0, < 3.46.0"
+          end
+        end
+
         def simulated_provider_version(command, final_lock_attempts, pinned)
           return "3.42.0" if pinned
+          return "3.42.0" if user_override_allows_selected && generated_override_files.empty?
           return "3.45.0" if command.include?("-no-color") || final_lock_attempts <= 1 || user_override_has_version?
 
           "3.42.0"
@@ -1155,8 +1166,19 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
                                                 .match(/version\s*=\s*"([^"]+)"/)&.captures&.first
                                           end
                   verified_lock = lock_attempts > 1 && user_override_version.nil?
-                  version = selected == "= 3.42.0" || verified_lock ? "3.42.0" : "3.45.0"
-                  constraints = selected || ">= 3.37.0, < 3.46.0"
+                  version = if selected == "= 3.42.0" || verified_lock ||
+                               (user_override_allows_selected && generated_override_files.empty?)
+                              "3.42.0"
+                            else
+                              "3.45.0"
+                            end
+                  constraints = if selected.nil? &&
+                                   dependencies.first.requirements != dependencies.first.previous_requirements
+                                  updated_constraint = dependencies.first.requirements.first[:requirement]
+                                  [updated_constraint, remote_module_constraints].compact.join(", ")
+                                else
+                                  selected || ">= 3.37.0, < 3.46.0"
+                                end
                   lockfile_content = original_lockfile.sub('version     = "3.37.0"', %(version     = "#{version}"))
                   lockfile_content.sub!(/^  constraints = ".*"\n/, "")
                   lockfile_content.sub!(/(version     = "#{version}"\n)/, "\\1  constraints = \"#{constraints}\"\n")
@@ -1224,6 +1246,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
 
           context "when a local child module adds provider constraints" do
+            let(:remote_module_constraints) { "< 5.0, != 3.43.0" }
             let(:files) do
               [
                 *super(),
@@ -1257,6 +1280,22 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
             it "preserves constraints from both the root and child modules" do
               lock = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }.content
 
+              expect(lock).to include('constraints = ">= 3.40.0, < 5.0, != 3.43.0"')
+            end
+          end
+
+          context "when a remote module adds provider constraints" do
+            let(:remote_module_constraints) { "< 5.0, != 3.43.0" }
+            let(:dependencies) do
+              dependency = super().first
+              requirement = dependency.requirements.first.merge(requirement: ">= 3.40.0")
+              [Dependabot::Dependency.new(**dependency.to_h.transform_keys(&:to_sym), requirements: [requirement])]
+            end
+
+            it "retains Terraform's combined constraints after removing the temporary override" do
+              lock = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }.content
+
+              expect(cli_config_contents).not_to be_empty
               expect(lock).to include('constraints = ">= 3.40.0, < 5.0, != 3.43.0"')
             end
           end
@@ -1426,21 +1465,23 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
 
           context "when an override still sorts after the generated file" do
             let(:user_override_name) { "zzzzz_override.tf" }
+            let(:user_override_allows_selected) { true }
             let(:user_override_content) do
               <<~HCL
                 terraform {
                   required_providers {
                     aws = {
-                      version = "3.45.0"
+                      version = ">= 3.42.0, < 3.46.0"
                     }
                   }
                 }
               HCL
             end
 
-            it "raises instead of returning the wrong version and removes the generated override" do
-              expect { updated_dependency_files }
-                .to raise_error(Dependabot::DependencyFileNotResolvable, /3\.45\.0.*3\.42\.0/)
+            it "pins the selected version after the user override and removes the generated override" do
+              lock = updated_dependency_files.find { |file| file.name == ".terraform.lock.hcl" }.content
+
+              expect(lock).to include('version     = "3.42.0"')
               expect(Dir.glob(File.join(repo_contents_path, "*dependabot_*_override.tf"))).to be_empty
               expect(File.read(File.join(repo_contents_path, user_override_name))).to eq(user_override_content)
             end

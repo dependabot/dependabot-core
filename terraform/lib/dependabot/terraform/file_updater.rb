@@ -344,17 +344,22 @@ module Dependabot
         original_constraints = original_dependency&.match(/^\s*constraints\s*=\s*"([^"]*)"/)&.captures&.first
         updated_manifest_files.each { |file| File.write(file.name, file.content) }
         local_name = provider_local_name(provider_source) unless original_dependency.nil?
-        constraints = if local_name
-                        updated_provider_constraints(
-                          provider_source,
-                          updated_manifest_files,
-                          original_constraints
-                        )
-                      else
-                        original_constraints
-                      end
         lockfile = lock_provider(content.sub(declaration_regex, ""), provider_source, platforms, local_name)
+        constraints = original_constraints
+        if local_name && dependency.requirements != dependency.previous_requirements
+          constraints = unlocked_provider_constraints(lockfile, provider_source, platforms, declaration_regex)
+        end
         [T.cast(lockfile.scan(declaration_regex).first, String), local_name, constraints, original_dependency]
+      end
+
+      sig do
+        params(lockfile: String, provider_source: String, platforms: String, declaration_regex: Regexp)
+          .returns(T.nilable(String))
+      end
+      def unlocked_provider_constraints(lockfile, provider_source, platforms, declaration_regex)
+        unlocked_lockfile = lock_provider(lockfile, provider_source, platforms, nil)
+        unlocked_entry = T.cast(unlocked_lockfile.scan(declaration_regex).first, T.nilable(String))
+        unlocked_entry&.match(/^\s*constraints\s*=\s*"([^"]*)"/)&.captures&.first
       end
 
       sig { params(error: SharedHelpers::HelperSubprocessFailed).void }
@@ -404,44 +409,6 @@ module Dependabot
       end
 
       sig do
-        params(updated_files: T::Array[Dependabot::DependencyFile])
-          .returns(T::Array[Dependabot::DependencyFile])
-      end
-      def updated_terraform_files(updated_files)
-        updated_by_path = updated_files.to_h { |file| [file.path, file] }
-        terraform_files.map { |file| updated_by_path.delete(file.path) || file } + updated_by_path.values
-      end
-
-      sig do
-        params(
-          provider_source: String,
-          files: T::Array[Dependabot::DependencyFile]
-        ).returns(T.nilable(String))
-      end
-      def provider_constraint(provider_source, files)
-        constraints = provider_declarations(files).filter_map do |provider|
-          next unless provider.is_a?(Dependabot::FileParsers::Hcl2JsonDocument::ProviderDeclaration)
-          next unless provider_source_matches?(provider, provider_source)
-
-          provider.version
-        end.uniq.join(", ")
-        constraints unless constraints.empty?
-      end
-
-      sig do
-        params(
-          provider_source: String,
-          updated_files: T::Array[Dependabot::DependencyFile],
-          original_constraints: T.nilable(String)
-        ).returns(T.nilable(String))
-      end
-      def updated_provider_constraints(provider_source, updated_files, original_constraints)
-        return original_constraints if dependency.requirements == dependency.previous_requirements
-
-        provider_constraint(provider_source, updated_terraform_files(updated_files))
-      end
-
-      sig do
         params(files: T::Array[Dependabot::DependencyFile])
           .returns(T::Array[Dependabot::FileParsers::Hcl2JsonDocument::Provider])
       end
@@ -476,13 +443,15 @@ module Dependabot
       def lock_provider(content, provider_source, platforms, local_name)
         override_file = T.let(nil, T.nilable(File))
         lockfile_content = T.let(nil, T.nilable(String))
-        has_user_overrides = Dir.glob(["override.tf", "*_override.tf", "override.tf.json", "*_override.tf.json"]).any?
+        override_files = Dir.glob(["override.tf", "*_override.tf", "override.tf.json", "*_override.tf.json"])
+        has_user_overrides = !override_files.empty?
         begin
           if local_name
             override_contents = "terraform {\n  required_providers {\n    #{local_name} = { " \
                                 "source = #{provider_source.dump}, " \
                                 "version = #{('= ' + T.must(dependency.version)).dump} }\n  }\n}\n"
-            override_file = Tempfile.create(["zzzz_dependabot_", "_override.tf"], ".")
+            override_prefix = "#{override_files.max || 'zzzz'}_dependabot_"
+            override_file = Tempfile.create([override_prefix, "_override.tf"], ".")
             override_file.write(override_contents)
             override_file.close
           end
