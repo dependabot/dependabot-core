@@ -31,7 +31,7 @@ module Dependabot
         PeerAdvisories = T.type_alias do
           T.proc.params(dep: Dependabot::Dependency).returns(T::Array[Dependabot::SecurityAdvisory])
         end
-        CONSTRAINT_PACKAGE_MANAGERS = T.let(%w(pip uv).freeze, T::Array[String])
+        CONSTRAINT_PACKAGE_MANAGERS = %w(pip uv).freeze
 
         sig do
           params(
@@ -63,7 +63,6 @@ module Dependabot
           @update_cooldown = update_cooldown
           @raise_on_ignored = raise_on_ignored
           @dependency_group = dependency_group
-          @annotated_constraints = T.let(nil, T.nilable(T::Array[Dependabot::DependencyFile]))
           @latest_version_finder = T.let(nil, T.nilable(LatestVersionFinder))
           @python_requirement_parser = T.let(nil, T.nilable(FileParser::PythonRequirementParser))
           @language_version_manager = T.let(nil, T.nilable(LanguageVersionManager))
@@ -121,13 +120,15 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def annotated_constraints
-          @annotated_constraints ||=
+          @annotated_constraints ||= T.let(
             if CONSTRAINT_PACKAGE_MANAGERS.include?(dependency.package_manager) && dependency.numeric_version
               files = applicable_constraint_files
               files.any? { |file| file.content.to_s.match?(/#\s+via\b/) } ? files : []
             else
               []
-            end
+            end,
+            T.nilable(T::Array[Dependabot::DependencyFile])
+          )
         end
 
         # Pip installs every file reachable through `-c` from the same root together, so pins in
@@ -207,7 +208,7 @@ module Dependabot
           exact = python_requirement_parser.user_specified_requirements.filter_map do |requirement|
             requirement.strip[/\A(?:===?\s*)?(\d+\.\d+\.\d+)\z/, 1]
           end
-          exact.first || T.must(language_version_manager.python_version)
+          exact.first || language_version_manager.python_version
         end
 
         # The constraints may be installed on any Python the project declares, so markers are

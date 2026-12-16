@@ -107,7 +107,9 @@ RSpec.describe Dependabot::Python::UpdateChecker do
 
   it "does not unlock the pair when the companion release is still vulnerable" do
     advisory = Dependabot::SecurityAdvisory.new(
-      dependency_name: "child", package_manager: "pip", vulnerable_versions: ["<2.1"]
+      dependency_name: "child",
+      package_manager: "pip",
+      vulnerable_versions: [Dependabot::Python::Requirement.new("<2.1")]
     )
     expect(constraint_checker(advisories: [advisory]).can_update?(requirements_to_unlock: :all)).to be(false)
   end
@@ -203,13 +205,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       .updated_dependencies(requirements_to_unlock: :all)
 
     expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess).with(
-      hash_including(args: satisfy do |args|
-        ([
-          "-c constraints.txt\n",
-          "-c nested/base.txt\nchild==1.0 # via parent\n",
-          "parent==1.0\n"
-        ] - args.first).empty?
-      end)
+      hash_including(args: satisfy { |args| args.first == files.map(&:content) })
     )
   end
 
@@ -234,9 +230,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       .updated_dependencies(requirements_to_unlock: :all)
 
     expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess).with(
-      hash_including(args: satisfy do |args|
-        (["parent==1.0\n", "child==1.0 # via parent\n"] - args.first).empty?
-      end)
+      hash_including(args: satisfy { |args| args.first == files.drop(1).map(&:content) })
     )
   end
 
@@ -258,13 +252,7 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       .updated_dependencies(requirements_to_unlock: :all)
 
     expect(Dependabot::SharedHelpers).to have_received(:run_helper_subprocess).with(
-      hash_including(args: satisfy do |args|
-        ([
-          "-c parent.txt\n-c child.txt\n",
-          "parent==1.0\n",
-          "child==1.0 # via parent\n"
-        ] - args.first).empty?
-      end)
+      hash_including(args: satisfy { |args| args.first == files.map(&:content) })
     )
   end
 

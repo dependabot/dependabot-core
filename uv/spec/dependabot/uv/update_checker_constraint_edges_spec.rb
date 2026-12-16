@@ -1,26 +1,20 @@
-# typed: false
+# typed: strict
 # frozen_string_literal: true
 
 require "spec_helper"
 require "dependabot/dependency_group"
 require "dependabot/uv/file_updater"
 require "dependabot/uv/update_checker"
+require "sorbet-runtime"
 
 RSpec.describe Dependabot::Uv::UpdateChecker do
+  extend T::Sig
+
   let(:files) do
     [
       Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c constraints.txt\nparent==1.0\n"),
       Dependabot::DependencyFile.new(name: "constraints.txt", content: "child==1.0\n    # via parent\n")
     ]
-  end
-
-  def pin(name, file)
-    Dependabot::Dependency.new(
-      name: name,
-      version: "1.0",
-      package_manager: "uv",
-      requirements: [{ file: file, requirement: "==1.0", groups: [], source: nil }]
-    )
   end
 
   let(:parent) { pin("parent", "requirements.txt") }
@@ -37,6 +31,16 @@ RSpec.describe Dependabot::Uv::UpdateChecker do
       credentials: [],
       dependency_group: group,
       options: { pip_peer_ignores: ->(_peer) { [] }, pip_peer_advisories: ->(_peer) { [] } }
+    )
+  end
+
+  sig { params(name: String, file: String).returns(Dependabot::Dependency) }
+  def pin(name, file)
+    Dependabot::Dependency.new(
+      name: name,
+      version: "1.0",
+      package_manager: "uv",
+      requirements: [Dependabot::DependencyRequirement.create(file: file, requirement: "==1.0", groups: [], source: nil)]
     )
   end
 
