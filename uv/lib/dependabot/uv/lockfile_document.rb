@@ -5,6 +5,7 @@ require "sorbet-runtime"
 require "toml-rb"
 
 require "dependabot/dependency_file"
+require "dependabot/uv/name_normaliser"
 
 module Dependabot
   module Uv
@@ -67,10 +68,33 @@ module Dependabot
         end
       end
 
+      sig { returns(T::Set[String]) }
+      def development_dependency_names
+        return T.let(Set.new, T::Set[String]) if object_package_section?
+
+        packages = graph_packages
+        root_names = root_package_names(packages)
+        root_packages = packages.select do |package|
+          name = package.name
+          name && root_names.include?(normalise_name(name))
+        end
+        packages_by_name = package_index(packages, root_names)
+        production_names = reachable_dependency_names(
+          root_packages.flat_map { |package| package.dependencies + package.optional_dependencies },
+          packages_by_name
+        )
+        development_names = reachable_dependency_names(
+          root_packages.flat_map(&:dev_dependencies),
+          packages_by_name
+        )
+
+        development_names.subtract(production_names)
+      end
+
       sig { params(block: T.proc.params(package: LockedPackage).void).void }
       def each_dependency(&block)
         # The file parser historically skips the pairs yielded by an object-shaped package section.
-        return if @data["package"].is_a?(Hash)
+        return if object_package_section?
 
         package_entries.each_with_index do |entry, index|
           next unless entry.is_a?(Hash)
@@ -105,6 +129,11 @@ module Dependabot
       end
 
       private
+
+      sig { returns(T::Boolean) }
+      def object_package_section?
+        @data["package"].is_a?(Hash)
+      end
 
       sig { returns(T::Array[Object]) }
       def package_entries
@@ -161,6 +190,59 @@ module Dependabot
         return [] unless groups.is_a?(Hash)
 
         groups.values.flat_map { |entries| dependency_names(T.cast(entries, Object)) }
+      end
+
+      sig { params(packages: T::Array[GraphPackage]).returns(T::Set[String]) }
+      def root_package_names(packages)
+        names = workspace_members
+        names = packages.filter_map { |package| package.name if package.local_source } if names.empty?
+        names.to_set { |name| normalise_name(name) }
+      end
+
+      sig do
+        params(
+          packages: T::Array[GraphPackage],
+          root_names: T::Set[String]
+        ).returns(T::Hash[String, T::Array[GraphPackage]])
+      end
+      def package_index(packages, root_names)
+        packages.each_with_object(T.let({}, T::Hash[String, T::Array[GraphPackage]])) do |package, index|
+          name = package.name
+          next unless name
+
+          normalized_name = normalise_name(name)
+          next if root_names.include?(normalized_name)
+
+          (index[normalized_name] ||= []) << package
+        end
+      end
+
+      sig do
+        params(
+          names: T::Array[String],
+          packages_by_name: T::Hash[String, T::Array[GraphPackage]]
+        ).returns(T::Set[String])
+      end
+      def reachable_dependency_names(names, packages_by_name)
+        dependencies = T.let(Set.new, T::Set[String])
+        pending = names.map { |name| normalise_name(name) }
+
+        until pending.empty?
+          name = pending.pop
+          next unless name
+          next unless dependencies.add?(name)
+
+          packages_by_name.fetch(name, []).each do |package|
+            pending.concat(package.dependencies + package.optional_dependencies + package.dev_dependencies)
+          end
+        end
+
+        dependencies
+      end
+
+      sig { params(name: String).returns(String) }
+      def normalise_name(name)
+        NameNormaliser.normalise(name)
       end
     end
   end
