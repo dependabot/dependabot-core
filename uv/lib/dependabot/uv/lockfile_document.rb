@@ -14,13 +14,19 @@ module Dependabot
 
       LOCAL_SOURCE_KEYS = %w(virtual editable directory).freeze
 
+      class GraphDependency < T::ImmutableStruct
+        const :name, String
+        const :extras, T::Array[String]
+      end
+
       class GraphPackage < T::ImmutableStruct
         const :name, T.nilable(String)
         const :version, T.nilable(String)
         const :local_source, T::Boolean
-        const :dependencies, T::Array[String]
-        const :optional_dependencies, T::Array[String]
-        const :dev_dependencies, T::Array[String]
+        const :workspace_root, T::Boolean
+        const :dependencies, T::Array[GraphDependency]
+        const :optional_dependency_groups, T::Hash[String, T::Array[GraphDependency]]
+        const :dev_dependencies, T::Array[GraphDependency]
       end
 
       class LockedPackage < T::ImmutableStruct
@@ -57,13 +63,16 @@ module Dependabot
 
           package = object_hash(entry)
           source = package["source"]
+          optional_dependency_groups = dependency_edge_groups(package["optional-dependencies"])
+          dev_dependency_groups = dependency_edge_groups(package["dev-dependencies"])
           GraphPackage.new(
             name: string_or_nil(package["name"]),
             version: string_or_nil(package["version"]),
             local_source: source.is_a?(Hash) && LOCAL_SOURCE_KEYS.any? { |key| source.key?(key) },
-            dependencies: dependency_names(package["dependencies"]),
-            optional_dependencies: grouped_dependency_names(package["optional-dependencies"]),
-            dev_dependencies: grouped_dependency_names(package["dev-dependencies"])
+            workspace_root: workspace_root?(source),
+            dependencies: dependency_edges(package["dependencies"]),
+            optional_dependency_groups: optional_dependency_groups,
+            dev_dependencies: dev_dependency_groups.values.flatten
           )
         end
       end
@@ -80,11 +89,13 @@ module Dependabot
         end
         packages_by_name = package_index(packages, root_names)
         production_names = reachable_dependency_names(
-          root_packages.flat_map { |package| package.dependencies + package.optional_dependencies },
+          root_packages.flat_map do |package|
+            package.dependencies + package.optional_dependency_groups.values.flatten
+          end,
           packages_by_name
         )
         development_names = reachable_dependency_names(
-          root_packages.flat_map(&:dev_dependencies),
+          manifest_dependency_group_edges + root_packages.flat_map(&:dev_dependencies),
           packages_by_name
         )
 
@@ -174,28 +185,10 @@ module Dependabot
         raise TypeError, "#{@context} #{field} must be a string"
       end
 
-      sig { params(entries: Object).returns(T::Array[String]) }
-      def dependency_names(entries)
-        return [] unless entries.is_a?(Array)
-
-        entries.filter_map do |raw_entry|
-          entry = T.cast(raw_entry, Object)
-          name = entry.is_a?(Hash) ? T.cast(entry["name"], Object) : entry
-          string_or_nil(name)
-        end
-      end
-
-      sig { params(groups: Object).returns(T::Array[String]) }
-      def grouped_dependency_names(groups)
-        return [] unless groups.is_a?(Hash)
-
-        groups.values.flat_map { |entries| dependency_names(T.cast(entries, Object)) }
-      end
-
       sig { params(packages: T::Array[GraphPackage]).returns(T::Set[String]) }
       def root_package_names(packages)
         names = workspace_members
-        names = packages.filter_map { |package| package.name if package.local_source } if names.empty?
+        names = packages.filter_map { |package| package.name if package.workspace_root } if names.empty?
         names.to_set { |name| normalise_name(name) }
       end
 
@@ -219,25 +212,106 @@ module Dependabot
 
       sig do
         params(
-          names: T::Array[String],
+          edges: T::Array[GraphDependency],
           packages_by_name: T::Hash[String, T::Array[GraphPackage]]
         ).returns(T::Set[String])
       end
-      def reachable_dependency_names(names, packages_by_name)
+      def reachable_dependency_names(edges, packages_by_name)
         dependencies = T.let(Set.new, T::Set[String])
-        pending = names.map { |name| normalise_name(name) }
+        expanded_packages = T.let(Set.new, T::Set[String])
+        expanded_extras = T.let({}, T::Hash[String, T::Set[String]])
+        pending = edges.dup
 
         until pending.empty?
-          name = pending.pop
-          next unless name
-          next unless dependencies.add?(name)
+          edge = pending.pop
+          next unless edge
+
+          name = normalise_name(edge.name)
+          dependencies << name
+          known_extras = expanded_extras[name] ||= T.let(Set.new, T::Set[String])
+          new_extras = unexpanded_extras(edge.extras, known_extras)
+          expand_package = !expanded_packages.add?(name).nil?
+          known_extras.merge(new_extras)
+          next unless expand_package || new_extras.any?
 
           packages_by_name.fetch(name, []).each do |package|
-            pending.concat(package.dependencies + package.optional_dependencies + package.dev_dependencies)
+            pending.concat(package_dependencies(package, new_extras, expand_package))
           end
         end
 
         dependencies
+      end
+
+      sig do
+        params(
+          package: GraphPackage,
+          extras: T::Array[String],
+          expand: T::Boolean
+        ).returns(T::Array[GraphDependency])
+      end
+      def package_dependencies(package, extras, expand)
+        edges = expand ? package.dependencies.dup : []
+        package.optional_dependency_groups.each do |group, optional_edges|
+          edges.concat(optional_edges) if extras.include?(normalise_name(group))
+        end
+        edges
+      end
+
+      sig do
+        params(extras: T::Array[String], expanded_extras: T::Set[String]).returns(T::Array[String])
+      end
+      def unexpanded_extras(extras, expanded_extras)
+        extras.map { |extra| normalise_name(extra) }.reject { |extra| expanded_extras.include?(extra) }
+      end
+
+      sig { params(entries: Object).returns(T::Array[GraphDependency]) }
+      def dependency_edges(entries)
+        return [] unless entries.is_a?(Array)
+
+        entries.filter_map do |raw_entry|
+          entry = T.cast(raw_entry, Object)
+          entry_fields = object_hash(entry) if entry.is_a?(Hash)
+          name = entry.is_a?(Hash) ? T.must(entry_fields)["name"] : entry
+          next unless name.is_a?(String)
+
+          extras = entry.is_a?(Hash) ? string_array(T.must(entry_fields)["extra"]) : []
+          GraphDependency.new(name: name, extras: extras)
+        end
+      end
+
+      sig { params(groups: Object).returns(T::Hash[String, T::Array[GraphDependency]]) }
+      def dependency_edge_groups(groups)
+        return {} unless groups.is_a?(Hash)
+
+        groups = object_hash(groups)
+        groups.each_with_object(
+          T.let({}, T::Hash[String, T::Array[GraphDependency]])
+        ) do |(key, entries), result|
+          result[key] = dependency_edges(entries)
+        end
+      end
+
+      sig { returns(T::Array[GraphDependency]) }
+      def manifest_dependency_group_edges
+        manifest = @data["manifest"]
+        return [] unless manifest.is_a?(Hash)
+
+        dependency_edge_groups(T.cast(manifest["dependency-groups"], Object)).values.flatten
+      end
+
+      sig { params(value: Object).returns(T::Array[String]) }
+      def string_array(value)
+        return [] unless value.is_a?(Array)
+
+        value.filter_map { |item| string_or_nil(T.cast(item, Object)) }
+      end
+
+      sig { params(source: Object).returns(T::Boolean) }
+      def workspace_root?(source)
+        return false unless source.is_a?(Hash)
+
+        source_fields = object_hash(source)
+        %w(virtual editable).any? { |key| source_fields[key] == "." }
       end
 
       sig { params(name: String).returns(String) }

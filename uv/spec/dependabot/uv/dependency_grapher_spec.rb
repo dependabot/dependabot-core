@@ -147,6 +147,68 @@ RSpec.describe Dependabot::Uv::DependencyGrapher do
       expect(markupsafe.dependencies).to eq([])
     end
 
+    context "when a development dependency is a local package" do
+      let(:uv_lock_content) do
+        <<~LOCK
+          version = 1
+          requires-python = ">=3.12"
+
+          [[package]]
+          name = "project"
+          version = "0.1.0"
+          source = { virtual = "." }
+          dev-dependencies = { dev = [{ name = "local-dev" }] }
+
+          [[package]]
+          name = "local-dev"
+          version = "0.1.0"
+          source = { editable = "packages/local-dev" }
+          dependencies = [{ name = "runtime-only" }]
+
+          [[package]]
+          name = "runtime-only"
+          version = "1.0.0"
+        LOCK
+      end
+
+      it "does not treat its runtime dependencies as root production dependencies" do
+        resolved = grapher.resolved_dependencies
+
+        local_dev = resolved.fetch("pkg:pypi/local-dev@0.1.0")
+        expect(local_dev.direct).to be(true)
+        expect(local_dev.runtime).to be(false)
+
+        runtime_only = resolved.fetch("pkg:pypi/runtime-only@1.0.0")
+        expect(runtime_only.direct).to be(false)
+      end
+    end
+
+    context "when dependency names use different normalized spellings" do
+      let(:uv_lock_content) do
+        <<~LOCK
+          version = 1
+          requires-python = ">=3.12"
+
+          [[package]]
+          name = "project"
+          version = "0.1.0"
+          source = { virtual = "." }
+          dependencies = [{ name = "Foo_Bar" }]
+
+          [[package]]
+          name = "foo-bar"
+          version = "1.0.0"
+        LOCK
+      end
+
+      it "matches direct dependencies using PEP 503 normalized names" do
+        dependency = grapher.resolved_dependencies.fetch("pkg:pypi/foo-bar@1.0.0")
+
+        expect(dependency.direct).to be(true)
+        expect(dependency.runtime).to be(true)
+      end
+    end
+
     it "includes the root project package as an indirect entry (preserving prior behaviour)" do
       # The fixture's root package is `name = "test"` with `source = { virtual = "." }`.
       resolved_dependencies = grapher.resolved_dependencies
@@ -381,6 +443,9 @@ RSpec.describe Dependabot::Uv::DependencyGrapher do
     context "with versionless roots, repeated packages, and malformed optional data" do
       let(:uv_lock_content) do
         <<~TOML
+          [manifest]
+          members = ["Root"]
+
           [[package]]
           name = "Root"
           source = { directory = false }
@@ -426,10 +491,10 @@ RSpec.describe Dependabot::Uv::DependencyGrapher do
       end
 
       context "when membership uses a different spelling" do
-        let(:uv_lock_content) { "[manifest]\nmembers = [\"root\"]\n" + super() }
+        let(:uv_lock_content) { super().sub('members = ["Root"]', 'members = ["root"]') }
 
-        it "does not normalize names before root selection" do
-          expect(grapher.resolved_dependencies.fetch("pkg:pypi/foo-bar@1.0").direct).to be(false)
+        it "normalizes names before root selection" do
+          expect(grapher.resolved_dependencies.fetch("pkg:pypi/foo-bar@1.0").direct).to be(true)
         end
       end
     end

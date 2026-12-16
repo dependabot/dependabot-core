@@ -93,7 +93,9 @@ module Dependabot
       # `dev-dependencies` when building the SBOM dependency graph.
       sig { params(package: LockfileDocument::GraphPackage).returns(T::Array[String]) }
       def lockfile_child_names(package)
-        names = package.dependencies + package.optional_dependencies + package.dev_dependencies
+        names = package.dependencies.map(&:name)
+        names.concat(package.optional_dependency_groups.values.flatten.map(&:name))
+        names.concat(package.dev_dependencies.map(&:name))
         names.map { |name| normalised_dependency_name(name) }.uniq
       end
 
@@ -108,19 +110,18 @@ module Dependabot
       # lookup `self.members().contains(&package.id.name)`).
       #
       # Fallback for single-member workspaces (which omit `[manifest] members`):
-      # match packages whose `source` is a local variant — `virtual`, `editable`,
-      # or `directory` — per the `SourceWire` enum in the same file.
+      # match the workspace's virtual or editable root, not every local package.
       sig do
         params(packages: T::Array[LockfileDocument::GraphPackage], declared: T::Set[String]).returns(T::Set[String])
       end
       def root_package_names(packages, declared)
-        return declared unless declared.empty?
+        return declared.to_set { |name| normalised_dependency_name(name) } unless declared.empty?
 
         packages.each_with_object(Set.new) do |pkg, set|
-          next unless pkg.local_source
+          next unless pkg.workspace_root
 
           name = pkg.name
-          set << name if name
+          set << normalised_dependency_name(name) if name
         end
       end
 
@@ -140,11 +141,15 @@ module Dependabot
 
         packages.each do |pkg|
           name = pkg.name
-          next unless name && root_names.include?(name)
+          next unless name && root_names.include?(normalised_dependency_name(name))
 
-          runtime.merge(pkg.dependencies)
-          runtime.merge(pkg.optional_dependencies)
-          dev.merge(pkg.dev_dependencies)
+          runtime.merge(pkg.dependencies.map { |dependency| normalised_dependency_name(dependency.name) })
+          runtime.merge(
+            pkg.optional_dependency_groups.values.flatten.map do |dependency|
+              normalised_dependency_name(dependency.name)
+            end
+          )
+          dev.merge(pkg.dev_dependencies.map { |dependency| normalised_dependency_name(dependency.name) })
         end
 
         [runtime, dev]
@@ -166,11 +171,17 @@ module Dependabot
         # Root project packages get requirements: [] (indirect, runtime) to
         # match the prior FileParser-derived behaviour where uv.lock packages
         # without a pyproject entry surfaced as indirect.
-        groups = root_names.include?(name) ? [] : direct_groups_for(name, direct_runtime, direct_dev)
+        normalized_name = normalised_dependency_name(name)
+        groups =
+          if root_names.include?(normalized_name)
+            []
+          else
+            direct_groups_for(normalized_name, direct_runtime, direct_dev)
+          end
         requirements = groups.empty? ? [] : [{ requirement: nil, file: "uv.lock", source: nil, groups: groups }]
 
         Dependabot::Dependency.new(
-          name: normalised_dependency_name(name),
+          name: normalized_name,
           version: version,
           requirements: requirements,
           package_manager: "uv"

@@ -1329,7 +1329,11 @@ RSpec.describe Dependabot::Uv::FileParser do
       end
 
       it "marks dev-group dependencies and their transitive dependencies as development" do
-        expect(dependencies.find { |dep| dep.name == "requests" }).to be_production
+        requests = dependencies.find { |dep| dep.name == "requests" }
+        expect(requests).to be_production
+        urllib3 = dependencies.find { |dep| dep.name == "urllib3" }
+        expect(urllib3.requirements).to be_empty
+        expect(urllib3).to be_production
         pre_commit = dependencies.find { |dep| dep.name == "pre-commit" }
         expect(pre_commit.requirements.first[:groups]).to eq(["dev"])
         expect(pre_commit).not_to be_production
