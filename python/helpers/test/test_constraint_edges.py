@@ -58,6 +58,19 @@ def test_split_constraints_and_inline_annotation():
     assert resolve(files, "pydantic-core", "2.49.0", [], "3.12.1") is None
 
 
+@patch(
+    "lib.constraint_edges.release_metadata",
+    lambda versions, indexes, python: {
+        name: [Requirement("child @ https://example.test/child-1.0-py3-none-any.whl")]
+        if name == "parent" else []
+        for name in versions
+    },
+)
+def test_direct_url_requirement_blocks_child_pin_update():
+    files = ["parent==1.0\n", "child==1.0 # via parent"]
+    assert resolve(files, "child", "2.0", [], "3.12.1") is None
+
+
 def test_pip_reads_wheel_metadata_from_replacement_index():
     with TemporaryDirectory() as directory:
         root = Path(directory)

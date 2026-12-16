@@ -146,6 +146,26 @@ RSpec.describe Dependabot::Python::UpdateChecker do
     expect(applicable.map(&:name)).to contain_exactly("parent.txt", "child.txt")
   end
 
+  it "loads sibling constraints from the requirements manifest that includes the pin" do
+    files = [
+      Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c parent.txt\n-c child.txt\n"),
+      Dependabot::DependencyFile.new(name: "parent.txt", content: "parent==1.0\n"),
+      Dependabot::DependencyFile.new(name: "child.txt", content: "child==1.0 # via parent\n")
+    ]
+    dependency = dependency_with_requirements(
+      "child",
+      "1.0",
+      [{
+        file: "child.txt", requirement: "==1.0", groups: [], source: nil
+      }]
+    )
+
+    applicable = constraint_checker(dependency_files: files, dependency: dependency)
+                 .send(:pip_version_resolver).send(:applicable_constraint_files)
+
+    expect(applicable.map(&:name)).to contain_exactly("parent.txt", "child.txt")
+  end
+
   it "preserves compatible non-exact manifest requirements when updating a constraint pin" do
     files = [
       Dependabot::DependencyFile.new(name: "pyproject.toml", content: "[tool.pip]\nconstraints = ['pins.txt']\n"),
@@ -178,5 +198,18 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       ]
     )
     expect(resolver.send(:update_pin, source_dependency, "2.0")).to be_nil
+
+    unversioned_source_dependency = dependency_with_requirements(
+      "parent",
+      "1.0",
+      [
+        {
+          file: "pyproject.toml", requirement: nil, groups: [],
+          source: { type: "git", url: "https://example.com/parent.git", ref: "v1.0" }
+        },
+        { file: "pins.txt", requirement: "==1.0", groups: [], source: nil }
+      ]
+    )
+    expect(resolver.send(:update_pin, unversioned_source_dependency, "2.0")).to be_nil
   end
 end

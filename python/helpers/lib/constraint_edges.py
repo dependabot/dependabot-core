@@ -124,7 +124,9 @@ def plan(contents, target, candidate, indexes, python):
             name = canonicalize_name(req.name)
             if name not in pins or (source not in updates and name not in updates):
                 continue
-            if applies(req, environment) and not req.specifier.contains(updates.get(name, pins[name])):
+            if not applies(req, environment):
+                continue
+            if req.url or not req.specifier.contains(updates.get(name, pins[name])):
                 return None
     del updates[target]
     return {name: [pins[name], version] for name, version in updates.items()}

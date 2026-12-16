@@ -120,23 +120,54 @@ module Dependabot
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def applicable_constraint_files
           paths = requirement_files_for_dependency
-          pyprojects = relevant_pyproject_files_for_dependency
-          paths.concat(pyprojects.flat_map { |pyproject| constraints_for_pyproject(pyproject) })
+          paths.concat(pyproject_constraints_for_dependency)
+          paths.concat(constraints_referenced_by_related_manifests(paths))
+          constraint_files_for_paths(paths)
+        end
+
+        sig { returns(T::Array[String]) }
+        def pyproject_constraints_for_dependency
+          relevant_pyproject_files_for_dependency.flat_map do |pyproject|
+            constraints_for_pyproject(pyproject)
+          end
+        end
+
+        sig { params(paths: T::Array[String]).returns(T::Array[String]) }
+        def constraints_referenced_by_related_manifests(paths)
+          visited_paths = paths.map { |path| normalize_path(path) }
+          discovered_paths = T.let([], T::Array[String])
+          loop do
+            referencing_manifests = dependency_files.select do |file|
+              requirements_manifest_file?(file) && requirement_constraints_from_file(file).intersect?(visited_paths)
+            end
+            new_paths = referencing_manifests
+                        .flat_map { |file| requirement_constraints_from_file(file) }
+                        .map { |path| normalize_path(path) }
+                        .uniq
+                        .reject { |path| visited_paths.include?(path) }
+            break if new_paths.empty?
+
+            visited_paths.concat(new_paths)
+            discovered_paths.concat(new_paths)
+          end
+          discovered_paths
+        end
+
+        sig { params(paths: T::Array[String]).returns(T::Array[Dependabot::DependencyFile]) }
+        def constraint_files_for_paths(paths)
+          pending_paths = paths.map { |path| normalize_path(path) }
           files = T.let([], T::Array[Dependabot::DependencyFile])
           visited_paths = T.let([], T::Array[String])
+          until pending_paths.empty?
+            path = T.must(pending_paths.shift)
+            next if visited_paths.include?(path)
 
-          until paths.empty?
-            path = T.must(paths.shift)
-            normalized_path = normalize_path(path)
-            next if visited_paths.include?(normalized_path)
-
-            visited_paths << normalized_path
-            file = dependency_files.find { |candidate| normalize_path(candidate.name) == normalized_path }
+            visited_paths << path
+            file = dependency_files.find { |candidate| normalize_path(candidate.name) == path }
             next unless file
 
             files << file
-            nested_paths = requirement_constraints_from_file(file)
-            paths.concat(nested_paths.reject { |nested_path| visited_paths.include?(normalize_path(nested_path)) })
+            pending_paths.concat(requirement_constraints_from_file(file))
           end
 
           files.uniq.select { |file| file.name.end_with?(".txt") }
@@ -214,9 +245,10 @@ module Dependabot
           old = Regexp.escape(T.must(dep.version))
           exact = /(?<![=])(?<op>===?\s*)#{old}(?=\s*(?:,|\z))/
           requirements = dep.requirements.map do |req|
+            return nil if req.source
+
             value = req.requirement_string
             next req unless value
-            return nil if req.source
 
             unless files.include?(req.file) && value.match?(exact)
               return nil unless Python::Requirement.new(value).satisfied_by?(Python::Version.new(version))
