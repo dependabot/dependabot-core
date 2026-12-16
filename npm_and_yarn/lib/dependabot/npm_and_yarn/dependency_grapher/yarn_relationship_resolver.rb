@@ -21,20 +21,50 @@ module Dependabot
 
           parsed.each_with_object({}) do |(req, details), rels|
             version = details.version
-            parent_name = T.must(req.split(/(?<=\w)\@/).first)
             children = details.dependencies
 
             next if children.empty?
 
-            key = "#{parent_name}@#{version}"
             resolved_children = resolve_children(children, parsed)
 
-            rels[key] ||= []
-            rels[key].concat(resolved_children).uniq!
+            parent_names_for(req).each do |parent_name|
+              key = "#{parent_name}@#{version}"
+              rels[key] ||= []
+              rels[key].concat(resolved_children).uniq!
+            end
           end
         end
 
         private
+
+        sig { params(req: String).returns(T::Array[String]) }
+        def parent_names_for(req)
+          req.split(", ").filter_map { |descriptor| package_name_for(descriptor) }.uniq
+        end
+
+        sig { params(descriptor: String).returns(T.nilable(String)) }
+        def package_name_for(descriptor)
+          if descriptor.match?(/@npm:(.+@(?!npm))/)
+            extract_real_name_from_yarn_alias(descriptor)
+          else
+            descriptor.split(/(?<=\w)\@/).first
+          end
+        end
+
+        sig { params(descriptor: String).returns(T.nilable(String)) }
+        def extract_real_name_from_yarn_alias(descriptor)
+          match = descriptor.match(/@npm:(.+)$/)
+          return nil unless match
+
+          rest = T.must(match[1])
+          if rest.start_with?("@")
+            second_at = rest.index("@", 1)
+            second_at ? rest[0...second_at] : rest
+          else
+            at_index = rest.index("@")
+            at_index ? rest[0...at_index] : rest
+          end
+        end
 
         sig do
           params(children: T::Hash[String, String], parsed: T::Hash[String, FileParser::YarnLock::Record])
@@ -43,7 +73,10 @@ module Dependabot
         def resolve_children(children, parsed)
           children.filter_map do |child_name, child_req|
             version = resolve_child_version(child_name, child_req, parsed)
-            "#{child_name}@#{version}" if version
+            next unless version
+
+            resolved_name = package_name_for("#{child_name}@#{child_req}") || child_name
+            "#{resolved_name}@#{version}"
           end
         end
 
