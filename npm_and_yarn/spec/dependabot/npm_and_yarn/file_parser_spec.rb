@@ -2205,9 +2205,13 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
               content: {
                 "devDependencies" => {
                   "eslint" => "catalog:",
-                  "prettier" => "catalog:tooling",
-                  "shared" => "catalog:"
-                },
+                  "prettier" => "catalog:tooling"
+                }
+              }.to_json
+            ),
+            Dependabot::DependencyFile.new(
+              name: "packages/production/package.json",
+              content: {
                 "dependencies" => { "shared" => "catalog:" }
               }.to_json
             ),
@@ -2240,6 +2244,26 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
 
           expect(shared.requirements.first.groups).to eq(["dependencies"])
           expect(unused.requirements.first.groups).to eq(["dependencies"])
+        end
+      end
+
+      context "when a pnpm catalog name is numeric" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: { "devDependencies" => { "pkg" => "catalog:2024" } }.to_json
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-workspace.yaml",
+              content: "catalogs:\n  2024:\n    pkg: 1.0.0\n"
+            )
+          ]
+        end
+
+        it "matches the numeric YAML key to the catalog reference" do
+          expect(dependencies.find { |dep| dep.name == "pkg" }.requirements.first.groups)
+            .to eq(["devDependencies"])
         end
       end
 

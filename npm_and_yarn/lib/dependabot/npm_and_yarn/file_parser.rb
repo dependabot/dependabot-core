@@ -281,7 +281,7 @@ module Dependabot
           group_dependencies.each do |name, version|
             add_workspace_catalog_dependency(
               dependency_set: dependency_set,
-              catalog: catalog,
+              catalog: catalog.to_s,
               name: name,
               version: version,
               catalog_dependency_types: catalog_dependency_types
