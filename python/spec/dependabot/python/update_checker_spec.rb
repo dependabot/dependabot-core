@@ -469,6 +469,27 @@ RSpec.describe Dependabot::Python::UpdateChecker do
       expect(checker.lowest_resolvable_security_fix_version).to eq(resolved)
     end
 
+    context "when the resolved version matches an ignore requirement" do
+      let(:ignored_versions) { ["==1.2.3+vendor"] }
+
+      it "does not return the resolved version" do
+        candidate = Dependabot::Python::Version.new("1.2.3")
+        resolved = Dependabot::Python::Version.new("1.2.3+vendor")
+        finder = instance_double(described_class::LatestVersionFinder, security_fix_versions: [candidate])
+        resolver = instance_double(described_class::PipenvVersionResolver)
+        allow(checker).to receive_messages(
+          vulnerable?: true,
+          resolver_type: :pipenv,
+          lowest_security_fix_version: candidate,
+          latest_version_finder: finder,
+          resolver: resolver
+        )
+        allow(resolver).to receive(:latest_resolvable_version).with(requirement: "==1.2.3").and_return(resolved)
+
+        expect(checker.lowest_resolvable_security_fix_version).to be_nil
+      end
+    end
+
     it "tries the next safe version when the lowest is unavailable to Pipenv" do
       first_version = Gem::Version.new("2.1.1")
       second_version = Gem::Version.new("2.2.0")

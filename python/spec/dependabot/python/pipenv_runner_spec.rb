@@ -151,6 +151,41 @@ RSpec.describe Dependabot::Python::PipenvRunner do
           )
       end
 
+      context "when the Pipfile has environment credentials and the credential URL has userinfo" do
+        let(:credentials) do
+          [Dependabot::Credential.new(
+            "type" => "python_index",
+            "index-url" => "https://user:password@packages.example/private/simple"
+          )]
+        end
+        let(:pipfile) do
+          Dependabot::DependencyFile.new(
+            name: "Pipfile",
+            content: <<~PIPFILE
+              [[source]]
+              name = "private"
+              url = "https://${USER}:${PASS}@packages.example/private/simple"
+
+              [packages]
+              test-mybug = {version = "*", index = "private"}
+            PIPFILE
+          )
+        end
+
+        it "keeps the configured source name when upgrading" do
+          runner.run_upgrade("==0.0.2")
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with(
+              [
+                "pyenv", "exec", "pipenv", "upgrade", "--verbose",
+                "--index", "private", "test-mybug==0.0.2"
+              ],
+              anything
+            )
+        end
+      end
+
       context "when the source is removed during credential preparation" do
         let(:credentials) do
           [Dependabot::Credential.new(
@@ -301,6 +336,48 @@ RSpec.describe Dependabot::Python::PipenvRunner do
                 ],
                 anything
               )
+          end
+
+          context "when the lockfile and Pipfile URLs have different userinfo" do
+            let(:pipfile) do
+              Dependabot::DependencyFile.new(
+                name: "Pipfile",
+                content: <<~PIPFILE
+                  [[source]]
+                  url = "https://pipfile-user:pipfile-password@test.pypi.org/simple/"
+                  verify_ssl = true
+                  name = "renamed-testpypi"
+
+                  [packages]
+                  requests = "*"
+                PIPFILE
+              )
+            end
+            let(:lockfile_content) do
+              JSON.generate(
+                "_meta" => {
+                  "sources" => [
+                    { "name" => "testpypi", "url" => "https://lock-user:lock-password@test.pypi.org/simple/" }
+                  ]
+                },
+                "default" => {
+                  "python-decouple" => { "version" => "==3.1", "index" => "testpypi" }
+                }
+              )
+            end
+
+            it "uses the renamed source despite differing userinfo" do
+              runner.run_upgrade("==3.2")
+
+              expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+                .with(
+                  [
+                    "pyenv", "exec", "pipenv", "upgrade", "--verbose",
+                    "--index", "renamed-testpypi", "python_decouple==3.2"
+                  ],
+                  anything
+                )
+            end
           end
         end
 

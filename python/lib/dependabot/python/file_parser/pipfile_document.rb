@@ -245,8 +245,8 @@ module Dependabot
           authority = remainder.split(%r{[/?#]}, 2).first
           return normalize_source_url_path(url) if authority.nil? || authority.empty?
 
-          userinfo, separator, host = authority.rpartition("@")
-          normalized_authority = "#{userinfo}#{separator}#{host.downcase}"
+          _userinfo, separator, host = authority.rpartition("@")
+          normalized_authority = (separator.empty? ? authority : host).downcase
           normalized_url = "#{scheme.downcase}://#{normalized_authority}#{remainder.delete_prefix(authority)}"
           normalize_source_url_path(normalized_url)
         end

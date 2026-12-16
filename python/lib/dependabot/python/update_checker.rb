@@ -133,6 +133,12 @@ module Dependabot
 
       private
 
+      sig { params(version: Gem::Version).returns(T::Boolean) }
+      def unsafe_security_fix_version?(version)
+        security_advisories.any? { |advisory| advisory.vulnerable?(version) } ||
+          ignore_requirements.any? { |requirement| requirement.satisfied_by?(version) }
+      end
+
       sig { returns(T::Boolean) }
       def git_dependency?
         git_commit_checker.git_dependency?
@@ -214,7 +220,7 @@ module Dependabot
           security_fix_versions.each do |version|
             resolved_version = resolver.latest_resolvable_version(requirement: "==#{version}")
             next unless resolved_version
-            next if security_advisories.any? { |advisory| advisory.vulnerable?(resolved_version) }
+            next if unsafe_security_fix_version?(resolved_version)
 
             return resolved_version
           end
