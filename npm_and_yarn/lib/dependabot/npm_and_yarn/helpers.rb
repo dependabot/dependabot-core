@@ -131,6 +131,16 @@ module Dependabot
       # Minimum npm version that defaults to blocking git and remote tarball dependencies.
       NPM_ALLOW_FLAGS_MIN_VERSION = "12.0.0"
 
+      # Node.js ranges each npm major can run on. Majors not listed here are not restricted.
+      NPM_NODE_ENGINES = T.let(
+        {
+          NPM_V12 => [">= 22.22.2, < 23", ">= 24.15.0, < 25", ">= 26"],
+          NPM_V11 => [">= 20.17.0, < 21", ">= 22.9.0"],
+          NPM_V10 => [">= 18.17.0, < 19", ">= 20.5.0"]
+        }.freeze,
+        T::Hash[Integer, T::Array[String]]
+      )
+
       # PNPM Version Constants
       PNPM_V10 = 10
       PNPM_V9 = 9
@@ -1334,16 +1344,42 @@ module Dependabot
             full_command,
             fingerprint: fingerprint,
             output_observer: output_observer,
-            env: node_env(env)
+            env: corepack_node_env(full_command, env)
           ).strip
         end
 
         Dependabot::SharedHelpers.run_shell_command(
           full_command,
           fingerprint: fingerprint,
-          env: node_env(env)
+          env: corepack_node_env(full_command, env)
         ).strip
       end
+
+      # The project's Node.js may be too old for the npm that corepack runs, which crashes while loading npm. In that
+      # case run corepack on the image's default Node.js instead.
+      sig do
+        params(full_command: String, env: T.nilable(T::Hash[String, String]))
+          .returns(T.nilable(T::Hash[String, String]))
+      end
+      def self.corepack_node_env(full_command, env)
+        selected_env = node_env(env)
+        return selected_env if selected_env.equal?(env)
+
+        npm_command = full_command.match(/\Acorepack npm(?:@(?<major>\d+))?(?:\s|\z)/)
+        return selected_env unless npm_command
+
+        major = npm_command[:major]&.to_i || NPM_DEFAULT_VERSION
+        node_version = T.must(selected_env)["DEPENDABOT_PROJECT_NODE"].to_s[%r{/v(\d+\.\d+\.\d+)/bin/node\z}, 1]
+        ranges = NPM_NODE_ENGINES[major]
+        return selected_env unless node_version && ranges
+
+        node = Gem::Version.new(node_version)
+        return selected_env if ranges.any? { |range| Gem::Requirement.new(range.split(", ")).satisfied_by?(node) }
+
+        Dependabot.logger.info("Node.js #{node_version} cannot run npm #{major}; using default Node.js")
+        env
+      end
+      private_class_method :corepack_node_env
 
       sig { params(error: StandardError).void }
       def self.raise_registry_error_if_not_found(error)
