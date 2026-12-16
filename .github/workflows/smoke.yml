@@ -122,8 +122,19 @@ jobs:
           gh run download --repo dependabot/smoke-tests --name cache-$CACHE --dir cache
         continue-on-error: true
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
       - name: Build ecosystem image
-        run: script/build ${{ matrix.suite.core }}
+        uses: docker/bake-action@018cb6412ab401ebaa809aa5f85966b74628600f # v7.4.0
+        with:
+          source: .
+          targets: ${{ matrix.suite.ecosystem }}
+          provenance: false
+          set: |
+            *.cache-to=
+            ${{ matrix.suite.ecosystem }}.output=type=docker
+            ${{ matrix.suite.ecosystem }}.tags=ghcr.io/dependabot/dependabot-updater-${{ matrix.suite.ecosystem }}:latest
 
       - name: ${{ matrix.suite.core }}
         id: test
