@@ -514,6 +514,31 @@ module Dependabot
         (env || {}).merge("PATH" => path, "DEPENDABOT_PROJECT_NODE" => File.join(directory, "node"))
       end
 
+      # The image's npm only runs on the Node releases it declares in `engines` (see NPM_VERSION in the Dockerfile).
+      # Under an older project Node it crashes on load, so leave the image's Node in place for the npm process.
+      sig { params(env: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
+      def self.npm_node_env(env = nil)
+        directory = node_version_manager&.bin_directory
+        return env unless directory
+
+        version = File.basename(File.dirname(directory)).delete_prefix("v")
+        return env if version.match?(/\A\d+\.\d+\.\d+\z/) && !image_npm_supports_node?(Version.new(version))
+
+        node_env(env)
+      end
+      private_class_method :npm_node_env
+
+      sig { params(version: Dependabot::Version).returns(T::Boolean) }
+      def self.image_npm_supports_node?(version)
+        segments = version.segments
+        case segments.fetch(0)
+        when 22 then version >= Version.new("22.22.2")
+        when 24 then version >= Version.new("24.15.0")
+        else segments.fetch(0) >= 26
+        end
+      end
+      private_class_method :image_npm_supports_node?
+
       sig { returns(T.nilable(NodeVersionManager)) }
       def self.node_version_manager
         return unless ENV.key?("NVM_DIR")
@@ -813,7 +838,7 @@ module Dependabot
               "#{NpmPackageManager::NAME} #{command}",
               fingerprint: "#{NpmPackageManager::NAME} #{fingerprint || command}",
               output_observer: ->(output) { command_observer(output) },
-              env: node_env(env)
+              env: npm_node_env(env)
             )
           end
         end
