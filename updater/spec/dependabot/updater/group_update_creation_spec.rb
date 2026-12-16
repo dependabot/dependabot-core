@@ -12,6 +12,7 @@ require "dependabot/notices"
 require "dependabot/update_checkers/base"
 require "dependabot/experiments"
 require "dependabot/service"
+require "dependabot/npm_and_yarn"
 
 RSpec.describe Dependabot::Updater::GroupUpdateCreation do
   # Create a test class that includes the module to test it
@@ -717,6 +718,181 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
           test_instance.compile_all_dependency_changes_for(group)
         end
+      end
+    end
+  end
+
+  describe "npm peer updates in compile_all_dependency_changes_for" do
+    let(:job) do
+      definition = job_definition_fixture("bundler/version_updates/pull_request_simple")
+      definition.fetch("job").merge!(
+        "package-manager" => "npm_and_yarn",
+        "requirements-update-strategy" => strategy,
+        "ignore-conditions" => ignore_conditions,
+        "experiments" => {}
+      )
+      Dependabot::Job.new_update_job(job_id: "1", job_definition: definition)
+    end
+    let(:strategy) { "bump_versions" }
+    let(:ranges) { { "@vitest/coverage-v8" => "^3.0.6", "vitest" => "^3.0.6" } }
+    let(:updated_ranges) { ranges.merge("@vitest/coverage-v8" => "^3.0.7") }
+    let(:workspace_version) { nil }
+    let(:nested_version) { nil }
+    let(:dependency_files) { npm_files(ranges, "3.0.6") }
+    let(:lead_updated_files) { npm_files(updated_ranges, "3.0.7") }
+    let(:dependencies) do
+      Dependabot::NpmAndYarn::FileParser.new(dependency_files: dependency_files, source: nil, credentials: []).parse
+    end
+    let(:group_dependencies) { ranges.keys.map { |name| dependencies.find { |dep| dep.name == name } } }
+    let(:lead) { group_dependencies.first }
+    let(:lead_update) do
+      Dependabot::Dependency.new(
+        name: lead.name,
+        version: "3.0.7",
+        previous_version: lead.version,
+        requirements: lead.requirements.map { |req| req.merge(requirement: updated_ranges.fetch(lead.name)) },
+        previous_requirements: lead.requirements,
+        package_manager: lead.package_manager
+      )
+    end
+
+    let(:change) { test_instance.compile_all_dependency_changes_for(group) }
+    let(:files) { change.updated_dependency_files.to_h { |file| [file.name, JSON.parse(file.content)] } }
+
+    def ignore_conditions
+      []
+    end
+
+    def vitest_range
+      files.fetch("package.json").dig("devDependencies", "vitest")
+    end
+
+    def vitest_update
+      having_attributes(name: "vitest", previous_version: "3.0.6", version: "3.0.7")
+    end
+
+    def npm_files(requirements, version)
+      packages = {
+        "" => { "devDependencies" => requirements },
+        "node_modules/@vitest/coverage-v8" => { "version" => version, "peerDependencies" => { "vitest" => version } },
+        "node_modules/vitest" => { "version" => version }
+      }
+
+      manifest = { "name" => "peer-update", "devDependencies" => requirements }
+      workspace_files = []
+      if workspace_version
+        manifest["workspaces"] = ["packages/web"]
+        workspace = { "name" => "web", "devDependencies" => { "vitest" => "^#{workspace_version}" } }
+        packages["packages/web"] = workspace
+        packages["packages/web/node_modules/vitest"] = { "version" => workspace_version }
+        workspace_files << json_file("packages/web/package.json", workspace)
+      end
+      packages["node_modules/other/node_modules/vitest"] = { "version" => nested_version } if nested_version
+      [
+        json_file("package.json", manifest),
+        json_file("package-lock.json", { "name" => "peer-update", "lockfileVersion" => 3, "packages" => packages }),
+        *workspace_files
+      ]
+    end
+
+    def json_file(name, content)
+      Dependabot::DependencyFile.new(name: name, content: JSON.pretty_generate(content))
+    end
+
+    before do
+      allow(test_instance).to receive(:dependency_file_parser).and_call_original
+      allow(test_instance).to receive(:compile_updates_for)
+        .with(having_attributes(name: lead.name), anything, group).and_return([lead_update])
+      allow(test_instance).to receive(:create_change_for).and_call_original
+      allow(test_instance).to receive(:create_change_for)
+        .with(lead_update, [lead_update], anything, group)
+        .and_return(Dependabot::DependencyChange.new(
+                      job: job,
+                      updated_dependencies: [lead_update],
+                      updated_dependency_files: lead_updated_files
+                    ))
+      allow(Dependabot::NpmAndYarn::FileUpdater::NpmLockfileUpdater).to receive(:new).and_wrap_original do |new, **args|
+        new.call(**args).tap do |updater|
+          allow(updater).to receive(:run_npm_install_lockfile_only) do
+            lockfile = JSON.parse(File.read("package-lock.json"))
+            lockfile.fetch("packages").fetch("")["devDependencies"] = JSON.parse(File.read("package.json"))
+                                                                          .fetch("devDependencies")
+            File.write("package-lock.json", JSON.pretty_generate(lockfile))
+            ""
+          end
+        end
+      end
+    end
+
+    context "with mixed workspace versions" do
+      let(:workspace_version) { "4.0.0" }
+
+      it "preserves each workspace's range" do
+        expect(vitest_range).to eq("^3.0.6")
+        expect(files.fetch("packages/web/package.json").dig("devDependencies", "vitest")).to eq("^4.0.0")
+      end
+    end
+
+    context "with a nested transitive copy at another version" do
+      let(:nested_version) { "2.0.0" }
+
+      it "bumps the peer's existing range" do
+        expect(vitest_range).to eq("^3.0.7")
+      end
+    end
+
+    context "when the peer's update type is ignored" do
+      def ignore_conditions
+        [{ "dependency-name" => "vitest", "update-types" => ["version-update:semver-patch"] }]
+      end
+
+      it "still records the peer's incidental update without bumping its range" do
+        expect(vitest_range).to eq("^3.0.6")
+        expect(change.updated_dependencies).to include(vitest_update)
+      end
+    end
+
+    context "when bumping the peer's range raises" do
+      before do
+        allow(Dependabot::NpmAndYarn::UpdateChecker::RequirementsUpdater).to receive(:new).and_raise(StandardError)
+      end
+
+      it "still records the peer's incidental update" do
+        expect(vitest_range).to eq("^3.0.6")
+        expect(change.updated_dependencies).to include(vitest_update)
+      end
+    end
+
+    context "with the default strategy for an app" do
+      let(:strategy) { nil }
+
+      it "bumps the peer's existing range" do
+        expect(vitest_range).to eq("^3.0.7")
+      end
+    end
+
+    context "with the default strategy for a library" do
+      let(:strategy) { nil }
+      let(:dependency_files) { super() + [json_file("lerna.json", {})] }
+
+      it "preserves the peer's existing range" do
+        expect(vitest_range).to eq("^3.0.6")
+      end
+    end
+
+    it "bumps both manifest ranges when the first update also moves its peer in the lockfile" do
+      expected = ranges.transform_values { "^3.0.7" }
+      expect(files.fetch("package.json").fetch("devDependencies")).to eq(expected)
+      expect(files.fetch("package-lock.json").dig("packages", "", "devDependencies")).to eq(expected)
+      expect(files.fetch("package-lock.json").dig("packages", "node_modules/vitest", "version")).to eq("3.0.7")
+      expect(change.updated_dependencies).to include(vitest_update)
+    end
+
+    context "when the versioning strategy is increase-if-necessary" do
+      let(:strategy) { "bump_versions_if_necessary" }
+
+      it "preserves the peer's existing range" do
+        expect(vitest_range).to eq("^3.0.6")
       end
     end
   end
