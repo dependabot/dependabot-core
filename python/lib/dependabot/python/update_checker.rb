@@ -193,13 +193,19 @@ module Dependabot
 
       sig { override.returns(T::Boolean) }
       def latest_version_resolvable_with_full_unlock?
-        # Full unlock checks aren't implemented for Python (yet)
-        false
+        updated_dependencies_after_full_unlock.any?
       end
 
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def updated_dependencies_after_full_unlock
-        raise NotImplementedError
+        group = dependency_group
+        ignores = options[:pip_peer_ignores]
+        return [] unless group && ignores && resolver_type == :requirements && !git_dependency?
+
+        @updated_dependencies_after_full_unlock ||= T.let(
+          pip_version_resolver.grouped_updates(group, T.cast(ignores, PipVersionResolver::PeerIgnores)),
+          T.nilable(T::Array[Dependabot::Dependency])
+        )
       end
 
       sig { returns(T.nilable(Gem::Version)) }

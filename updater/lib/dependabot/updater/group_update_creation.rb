@@ -5,6 +5,7 @@ require "sorbet-runtime"
 
 require "dependabot/dependency_change_builder"
 require "dependabot/updater/dependency_group_change_batch"
+require "dependabot/updater/group_dependency_selector"
 require "dependabot/updater/semver_grouping_rules"
 require "dependabot/workspace"
 require "dependabot/updater/security_update_helpers"
@@ -171,7 +172,7 @@ module Dependabot
           original_dependency = original_dependencies.find { |d| d.name == dependency.name }
           updated_dependency = deduce_updated_dependency(dependency, original_dependency)
           unless updated_dependency.nil?
-            group_changes.add_updated_dependency(updated_dependency)
+            record_incidental_update(group_changes, updated_dependency)
             next
           end
 
@@ -548,9 +549,13 @@ module Dependabot
           return []
         end
 
-        checker.updated_dependencies(
+        updates = checker.updated_dependencies(
           requirements_to_unlock: requirements_to_unlock
         )
+        return updates if group_allows_updates?(updates, group)
+
+        note_security_update_not_possible(dependency, checker, group)
+        []
       rescue Dependabot::InconsistentRegistryResponse => e
         dependency_snapshot.add_handled_dependencies(dependency.name)
         error_handler.log_dependency_error(
@@ -620,8 +625,36 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: job.experiments
+          options: group_checker_options
         )
+      end
+
+      sig { returns(T::Hash[Symbol, T.anything]) }
+      def group_checker_options
+        return job.experiments unless job.package_manager == "pip"
+
+        ignores = T.let(
+          ->(peer) { job.ignore_conditions_for(peer) },
+          T.proc.params(peer: Dependabot::Dependency).returns(T::Array[String])
+        )
+        job.experiments.merge(pip_peer_ignores: ignores)
+      end
+
+      sig { params(updates: T::Array[Dependency], group: DependencyGroup).returns(T::Boolean) }
+      def group_allows_updates?(updates, group)
+        return true unless job.package_manager == "pip" && updates.size > 1
+
+        selector = GroupDependencySelector.new(group: group, dependency_snapshot: dependency_snapshot)
+        updates.all? { |dep| selector.eligible_group_update?(dep, job) }
+      end
+
+      sig { params(batch: DependencyGroupChangeBatch, dep: Dependency).void }
+      def record_incidental_update(batch, dep)
+        return if job.package_manager == "pip" && batch.updated_dependencies.any? do |existing|
+          existing.name == dep.name && existing.version == dep.version
+        end
+
+        batch.add_updated_dependency(dep)
       end
 
       sig { params(dependency: Dependabot::Dependency).void }

@@ -9,6 +9,7 @@ require "excon"
 require "dependabot/registry_client"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
+require "dependabot/python/native_helpers"
 require "dependabot/python/package/package_registry_finder"
 require "dependabot/python/update_checker"
 require "dependabot/python/update_checker/latest_version_finder"
@@ -24,6 +25,9 @@ module Dependabot
       # rubocop:disable-next Metrics/ClassLength
       class PipVersionResolver
         extend T::Sig
+
+        Plan = T.type_alias { T::Hash[String, [String, String]] }
+        PeerIgnores = T.type_alias { T.proc.params(dep: Dependabot::Dependency).returns(T::Array[String]) }
 
         sig do
           params(
@@ -68,10 +72,7 @@ module Dependabot
         sig { returns(T.nilable(Dependabot::Version)) }
         def latest_resolvable_version
           candidate = latest_version_finder.latest_version(language_version: language_version_manager.python_version)
-          return candidate if candidate.nil?
-          return candidate if compatible_with_pinned_pyproject_dependencies?(candidate)
-
-          nil
+          standalone_candidate(candidate, security: false) if candidate
         end
 
         sig { returns(T.nilable(Dependabot::Version)) }
@@ -84,13 +85,143 @@ module Dependabot
         def lowest_resolvable_security_fix_version
           candidate = latest_version_finder
                       .lowest_security_fix_version(language_version: language_version_manager.python_version)
-          return candidate if candidate.nil?
-          return candidate if compatible_with_pinned_pyproject_dependencies?(candidate)
+          standalone_candidate(candidate, security: true) if candidate
+        end
 
-          nil
+        sig { params(group: Dependabot::DependencyGroup, ignored: PeerIgnores).returns(T::Array[Dependency]) }
+        def grouped_updates(group, ignored)
+          return [] if annotated_constraints.empty?
+
+          security = security_advisories.any? { |adv| adv.vulnerable?(T.must(dependency.numeric_version)) }
+          eligible_candidates(security: security).each do |version|
+            next unless compatible_with_pinned_pyproject_dependencies?(version)
+
+            plan = constraint_plan(version)
+            next unless plan&.any?
+
+            peers = planned_peers(plan, group, ignored)
+            lead = update_pin(dependency, version.to_s)
+            return [lead, *peers] if lead && peers.size == plan.size
+          end
+          []
         end
 
         private
+
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        def annotated_constraints
+          return [] unless dependency.package_manager == "pip" && dependency.numeric_version
+          return [] unless constraints_dependency?
+
+          files = applicable_constraint_files
+          files.any? { |file| file.content.to_s.match?(/#\s+via\b/) } ? files : []
+        end
+
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        def applicable_constraint_files
+          paths = requirement_files_for_dependency
+          related = dependency_files.select do |file|
+            requirements_manifest_file?(file) && requirement_constraints_from_file(file).intersect?(paths)
+          end
+          paths += related.flat_map { |file| requirement_constraints_from_file(file) }
+          dependency_files.select do |file|
+            paths.include?(normalize_path(file.name)) && file.name.end_with?(".txt")
+          end
+        end
+
+        sig { params(version: Dependabot::Version, security: T::Boolean).returns(T.nilable(Dependabot::Version)) }
+        def standalone_candidate(version, security:)
+          if annotated_constraints.empty?
+            return version if compatible_with_pinned_pyproject_dependencies?(version)
+
+            return nil
+          end
+
+          eligible_candidates(security: security).find do |candidate|
+            compatible_with_pinned_pyproject_dependencies?(candidate) && constraint_plan(candidate) == {}
+          end
+        end
+
+        sig { params(security: T::Boolean).returns(T::Array[Dependabot::Version]) }
+        def eligible_candidates(security:)
+          current = T.must(dependency.numeric_version)
+          releases = latest_version_finder.eligible_releases(language_version: language_version_manager.python_version)
+          versions = (releases || []).map(&:version).uniq.select { |version| version > current }.sort
+          versions.reject! { |version| security_advisories.any? { |adv| adv.vulnerable?(version) } } if security
+          # Bound native resolver work for projects with long release histories.
+          (security ? versions : versions.reverse).first(5)
+        end
+
+        sig { params(version: Dependabot::Version).returns(T.nilable(Plan)) }
+        def constraint_plan(version)
+          @plans ||= T.let({}, T.nilable(T::Hash[String, T.nilable(Plan)]))
+          key = version.to_s
+          return @plans[key] if @plans.key?(key)
+
+          python = python_requirement_parser.user_specified_requirements.find { |v| v.match?(/\A\d+\.\d+\.\d+\z/) }
+          indexes = Package::PackageRegistryFinder.new(
+            dependency_files: dependency_files, credentials: credentials, dependency: dependency
+          ).registry_urls
+          result = SharedHelpers.run_helper_subprocess(
+            command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
+            function: "resolve_constraint_edges",
+            args: [annotated_constraints.map(&:content), dependency.name, key, indexes,
+                   python || language_version_manager.python_version]
+          )
+          @plans[key] = T.cast(result, T.nilable(Plan))
+        end
+
+        sig { params(plan: Plan, group: Dependabot::DependencyGroup, ignored: PeerIgnores).returns(T::Array[Dependency]) }
+        def planned_peers(plan, group, ignored)
+          plan.filter_map do |name, (old, required)|
+            peer = group.dependencies.find { |dep| NameNormaliser.normalise(dep.name) == name && dep.version == old }
+            next unless peer && eligible_peer?(peer, required, ignored.call(peer))
+
+            update_pin(peer, required)
+          end
+        end
+
+        sig { params(peer: Dependency, version: String, ignored: T::Array[String]).returns(T::Boolean) }
+        def eligible_peer?(peer, version, ignored)
+          finder = LatestVersionFinder.new(
+            dependency: peer,
+            dependency_files: dependency_files,
+            credentials: credentials,
+            ignored_versions: ignored,
+            cooldown_options: @update_cooldown,
+            security_advisories: []
+          )
+          releases = finder.eligible_releases(language_version: language_version_manager.python_version)
+          (releases || []).any? { |release| release.version.to_s == version }
+        end
+
+        sig { params(dep: Dependency, version: String).returns(T.nilable(Dependency)) }
+        def update_pin(dep, version)
+          files = annotated_constraints.map(&:name)
+          old = Regexp.escape(T.must(dep.version))
+          exact = /(?<![=])(?<op>===?\s*)#{old}(?=\s*(?:,|\z))/
+          requirements = dep.requirements.map do |req|
+            value = req.requirement_string
+            next req unless value
+            return nil unless files.include?(req.file) && value.match?(exact) && !req.source
+
+            replacement = value.sub(exact, "\\k<op>#{version}")
+            return nil unless Python::Requirement.new(replacement).satisfied_by?(Python::Version.new(version))
+
+            DependencyRequirement.create(req.merge(requirement: replacement))
+          end
+          return if requirements == dep.requirements
+
+          Dependency.new(
+            name: dep.name,
+            version: version,
+            previous_version: dep.version,
+            requirements: requirements,
+            previous_requirements: dep.requirements,
+            package_manager: dep.package_manager,
+            metadata: dep.metadata
+          )
+        end
 
         sig { returns(Dependabot::Dependency) }
         attr_reader :dependency

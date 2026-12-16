@@ -127,6 +127,15 @@ module Dependabot
         log_dependency_drift(dependency_drift)
       end
 
+      sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
+      def eligible_group_update?(dep, job)
+        directory = job.source.directory || "."
+        types = group.update_types || []
+        group_contains_dependency?(dep, directory) && allowed_by_config?(dep, job) &&
+          !dependency_belongs_to_more_specific_group?(dep, directory) &&
+          (types.empty? || types.include?(update_type_for_dependency(dep)))
+      end
+
       private
 
       sig { params(changes_by_dir: T::Array[Dependabot::DependencyChange]).returns(T::Array[Dependabot::Dependency]) }

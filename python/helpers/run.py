@@ -8,7 +8,10 @@ if __name__ == "__main__":
 
     # TODO Python 3.10 added native switch statements, so switch this if/elif
     # to that once we drop support for 3.9.
-    if args["function"] == "parse_requirements":
+    if args["function"] == "resolve_constraint_edges":
+        from lib.constraint_edges import resolve
+        print(json.dumps({"result": resolve(*args["args"])}))
+    elif args["function"] == "parse_requirements":
         print(parser.parse_requirements(*args["args"]))
     elif args["function"] == "parse_setup":
         print(parser.parse_setup(args["args"][0]))

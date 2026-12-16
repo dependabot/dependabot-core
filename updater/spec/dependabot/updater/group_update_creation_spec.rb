@@ -880,7 +880,18 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
-  describe "#compile_updates_for blocked versions ignored metric" do
+  it "does not record a pip companion again after reparsing the updated constraints" do
+    allow(job).to receive(:package_manager).and_return("pip")
+    batch = instance_double(Dependabot::Updater::DependencyGroupChangeBatch, updated_dependencies: dependencies)
+    allow(batch).to receive(:add_updated_dependency)
+
+    reparsed = instance_double(Dependabot::Dependency, name: "dep2", version: "2.0.0")
+    test_instance.send(:record_incidental_update, batch, reparsed)
+
+    expect(batch).not_to have_received(:add_updated_dependency)
+  end
+
+  describe "#compile_updates_for" do
     let(:dependency) { dependencies.first }
     let(:group) do
       instance_double(
@@ -909,6 +920,16 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       )
       allow(job).to receive(:package_manager).and_return("bundler")
       allow(checker).to receive(:up_to_date?).and_return(true)
+    end
+
+    it "reports a blocked security update instead of applying half of a pip pair" do
+      allow(job).to receive(:package_manager).and_return("pip")
+      allow(checker).to receive_messages(up_to_date?: false, updated_dependencies: dependencies)
+      allow(group).to receive_messages(update_types: [], contains?: false)
+      allow(test_instance).to receive_messages(requirements_to_unlock: :all, note_security_update_not_possible: nil)
+
+      expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to be_empty
+      expect(test_instance).to have_received(:note_security_update_not_possible).with(dependency, checker, group)
     end
 
     context "when the dependency has an active GitHub Security block" do
