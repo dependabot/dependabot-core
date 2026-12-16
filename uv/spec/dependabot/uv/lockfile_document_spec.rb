@@ -232,6 +232,35 @@ RSpec.describe Dependabot::Uv::LockfileDocument do
       end
     end
 
+    context "when a development dependency requests an extra after a plain reference" do
+      let(:content) do
+        <<~TOML
+          [[package]]
+          name = "project"
+          version = "0.1.0"
+          source = { virtual = "." }
+          dev-dependencies = { dev = [
+            { name = "requests", extra = ["socks"] },
+            { name = "requests" },
+          ] }
+
+          [[package]]
+          name = "requests"
+          version = "2.32.3"
+          [package.optional-dependencies]
+          socks = [{ name = "pysocks" }]
+
+          [[package]]
+          name = "pysocks"
+          version = "1.7.1"
+        TOML
+      end
+
+      it "re-expands the package when a new extra is discovered" do
+        expect(document.development_dependency_names).to include("pysocks")
+      end
+    end
+
     context "when dependency names need PEP 503 normalization" do
       let(:content) do
         <<~TOML
