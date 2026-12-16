@@ -113,7 +113,11 @@ module Dependabot
           def graph_dependency_names
             return [] unless @data.is_a?(Hash)
 
-            object_value(object.fetch("dependencies", {}), "#{@context}.dependencies").keys
+            names = object_value(object.fetch("dependencies", {}), "#{@context}.dependencies").keys
+            optional = object["optionalDependencies"]
+            return names if optional.nil?
+
+            (names + object_value(optional, "#{@context}.optionalDependencies").keys).uniq
           end
 
           sig { returns(T::Boolean) }

@@ -21,7 +21,7 @@ module Dependabot
 
           parsed.each_with_object({}) do |(req, details), rels|
             version = details.version
-            children = details.dependencies
+            children = details.dependencies.merge(details.optional_dependencies || {})
 
             next if children.empty?
 

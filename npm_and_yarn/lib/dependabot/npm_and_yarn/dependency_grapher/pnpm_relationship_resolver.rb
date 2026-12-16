@@ -31,9 +31,9 @@ module Dependabot
 
             # Keys are "/name@version" (v6) or "name@version" (v9)
             name_version = key.sub(%r{^/}, "")
-            children = details.fetch("dependencies", {})
+            children = children_for(details)
 
-            next if children.nil? || children.empty?
+            next if children.empty?
 
             # Strip any pnpm suffix metadata (e.g., parenthesized peer dep info)
             name_version = name_version.sub(/\(.*\)$/, "")
@@ -49,6 +49,16 @@ module Dependabot
 
             rels[name_version] ||= []
             rels[name_version].concat(resolved_children).uniq!
+          end
+        end
+
+        private
+
+        sig { params(details: T::Hash[Object, Object]).returns(T::Hash[Object, Object]) }
+        def children_for(details)
+          %w(dependencies optionalDependencies).each_with_object({}) do |field, merged|
+            entries = details[field]
+            merged.merge!(entries) if entries.is_a?(Hash)
           end
         end
       end
