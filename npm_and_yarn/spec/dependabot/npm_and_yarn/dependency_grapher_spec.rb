@@ -175,6 +175,11 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
         expect(fetch_factory.package_url).to eq("pkg:npm/fetch-factory@0.0.1")
         expect(fetch_factory.direct).to be(true)
         expect(fetch_factory.runtime).to be(true)
+        expect(fetch_factory.dependencies).to contain_exactly(
+          "pkg:npm/es6-promise@3.3.1",
+          "pkg:npm/isomorphic-fetch@2.2.1",
+          "pkg:npm/lodash@3.10.1"
+        )
       end
 
       it "includes non-aliased dependencies normally" do
@@ -1243,6 +1248,66 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
         expect(is_number.metadata).to eq(
           "source_url" => "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"
         )
+      end
+
+      context "with an npm aliased dependency" do
+        let(:dependency_files) { project_dependency_files("grapher/npm_with_alias") }
+
+        it "includes source_url metadata for the dealiased package" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0").metadata).to eq(
+            "source_url" => "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"
+          )
+        end
+      end
+
+      context "with a yarn aliased dependency" do
+        let(:dependency_files) { project_dependency_files("grapher/yarn_with_alias") }
+
+        it "uses the lockfile resolved source_url for the dealiased package" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/fetch-factory@0.0.1").metadata).to eq(
+            "source_url" => "https://registry.yarnpkg.com/fetch-factory/-/fetch-factory-0.0.1.tgz"
+          )
+        end
+      end
+
+      context "with a pnpm aliased dependency and custom tarball URL" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"npm:real-pkg@1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-lock.yaml",
+              content: <<~YAML
+                lockfileVersion: '9.0'
+                importers:
+                  .:
+                    dependencies:
+                      my-pkg:
+                        specifier: npm:real-pkg@1.0.0
+                        version: real-pkg@1.0.0
+                packages:
+                  real-pkg@1.0.0:
+                    resolution: {integrity: sha512-abc, tarball: https://private.registry.test/real-pkg/-/real-pkg-1.0.0.tgz}
+                snapshots:
+                  real-pkg@1.0.0: {}
+              YAML
+            )
+          ]
+        end
+
+        it "uses the lockfile resolved tarball source_url for the dealiased package" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/real-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://private.registry.test/real-pkg/-/real-pkg-1.0.0.tgz"
+          )
+        end
       end
 
       context "with a yarn lockfile" do

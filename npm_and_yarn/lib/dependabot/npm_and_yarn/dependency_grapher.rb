@@ -345,7 +345,7 @@ module Dependabot
       sig { returns(T::Hash[String, String]) }
       def package_source_urls
         @package_source_urls ||= T.let(
-          FileParser::LockfileParser.new(dependency_files: dependency_files).source_urls,
+          FileParser::LockfileParser.new(dependency_files: dependency_files, dealias_packages: true).source_urls,
           T.nilable(T::Hash[String, String])
         )
       rescue StandardError => e

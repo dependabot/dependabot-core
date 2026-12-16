@@ -44,7 +44,7 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 # Ports Ubuntu archive is the only mirror with arm64 support
 Types: deb
 URIs: http://ports.ubuntu.com/
-Suites: ${release} ${release}-updates ${release}-backports
+Suites: ${release} ${release}-updates ${release}-backports ${release}-security
 Components: main universe restricted multiverse
 Architectures: arm64
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
