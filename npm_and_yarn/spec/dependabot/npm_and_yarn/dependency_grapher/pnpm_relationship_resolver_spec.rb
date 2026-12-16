@@ -30,11 +30,13 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::PnpmRelationshipResolv
             child: 2.0.0(react@18.2.0)
           optionalDependencies:
             opt-child: 3.1.0(react@18.2.0)
+            aliased-opt: real-opt@4.0.0
             absent-opt: 9.9.9
         '@esbuild/darwin-arm64@0.28.2': {}
         '@esbuild/linux-x64@0.28.2': {}
         child@2.0.0(react@18.2.0): {}
         opt-child@3.1.0(react@18.2.0): {}
+        real-opt@4.0.0: {}
     YAML
   end
   # rubocop:enable RSpec/ScatteredLet
@@ -42,7 +44,7 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::PnpmRelationshipResolv
   it "resolves present optionalDependencies, skips absent targets, and strips peer metadata" do
     expect(relationships).to eq(
       "esbuild@0.28.2" => %w(@esbuild/darwin-arm64@0.28.2 @esbuild/linux-x64@0.28.2),
-      "parent@1.0.0" => %w(child@2.0.0 opt-child@3.1.0)
+      "parent@1.0.0" => %w(child@2.0.0 opt-child@3.1.0 real-opt@4.0.0)
     )
   end
 
