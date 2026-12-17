@@ -2026,6 +2026,45 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
       end
     end
 
+    context "when the previous requirement is unknown" do
+      let(:content) do
+        <<~TOML
+          [build-system]
+          build-backend = "scikit_build_core.build"
+          requires = ["scikit-build-core==1.1.2"]
+        TOML
+      end
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "scikit-build-core",
+          version: "1.2.0",
+          requirements: [{
+            file: "pyproject.toml",
+            requirement: "==1.2.0",
+            groups: [],
+            source: nil
+          }],
+          previous_requirements: [{
+            file: "pyproject.toml",
+            requirement: nil,
+            groups: [],
+            source: nil
+          }],
+          previous_version: "1.1.2",
+          package_manager: "uv"
+        )
+      end
+
+      let(:new_req) { { requirement: "==1.2.0" } }
+      let(:old_req) { { requirement: nil } }
+
+      it "updates the requirement without changing the build backend" do
+        expect(replace_dep).to include('build-backend = "scikit_build_core.build"')
+        expect(replace_dep).to include('requires = ["scikit-build-core==1.2.0"]')
+      end
+    end
+
     context "when there are multiple dependencies with the same name" do
       let(:content) do
         <<~TOML
