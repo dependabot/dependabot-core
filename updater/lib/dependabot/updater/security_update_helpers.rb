@@ -96,12 +96,17 @@ module Dependabot
           earliest_fixed_version_message(lowest_non_vulnerable_version)
         )
 
-        {
+        error_details = {
           "dependency-name": checker.dependency.name,
           "latest-resolvable-version": latest_allowed_version,
           "lowest-non-vulnerable-version": lowest_non_vulnerable_version,
           "conflicting-dependencies": conflicting_dependencies
         }
+        incompatible_language_requirements = checker.incompatible_language_requirements
+        if incompatible_language_requirements.any?
+          error_details[:"incompatible-language-requirements"] = incompatible_language_requirements
+        end
+        error_details
       end
 
       sig { params(checker: Dependabot::UpdateCheckers::Base).void }

@@ -178,6 +178,11 @@ module Dependabot
         [] # return an empty array for ecosystems that don't support this yet
       end
 
+      sig { overridable.returns(T::Array[String]) }
+      def incompatible_language_requirements
+        []
+      end
+
       sig do
         params(_updated_version: T.any(String, Gem::Version))
           .returns(T.nilable(T.any(String, Gem::Version)))

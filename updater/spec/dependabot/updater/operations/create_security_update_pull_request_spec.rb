@@ -270,6 +270,28 @@ RSpec.describe Dependabot::Updater::Operations::CreateSecurityUpdatePullRequest 
         perform
       end
 
+      context "when fixed versions are incompatible with the language version" do
+        let(:dependency_snapshot) { instance_double(Dependabot::DependencySnapshot) }
+
+        let(:incompatible_language_requirements) do
+          ["soupsieve 4.0 because python requirement >= 3.11.5 is not satisfied by python 3.10.22"]
+        end
+
+        before do
+          allow(stub_update_checker).to receive(:incompatible_language_requirements)
+            .and_return(incompatible_language_requirements)
+        end
+
+        it "includes the incompatible language requirement in the error details" do
+          error_details =
+            create_security_update_pull_request.security_update_not_possible_error_details(stub_update_checker)
+
+          expect(error_details).to include(
+            "incompatible-language-requirements": incompatible_language_requirements
+          )
+        end
+      end
+
       context "without a resolved version" do
         before do
           allow(dependency).to receive(:version).and_return(nil)

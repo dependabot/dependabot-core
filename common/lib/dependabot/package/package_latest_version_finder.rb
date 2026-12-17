@@ -79,6 +79,7 @@ module Dependabot
         @latest_release = T.let(nil, T.nilable(Dependabot::Package::PackageRelease))
         @latest_version_with_no_unlock = T.let(nil, T.nilable(Dependabot::Version))
         @lowest_security_fix_version = T.let(nil, T.nilable(Dependabot::Version))
+        @incompatible_language_requirements = T.let([], T::Array[String])
         @package_details = T.let(nil, T.nilable(Dependabot::Package::PackageDetails))
         cooldown_tracker = CooldownDateTracker.new(dependency: dependency, ignored_versions: ignored_versions)
         @cooldown_tracker = T.let(cooldown_tracker, CooldownDateTracker)
@@ -127,6 +128,11 @@ module Dependabot
       sig { returns(T.nilable(T::Array[Dependabot::Package::PackageRelease])) }
       def available_versions
         package_details&.releases
+      end
+
+      sig { returns(T::Array[String]) }
+      def incompatible_language_requirements
+        @incompatible_language_requirements.dup
       end
 
       protected
@@ -213,11 +219,12 @@ module Dependabot
       sig do
         params(
           releases: T::Array[Dependabot::Package::PackageRelease],
-          language_version: T.nilable(T.any(String, Dependabot::Version))
+          language_version: T.nilable(T.any(String, Dependabot::Version)),
+          record_incompatible: T::Boolean
         )
           .returns(T::Array[Dependabot::Package::PackageRelease])
       end
-      def filter_unsupported_versions(releases, language_version)
+      def filter_unsupported_versions(releases, language_version, record_incompatible: false)
         filtered = releases.filter_map do |release|
           language = release.language
           next release unless language_version && language
@@ -226,11 +233,20 @@ module Dependabot
           next release unless language_requirement
 
           unless language_requirement.satisfied_by?(language_version)
+            message = "#{dependency.name} #{release.version} because " \
+                      "#{language.name} requirement #{language_requirement} is not satisfied by " \
+                      "#{language.name} #{language_version}"
             Dependabot.logger.info(
-              "Filtered out #{dependency.name} #{release.version} because " \
-              "#{language.name} requirement #{language_requirement} is not satisfied by " \
-              "#{language.name} #{language_version}"
+              "Filtered out #{message}"
             )
+            if record_incompatible
+              non_vulnerable_release = Dependabot::UpdateCheckers::VersionFilters
+                                       .filter_vulnerable_versions([release], security_advisories)
+                                       .any?
+              if non_vulnerable_release && !@incompatible_language_requirements.include?(message)
+                @incompatible_language_requirements << message
+              end
+            end
             next
           end
 
@@ -416,7 +432,7 @@ module Dependabot
         return unless releases
 
         releases = filter_yanked_versions(releases)
-        releases = filter_unsupported_versions(releases, language_version)
+        releases = filter_unsupported_versions(releases, language_version, record_incompatible: true)
         # versions = filter_prerelease_versions(versions)
         releases = Dependabot::UpdateCheckers::VersionFilters
                    .filter_vulnerable_versions(

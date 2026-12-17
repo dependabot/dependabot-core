@@ -81,6 +81,30 @@ RSpec.describe Dependabot::Uv::UpdateChecker do
 
   it_behaves_like "an update checker"
 
+  describe "#incompatible_language_requirements" do
+    let(:dependency_requirements) { [] }
+    let(:dependency_files) do
+      [Dependabot::DependencyFile.new(name: "uv.lock", content: "")]
+    end
+    let(:incompatible_requirements) do
+      ["soupsieve 4.0 because python requirement >= 3.11.5 is not satisfied by python 3.10.22"]
+    end
+    let(:lock_file_resolver) do
+      instance_double(
+        Dependabot::Uv::UpdateChecker::LockFileResolver,
+        incompatible_language_requirements: incompatible_requirements
+      )
+    end
+
+    before do
+      allow(Dependabot::Uv::UpdateChecker::LockFileResolver).to receive(:new).and_return(lock_file_resolver)
+    end
+
+    it "returns the lock file resolver's incompatible requirements" do
+      expect(checker.incompatible_language_requirements).to eq(incompatible_requirements)
+    end
+  end
+
   describe "#requirements_update_strategy" do
     subject(:strategy) { checker.requirements_update_strategy }
 

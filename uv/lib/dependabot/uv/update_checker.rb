@@ -53,6 +53,13 @@ module Dependabot
         vulnerable? ? lowest_resolvable_security_fix_version : latest_resolvable_version
       end
 
+      sig { override.returns(T::Array[String]) }
+      def incompatible_language_requirements
+        return [] unless resolver_type == :lock_file
+
+        lock_file_resolver.incompatible_language_requirements
+      end
+
       private
 
       sig { override.returns(T.nilable(Gem::Version)) }

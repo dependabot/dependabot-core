@@ -519,6 +519,17 @@ RSpec.describe Dependabot::Uv::UpdateChecker::LockFileResolver do
 
           expect(resolver.lowest_resolvable_security_fix_version).to be_nil
         end
+
+        it "exposes the incompatible language requirements for error reporting" do
+          requirements = [
+            "soupsieve 4.0 because python requirement >= 3.11.5 is not satisfied by python 3.11.0"
+          ]
+          allow(latest_version_finder).to receive(:incompatible_language_requirements).and_return(requirements)
+
+          resolver.lowest_resolvable_security_fix_version
+
+          expect(resolver.incompatible_language_requirements).to eq(requirements)
+        end
       end
     end
 

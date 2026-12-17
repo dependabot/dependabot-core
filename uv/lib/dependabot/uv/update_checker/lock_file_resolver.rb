@@ -91,6 +91,11 @@ module Dependabot
           Uv::Version.new(fix_version.to_s)
         end
 
+        sig { returns(T::Array[String]) }
+        def incompatible_language_requirements
+          latest_version_finder.incompatible_language_requirements
+        end
+
         private
 
         sig { returns(Dependabot::Dependency) }

@@ -435,6 +435,35 @@ RSpec.describe Dependabot::Package::PackageLatestVersionFinder do
 
       it { is_expected.to be_nil }
     end
+
+    context "when fixed versions require a newer language version" do
+      let(:available_releases) do
+        [
+          {
+            version: "6.0.0",
+            language: {
+              name: "python",
+              requirement: ">= 3.12.0"
+            }
+          },
+          {
+            version: "7.0.0",
+            language: {
+              name: "python",
+              requirement: ">= 3.11.5"
+            }
+          }
+        ]
+      end
+
+      it "exposes only the incompatible requirements for fixed versions" do
+        finder.lowest_security_fix_version(language_version: TestVersion.new("3.10.22"))
+
+        expect(finder.incompatible_language_requirements).to eq(
+          ["rails 7.0.0 because python requirement >= 3.11.5 is not satisfied by python 3.10.22"]
+        )
+      end
+    end
   end
 
   describe "version filtering" do
