@@ -239,14 +239,7 @@ module Dependabot
             Dependabot.logger.info(
               "Filtered out #{message}"
             )
-            if record_incompatible
-              non_vulnerable_release = Dependabot::UpdateCheckers::VersionFilters
-                                       .filter_vulnerable_versions([release], security_advisories)
-                                       .any?
-              if non_vulnerable_release && !@incompatible_language_requirements.include?(message)
-                @incompatible_language_requirements << message
-              end
-            end
+            record_incompatible_release(release, message) if record_incompatible
             next
           end
 
@@ -257,6 +250,18 @@ module Dependabot
           Dependabot.logger.info("Filtered out #{delta} unsupported Language #{language_version} versions")
         end
         filtered
+      end
+
+      sig { params(release: Dependabot::Package::PackageRelease, message: String).void }
+      def record_incompatible_release(release, message)
+        return if @incompatible_language_requirements.include?(message)
+        return if filter_lower_versions([release]).empty?
+        return if ignore_requirements.any? { |requirement| requirement.satisfied_by?(release.version) }
+        return if Dependabot::UpdateCheckers::VersionFilters.filter_vulnerable_versions(
+          [release], security_advisories
+        ).empty?
+
+        @incompatible_language_requirements << message
       end
 
       sig do
