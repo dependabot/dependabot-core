@@ -149,7 +149,7 @@ module Dependabot
           nothing_to_rewrite = T.let(false, T::Boolean)
 
           T.must(dependency).requirements.zip(T.must(T.must(dependency).previous_requirements)).each do |new_r, old_r|
-            next unless new_r.file == file.name && T.must(old_r).file == file.name
+            next unless requirement_changed_in_file?(new_r, T.must(old_r), file)
 
             rewritten = rewrite_requirement(updated_content, new_r, T.must(old_r))
             nothing_to_rewrite = true if rewritten.nil?
@@ -768,6 +768,20 @@ module Dependabot
             dep.requirements.any? { |r| r.file == file.name } &&
               requirement_changed?(file, dep)
           end
+        end
+
+        # An unchanged requirement has nothing to rewrite. Running it through replace_dep would find no
+        # match for its old string and fall back to rewriting the first string that merely normalises
+        # to the package name, such as a `build-backend` value like "scikit_build_core.build".
+        sig do
+          params(
+            new_r: Dependabot::DependencyRequirement,
+            old_r: Dependabot::DependencyRequirement,
+            file: Dependabot::DependencyFile
+          ).returns(T::Boolean)
+        end
+        def requirement_changed_in_file?(new_r, old_r, file)
+          new_r.file == file.name && old_r.file == file.name && new_r != old_r
         end
 
         sig do
