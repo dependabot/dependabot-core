@@ -447,7 +447,7 @@ module Dependabot
             override_contents = "terraform {\n  required_providers {\n    #{local_name} = { " \
                                 "source = #{provider_source.dump}, " \
                                 "version = #{('= ' + T.must(dependency.version)).dump} }\n  }\n}\n"
-            File.open(override_filename(override_files.max), File::WRONLY | File::CREAT | File::EXCL) do |file|
+            File.open(override_filename(override_files.max), "wx") do |file|
               override_path = file.path
               file.write(override_contents)
             end
