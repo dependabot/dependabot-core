@@ -116,7 +116,21 @@ module Dependabot
           return unless candidate && current && candidate > current
 
           companion = required_companion(candidate)
-          [candidate.to_s, companion] if companion && compatible_pair?(candidate, companion)
+          [candidate.to_s, companion] if companion
+        end
+
+        sig do
+          params(updates: T::Array[Dependabot::Dependency], pyprojects: T::Array[Dependabot::DependencyFile])
+            .returns(T::Boolean)
+        end
+        def compatible_coupled_updates?(updates, pyprojects)
+          return false if pyproject_scope_ambiguous_for_constraints?
+
+          names = updates.map(&:name)
+          pins = constraints_pins.reject { |pin| names.include?(pin.first) }
+          pins.concat(updates.map { |update| [update.name, T.must(update.version)] })
+          pyproject_pins = pinned_pyproject_dependencies(updated_files: pyprojects)
+          updates.all? { |update| pair_member_compatible?(update, pins, pyproject_pins) }
         end
 
         sig { params(version: String).returns(T::Boolean) }
@@ -133,7 +147,7 @@ module Dependabot
         sig { params(candidate: Dependabot::Version).returns(T.nilable(Pin)) }
         def required_companion(candidate)
           conflicts = conflicting_pins(dependency.name, candidate, constraints_pins)
-          return unless conflicts.one?
+          return unless conflicts&.one?
 
           name, requirement = T.must(conflicts.first)
           version = exact_version(requirement)
@@ -200,34 +214,23 @@ module Dependabot
           return true unless dependency.package_manager == "pip"
 
           pins = constraints_pins.reject { |name, _| name == dependency.name }
-          return true if pins.empty?
 
           peers_accept?(dependency.name, candidate, pins, required: false) &&
-            conflicting_pins(dependency.name, candidate, pins + pyproject_pins).empty?
+            conflicting_pins(dependency.name, candidate, pins + pyproject_pins)&.empty? == true
         end
 
-        sig { params(candidate: Dependabot::Version, companion: Pin).returns(T::Boolean) }
-        def compatible_pair?(candidate, companion)
-          return false if pyproject_scope_ambiguous_for_constraints?
-
-          lead = [dependency.name, candidate.to_s]
-          name, version = companion
-          _, status = pin_metadata(name, version)
-          return false unless status == :found
-
-          unchanged = constraints_pins.reject { |peer, _| peer == lead.first || peer == name }
-          pair_member_compatible?(lead, unchanged + [companion]) &&
-            pair_member_compatible?(companion, unchanged + [lead])
+        sig do
+          params(update: Dependabot::Dependency, constraints: T::Array[Pin], pyproject_pins: T::Array[Pin])
+            .returns(T::Boolean)
         end
+        def pair_member_compatible?(update, constraints, pyproject_pins)
+          candidate = T.must(update.numeric_version)
+          name = update.name
+          return false if pyproject_pins.any? { |peer, pin| peer == name && Python::Version.new(pin) != candidate }
 
-        sig { params(pin: Pin, other_pins: T::Array[Pin]).returns(T::Boolean) }
-        def pair_member_compatible?(pin, other_pins)
-          name, version = pin
-          candidate = Python::Version.new(version)
-          pyproject_pins = pinned_pyproject_dependencies
           peers_accept?(name, candidate, pyproject_pins, required: true) &&
-            peers_accept?(name, candidate, other_pins, required: false) &&
-            conflicting_pins(name, candidate, other_pins + pyproject_pins).empty?
+            peers_accept?(name, candidate, constraints, required: false) &&
+            conflicting_pins(name, candidate, constraints + pyproject_pins)&.empty? == true
         end
 
         sig do
@@ -248,11 +251,13 @@ module Dependabot
           end
         end
 
-        sig { params(name: String, candidate: Dependabot::Version, pins: T::Array[Pin]).returns(T::Array[Pin]) }
+        sig { params(name: String, candidate: Dependabot::Version, pins: T::Array[Pin]).returns(T.nilable(T::Array[Pin])) }
         def conflicting_pins(name, candidate, pins)
           return [] if pins.none? { |peer, _| peer != name }
 
-          entries, = pin_metadata(name, candidate.to_s)
+          entries, status = pin_metadata(name, candidate.to_s)
+          return unless status == :found
+
           entries.filter_map do |entry|
             parsed = parse_requirement(entry)
             next unless parsed
@@ -273,16 +278,32 @@ module Dependabot
 
         sig { returns(T::Array[Pin]) }
         def constraints_pins
+          paths = scoped_constraints_paths
           dependency_files.flat_map do |file|
             path = normalize_path(file.name)
-            next [] unless constraints_files.include?(path) ||
-                           (requirement_files_for_dependency.include?(path) &&
-                            File.basename(path).start_with?("constraints"))
+            next [] unless paths.include?(path)
 
             file.content.to_s.gsub(/\\\r?\n/, "").lines.filter_map do |line|
               parse_pin(line.sub(/\s+#.*|\s+--hash[=\s].*/, "").strip)
             end
           end.uniq
+        end
+
+        sig { returns(T::Array[String]) }
+        def scoped_constraints_paths
+          requirements = requirement_files_for_dependency
+          named_constraints = requirements.select { |path| File.basename(path).start_with?("constraints") }
+          pyproject_constraints = relevant_pyproject_files_for_dependency.flat_map do |file|
+            constraints_for_pyproject(file)
+          end
+          manifest_constraints = requirement_constraint_declaration_files.flat_map do |file|
+            paths = requirement_constraints_from_file(file)
+            linked = paths.any? do |path|
+              declared_constraint_matches_requirement_files?(declared_constraint: path, requirement_files: requirements)
+            end
+            linked ? paths : []
+          end
+          named_constraints + pyproject_constraints + manifest_constraints
         end
 
         sig { params(entry: String).returns(T.nilable(Pin)) }
@@ -325,19 +346,17 @@ module Dependabot
           end
         end
 
-        sig { returns(T::Array[[String, String]]) }
-        def pinned_pyproject_dependencies
-          pyprojects = relevant_pyproject_files_for_dependency
-          return [] if pyprojects.empty?
-
-          pyprojects.flat_map do |pyproject|
-            pinned_pyproject_dependencies_for(pyproject)
+        sig { params(updated_files: T::Array[Dependabot::DependencyFile]).returns(T::Array[Pin]) }
+        def pinned_pyproject_dependencies(updated_files: [])
+          relevant_pyproject_files_for_dependency.flat_map do |original|
+            updated = updated_files.find { |file| file.path == original.path }
+            document = if updated
+                         FileParser::PyprojectDocument.from_content(T.must(updated.content))
+                       else
+                         pyproject_document_for(original)
+                       end
+            document.pip_dependency_entries.filter_map { |entry| parse_pin(entry) }
           end.uniq
-        end
-
-        sig { params(pyproject: Dependabot::DependencyFile).returns(T::Array[[String, String]]) }
-        def pinned_pyproject_dependencies_for(pyproject)
-          pyproject_document_for(pyproject).pip_dependency_entries.filter_map { |entry| parse_pin(entry) }
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }

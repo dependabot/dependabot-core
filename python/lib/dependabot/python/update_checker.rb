@@ -9,6 +9,7 @@ require "dependabot/dependency"
 require "dependabot/dependency_requirement"
 require "dependabot/errors"
 require "dependabot/python/file_parser"
+require "dependabot/python/file_updater/requirement_file_updater"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/requirement_parser"
 require "dependabot/python/requirement"
@@ -236,8 +237,35 @@ module Dependabot
         companion_update = pin_update(peer, version)
         return [] unless lead_update && companion_update
 
+        updates = [lead_update, companion_update]
+        return [] unless pip_version_resolver.compatible_coupled_updates?(updates, updated_pyprojects(updates))
+
         companion_update.metadata[:pip_constraint_companion] = true
-        [lead_update, companion_update]
+        updates
+      end
+
+      sig { params(updates: T::Array[Dependabot::Dependency]).returns(T::Array[Dependabot::DependencyFile]) }
+      def updated_pyprojects(updates)
+        files = dependency_files.select { |file| File.basename(file.name) == "pyproject.toml" }
+        return [] if files.empty?
+
+        names = files.map(&:name)
+        projected = updates.map { |update| pyproject_update(update, names) }
+        FileUpdater::RequirementFileUpdater.new(
+          dependencies: projected,
+          dependency_files: files,
+          credentials: credentials
+        ).updated_dependency_files
+      end
+
+      sig { params(update: Dependabot::Dependency, files: T::Array[String]).returns(Dependabot::Dependency) }
+      def pyproject_update(update, files)
+        Dependabot::Dependency.new(
+          name: update.name,
+          requirements: update.requirements.select { |req| files.include?(req.file) },
+          previous_requirements: update.previous_requirements&.select { |req| files.include?(req.file) },
+          package_manager: update.package_manager
+        )
       end
 
       sig { params(peer: Dependabot::Dependency, version: String).returns(T::Boolean) }

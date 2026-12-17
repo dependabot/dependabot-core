@@ -74,6 +74,54 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
 
   it_behaves_like "a pip resolver reading pyproject constraints"
 
+  context "with distinct pyproject constraint sets" do
+    let(:dependency_requirements) { [{ file: "a/constraints.txt", requirement: "==1.2.4", groups: [], source: nil }] }
+    let(:dependency_files) do
+      project = "[tool.pip]\nconstraints = 'constraints.txt'"
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(name: "a/pyproject.toml", content: project),
+        Dependabot::DependencyFile.new(name: "b/pyproject.toml", content: project),
+        Dependabot::DependencyFile.new(name: "a/constraints.txt", content: "django==1.2.4\n"),
+        Dependabot::DependencyFile.new(name: "b/constraints.txt", content: "requests==2.31.0\n")
+      ]
+    end
+
+    it "does not fetch or enforce a peer pin from another project" do
+      expect(resolver.latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+    end
+  end
+
+  context "with an outgoing requirement on a pyproject-only pin" do
+    let(:dependency_requirements) { [{ file: "constraints.txt", requirement: "==1.2.4", groups: [], source: nil }] }
+    let(:dependency_files) do
+      project = "[project]\ndependencies = ['requests==2.31.0']"
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(name: "constraints.txt", content: "django==1.2.4\n"),
+        Dependabot::DependencyFile.new(name: "pyproject.toml", content: project)
+      ]
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
+        .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+    end
+
+    it "rejects a release that requires changing the pyproject pin" do
+      stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["requests==2.32.0"] } }.to_json)
+
+      expect(resolver.latest_resolvable_version).to be_nil
+    end
+
+    it "does not assume a candidate with missing metadata is compatible" do
+      stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/").to_return(status: 404)
+
+      expect(resolver.latest_resolvable_version).to be_nil
+    end
+  end
+
   describe "#latest_resolvable_version" do
     subject(:latest_resolvable_version) { resolver.latest_resolvable_version }
 

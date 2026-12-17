@@ -636,8 +636,7 @@ module Dependabot
       def checker_options(parsed_dependencies)
         return job.experiments unless job.package_manager == "pip"
 
-        job.experiments.merge(
-          pip_pin_metadata_cache: pip_pin_metadata_cache,
+        job.pip_update_checker_options.merge(
           pip_constraint_peers: parsed_dependencies,
           pip_constraint_peer_policy: ->(peer) { pip_constraint_peer_policy(T.cast(peer, Dependabot::Dependency)) }
         )
@@ -658,13 +657,6 @@ module Dependabot
         return if already_updated
 
         group_changes.add_updated_dependency(updated)
-      end
-
-      sig { returns(T::Hash[[T::Array[String], String, String], [T::Array[String], Symbol]]) }
-      def pip_pin_metadata_cache
-        @pip_pin_metadata_cache ||= T.let(
-          {}, T.nilable(T::Hash[[T::Array[String], String, String], [T::Array[String], Symbol]])
-        )
       end
 
       sig { params(updates: T::Array[Dependabot::Dependency], group: Dependabot::DependencyGroup).returns(T::Boolean) }

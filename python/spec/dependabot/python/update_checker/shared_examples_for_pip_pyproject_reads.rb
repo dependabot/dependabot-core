@@ -41,6 +41,8 @@ RSpec.shared_examples "a pip resolver reading pyproject constraints" do
     allow(Dependabot::Python::Package::PackageRegistryFinder).to receive(:new).and_return(registry_finder)
     stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
       .to_return(status: 200, body: { info: { requires_dist: ["django (<2)"] } }.to_json)
+    stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+      .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
   end
 
   it "uses string dependency and constraint entries to block incompatible updates" do

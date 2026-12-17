@@ -254,7 +254,7 @@ module Dependabot
             raise_on_ignored: raise_on_ignored,
             requirements_update_strategy: job.requirements_update_strategy,
             update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-            options: job.experiments
+            options: job.package_manager == "pip" ? job.pip_update_checker_options : job.experiments
           )
         end
 

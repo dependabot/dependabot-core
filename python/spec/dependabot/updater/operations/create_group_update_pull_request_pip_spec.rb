@@ -83,6 +83,20 @@ RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
     end
   end
 
+  context "with the parent also pinned in pyproject.toml" do
+    let(:pyproject) { super().sub("'pydantic'", "'pydantic==2.13.5'") }
+
+    it "validates the pins the grouped change will write" do
+      run_updates
+
+      expect(service).to have_received(:create_pull_request).once do |change, _|
+        expect(updated_constraints(change)).to eq("pydantic==2.14.4\npydantic-core==2.50.5\n")
+        expect(change.updated_dependency_files.find { |file| file.name == "pyproject.toml" }.content)
+          .to include("pydantic==2.14.4")
+      end
+    end
+  end
+
   context "with no group" do
     let(:groups) { [] }
 
@@ -90,6 +104,25 @@ RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
       run_updates
 
       expect(service).not_to have_received(:create_pull_request)
+    end
+
+    context "when candidate metadata fails and another peer lookup fails" do
+      let(:constraints) { "#{super()}requests==2.31.0\n" }
+      let(:allowed) { %w(pydantic pydantic-core).map { |name| { "dependency-name" => name, "update-type" => "all" } } }
+
+      it "blocks the unchecked candidate and shares optional peer metadata across checkers" do
+        candidate = stub_request(:get, "https://pypi.org/pypi/pydantic/2.14.4/json/").to_return(status: 503)
+        peer = stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/").to_return(status: 503)
+        stub_metadata("pydantic", "2.13.5", [])
+
+        run_updates
+
+        expect(service).to have_received(:create_pull_request).once do |change, _|
+          expect(change.updated_dependencies.map(&:name)).to eq(["pydantic-core"])
+        end
+        expect(candidate).to have_been_requested.once
+        expect(peer).to have_been_requested.once
+      end
     end
 
     context "with an arbitrary equality pin" do
