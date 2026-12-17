@@ -48,6 +48,20 @@ RSpec.shared_examples "a pip resolver reading pyproject constraints" do
     expect(resolver.lowest_resolvable_security_fix_version).to be_nil
   end
 
+  it "enforces a bare metadata specifier after extras and whitespace" do
+    stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
+      .to_return(status: 200, body: { info: { requires_dist: ["django[feature]  <2"] } }.to_json)
+
+    expect(resolver.latest_resolvable_version).to be_nil
+  end
+
+  it "does not interpret a direct reference as a version specifier" do
+    stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
+      .to_return(status: 200, body: { info: { requires_dist: ["django @ https://example.com/django.whl"] } }.to_json)
+
+    expect(resolver.latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+  end
+
   it "reuses the parsed document between public resolver calls" do
     expect(resolver.latest_resolvable_version).to be_nil
     pyproject.content = "[project]\ndependencies = []\n"

@@ -28,7 +28,8 @@ module Dependabot
 
         MetadataCache = T.type_alias { T::Hash[[T::Array[String], String, String], [T::Array[String], Symbol]] }
         Pin = T.type_alias { [String, String] }
-        PACKAGE_SPECIFIER = /\A([a-z\d][a-z\d._-]*)(?:\[[^\]]+\])?\s*(?:\(([^)]*)\)|([^@]*))\z/i
+        # Consume the name, extras, and whitespace without backtracking into the specifier.
+        PACKAGE_SPECIFIER = /\A([a-z\d][a-z\d._-]*+)(?:\[[^\]]++\])?\s*+(?:\(([^)@]*+)\)|([<>=!~][^@]*+))?\z/i
         EXACT_PIN = /\A={2,3}\s*([^\s*,]+)\z/
 
         sig do
