@@ -1,6 +1,8 @@
 # typed: strong
 # frozen_string_literal: true
 
+require "json"
+
 require "dependabot/npm_and_yarn/helpers"
 require "dependabot/npm_and_yarn/package/registry_finder"
 require "dependabot/npm_and_yarn/pnpm_error_message"
@@ -213,8 +215,6 @@ module Dependabot
         PLATFORM_PACAKGE_DEP = /Unsupported platform for (?<dep>.*)\: wanted/
         PLATFORM_VERSION_REQUIREMENT = /wanted {(?<supported_ver>.*)} \(current: (?<detected_ver>.*)\)/
         PLATFORM_PACAKGE_MANAGER = "pnpm"
-        ENGINE_WANTED_PNPM = /Unsupported engine for .*: wanted: \{.*"pnpm":"(?<supported_ver>[^"]+)".*\} \(current:/
-        ENGINE_CURRENT_PNPM = /\(current: \{.*"pnpm":"(?<detected_ver>[^"]+)".*\}\)/
 
         INVALID_PACKAGE_SPEC = /Invalid package manager specification/
 
@@ -1327,16 +1327,34 @@ module Dependabot
         # pnpm 12 reports `Unsupported engine for <path>: wanted: {...} (current: {...})`
         sig { params(error_message: String).returns(T.nilable(T.noreturn)) }
         def raise_unsupported_pnpm_engine_error(error_message)
-          supported_ver = error_message.match(ENGINE_WANTED_PNPM)&.[](:supported_ver)
-          detected_ver = error_message.match(ENGINE_CURRENT_PNPM)&.[](:detected_ver)
+          diagnostic = error_message.each_line.find { |line| line.include?("Unsupported engine for ") }
+          return nil unless diagnostic
+
+          _, _, engines = diagnostic.strip.partition(": wanted: ")
+          wanted, _, current = engines.partition(" (current: ")
+          return nil unless current.end_with?(")")
+
+          supported_ver = pnpm_engine_version(wanted)
+          detected_ver = pnpm_engine_version(current.delete_suffix(")"))
           return nil unless supported_ver && detected_ver
 
           Dependabot.logger.warn(error_message)
           raise Dependabot::ToolVersionNotSupported.new(
-            PLATFORM_PACAKGE_MANAGER,
+            PNPMPackageManager::NAME,
             sanitize_message(supported_ver),
             sanitize_message(detected_ver)
           )
+        end
+
+        sig { params(json: String).returns(T.nilable(String)) }
+        def pnpm_engine_version(json)
+          engines = T.cast(JSON.parse(json), Object)
+          return nil unless engines.is_a?(Hash)
+
+          version = T.cast(engines["pnpm"], Object)
+          version if version.is_a?(String) && !version.empty?
+        rescue JSON::ParserError
+          nil
         end
 
         sig { params(error_message: String).returns(String) }

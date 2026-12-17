@@ -585,7 +585,7 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
       let(:project_name) { "pnpm/unsupported_engine_pnpm" }
       let(:error_message) do
         "ERR_PNPM_UNSUPPORTED_ENGINE  Unsupported engine for /repo: " \
-          "wanted: {\"pnpm\":\"^9 || ^10\"} (current: {\"node\":\"24.24.0\",\"pnpm\":\"12.22.0\"})"
+          "wanted: {\"pnpm\": \"^9 || ^10\"} (current: {\"node\":\"24.24.0\",\"pnpm\":\"12.22.0\"})"
       end
 
       before do
@@ -601,6 +601,24 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
             expect(error.detected_version).to eq("^9 || ^10")
             expect(error.supported_versions).to eq("12.22.0")
           end
+      end
+
+      context "when the wanted engines are malformed" do
+        let(:error_message) do
+          super().sub('{"pnpm": "^9 || ^10"}', '{invalid,"pnpm":"^9 || ^10"}')
+        end
+
+        it "preserves the original error" do
+          expect { updated_pnpm_lock_content }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
+        end
+      end
+
+      context "when only the Node engine is unsupported" do
+        let(:error_message) { super().sub('"pnpm": "^9 || ^10"', '"node": ">=25"') }
+
+        it "preserves the original error" do
+          expect { updated_pnpm_lock_content }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
+        end
       end
     end
 
