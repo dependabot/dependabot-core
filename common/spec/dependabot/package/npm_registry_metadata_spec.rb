@@ -15,6 +15,23 @@ RSpec.describe Dependabot::Package::NpmRegistryMetadata do
     expect(listing.source&.url).to eq("https://github.com/org/demo")
   end
 
+  it "does not infer a package directory from a homepage pointing to a file" do
+    listing = described_class.from_json('{"homepage":"https://github.com/org/demo/blob/main/docs/README.md"}')
+    expect(listing.source&.url_with_directory).to eq("https://github.com/org/demo")
+  end
+
+  it "does not infer a package directory from a legacy repository array" do
+    listing = described_class.from_json('{"repository":["https://github.com/org/demo/blob/main/docs/README.md"]}')
+    expect(listing.source&.url_with_directory).to eq("https://github.com/org/demo")
+  end
+
+  it "uses the explicit package directory instead of the path in the URL" do
+    listing = described_class.from_json(<<~JSON)
+      {"repository":{"url":"https://github.com/org/demo/blob/main/docs/README.md","directory":"packages/demo"}}
+    JSON
+    expect(listing.source&.url_with_directory).to eq("https://github.com/org/demo/tree/main/packages/demo")
+  end
+
   it "reads only the selected version and script fields" do
     listing = described_class.from_json(<<~JSON)
       {"versions":{"old":{"deprecated":"yes","scripts":42},"1.0.0":{"scripts":{"test":42,"install":"build"}}}}

@@ -39,9 +39,9 @@ module Dependabot
           next unless candidate
 
           details = @data[field]
-          if details.is_a?(Hash)
-            candidate.directory = optional_string(T.cast(details["directory"], Object), "#{field}.directory")
-          end
+          # A link to a README does not imply that the package lives in its directory.
+          directory = T.cast(details["directory"], Object) if details.is_a?(Hash)
+          candidate.directory = optional_string(directory, "#{field}.directory")
           return candidate
         end
         nil
