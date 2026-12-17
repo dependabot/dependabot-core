@@ -601,6 +601,11 @@ module Dependabot
             end
           end
 
+          T.must(lockfile.content).scan(%r{git\+(ssh://git@[^?#"]+)}).flatten.uniq.each do |ssh_url|
+            @git_ssh_requirements_to_swap[ssh_url] =
+              ssh_url.gsub(%r{ssh://git@(.*?)/}, 'https://\1/')
+          end
+
           @git_ssh_requirements_to_swap
         end
 

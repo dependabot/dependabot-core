@@ -886,6 +886,19 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
             }]
           end
 
+          before do
+            allow(updater).to receive(:run_cargo_command) do
+              content = File.read("Cargo.lock")
+              File.write(
+                "Cargo.lock",
+                content.gsub(
+                  "83141b376b93484341c68fbca3ca110ae5cd2708",
+                  "be9b8dfcaf449453cbf83ac85260ee80323f4f77"
+                )
+              )
+            end
+          end
+
           it "updates the dependency version in the lockfile" do
             expect(updated_lockfile_content)
               .to include(
@@ -973,6 +986,55 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
             expect(content.scan('name = "utf8-ranges"').count).to eq(1)
             expect(content).to include("chrono")
             expect(content).to include("url")
+          end
+        end
+
+        context "with a transitive ssh URL" do
+          let(:manifest_fixture_name) { "feature_gated_git_dep_ssh" }
+          let(:lockfile_fixture_name) { "feature_gated_git_dep_ssh" }
+          let(:manifest_body) do
+            <<~TOML
+              [package]
+              name = "dependabot"
+              version = "0.1.0"
+              authors = ["support@dependabot.com"]
+
+              [dependencies]
+              time = "0.1.12"
+              utf8-ranges-parent = { git = "ssh://git@github.com/dependabot-fixtures/utf8-ranges" }
+            TOML
+          end
+          let(:lockfile_body) do
+            super().sub(
+              %( "utf8-ranges 1.0.0 (git+ssh://git@github.com/BurntSushi/utf8-ranges)",\n),
+              ""
+            )
+          end
+          let(:dependency_name) { "time" }
+          let(:dependency_version) { "0.1.40" }
+          let(:dependency_previous_version) { "0.1.38" }
+          let(:lockfile_on_disk) { [] }
+
+          before do
+            allow(updater).to receive(:run_cargo_command) do
+              content = File.read("Cargo.lock")
+              lockfile_on_disk << content.dup
+              content = content.sub('version = "0.1.38"', 'version = "0.1.40"')
+              content = content.sub(
+                "d5d788d3aa77bc0ef3e9621256885555368b47bd495c13dd2e7413c89f845520",
+                "d825be0eb33fda1a7e68012d51e9c7f451dc1a69391e7fdc197060bb8c56667b"
+              )
+              File.write("Cargo.lock", content)
+            end
+          end
+
+          it "rewrites transitive SSH URLs in the temporary lockfile" do
+            updated_lockfile_content
+
+            expect(lockfile_on_disk.last)
+              .to include("git+https://github.com/BurntSushi/utf8-ranges")
+            expect(lockfile_on_disk.last)
+              .not_to include("git+ssh://git@github.com/BurntSushi/utf8-ranges")
           end
         end
 
