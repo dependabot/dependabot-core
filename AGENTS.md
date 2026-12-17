@@ -20,8 +20,8 @@ Everything else lives in the linked docs. Read the linked file for the area you 
 
 ## Build and test
 
-Everything runs in Docker on Linux. Do not run specs or native helpers on the host.
-The one exception is the NuGet C# code under `nuget/helpers/lib/NuGetUpdater` (see the NuGet instruction files).
+Ecosystem specs and native helpers run in Docker on Linux. The one documented host-side exception is the NuGet C# code under `nuget/helpers/lib/NuGetUpdater`.
+CI also runs host-side checks such as linting, Sorbet, Rakefile tests, and integration tests; do not run ecosystem specs or native helpers on the host.
 
 ```bash
 bin/test {ecosystem}                                  # full suite: bundle exec rspec spec
