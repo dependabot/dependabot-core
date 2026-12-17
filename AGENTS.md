@@ -132,7 +132,7 @@ Do not change these as a side effect of another task. Propose the change and wai
 2. The specs you changed pass, and a new spec fails without your fix.
 3. The non-Ruby steps in `{ecosystem}/script/ci-test` pass if you touched helpers.
 4. Dependent ecosystems from the blast radius table pass.
-5. Changed `lib` files are `# typed: strict` and add no `T.untyped`.
+5. Changed `lib` files are `# typed: strict` or `# typed: strong` and add no `T.untyped`.
 6. State which of these you could not run. Do not report an unrun check as passing.
 
 ## PR conventions
