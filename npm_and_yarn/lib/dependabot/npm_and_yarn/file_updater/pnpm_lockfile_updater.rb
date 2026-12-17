@@ -825,8 +825,7 @@ module Dependabot
 
           raise Dependabot::MisconfiguredTooling.new(
             "pnpm",
-            "Corepack refused to run pnpm because the `packageManager` field in package.json pins a different " \
-            "package manager (#{e.message.strip})."
+            "Corepack could not use the `packageManager` field in package.json (#{e.message.strip})."
           )
         end
 

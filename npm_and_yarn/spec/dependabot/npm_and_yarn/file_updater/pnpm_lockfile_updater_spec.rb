@@ -2941,7 +2941,7 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
           end
         end
 
-        context "when Corepack rejects pnpm because packageManager pins another tool" do
+        context "when Corepack rejects the packageManager specification" do
           before do
             allow(Dependabot::NpmAndYarn::Helpers).to receive(:pnpm_version!).and_raise(
               Dependabot::SharedHelpers::HelperSubprocessFailed.new(
@@ -2951,7 +2951,7 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
             )
           end
 
-          it "raises MisconfiguredTooling naming the packageManager pin" do
+          it "raises MisconfiguredTooling naming the packageManager value" do
             expect { updater.send(:run_pnpm_update_packages) }
               .to raise_error(Dependabot::MisconfiguredTooling, /packageManager.*bun@1\.4\.2/)
           end
