@@ -945,15 +945,10 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
                 "d825be0eb33fda1a7e68012d51e9c7f451dc1a69391e7fdc197060bb8c56667b"
               )
 
-              # Simulate what cargo does when the lockfile has SSH but the
-              # manifest has HTTPS: it adds a second entry for the git dep
-              # resolved via HTTPS with only default-feature deps. This is
-              # the exact failure mode from the bug report. The fix prevents
-              # this by making the lockfile use HTTPS too, so cargo sees
-              # consistent sources and doesn't create a duplicate.
-              if lockfile_content.include?("git+ssh://")
-                # Bug case: lockfile still has SSH URLs while manifest has
-                # HTTPS, so cargo creates a second entry
+              manifest_content = File.read("Cargo.toml")
+              if lockfile_content.include?("git+ssh://") && manifest_content.include?(
+                'git = "https://github.com/BurntSushi/utf8-ranges"'
+              )
                 lockfile_content += <<~ENTRY
 
                   [[package]]
@@ -970,11 +965,11 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
             end
           end
 
-          it "swaps SSH to HTTPS in the lockfile so cargo sees consistent sources" do
+          it "keeps SSH sources consistent in the manifest and lockfile" do
             updated_lockfile_content
 
-            expect(lockfile_on_disk.last).not_to include("git+ssh://")
-            expect(lockfile_on_disk.last).to include("git+https://")
+            expect(lockfile_on_disk.last).to include("git+ssh://")
+            expect(lockfile_on_disk.last).not_to include("git+https://")
           end
 
           it "produces a lockfile with no duplicate entries" do
@@ -989,52 +984,205 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           end
         end
 
-        context "with a transitive ssh URL" do
+        context "with SSH git dependencies shared with a transitive dependency" do
           let(:manifest_fixture_name) { "feature_gated_git_dep_ssh" }
           let(:lockfile_fixture_name) { "feature_gated_git_dep_ssh" }
-          let(:manifest_body) do
-            <<~TOML
-              [package]
-              name = "dependabot"
-              version = "0.1.0"
-              authors = ["support@dependabot.com"]
-
-              [dependencies]
-              time = "0.1.12"
-              utf8-ranges-parent = { git = "ssh://git@github.com/dependabot-fixtures/utf8-ranges" }
-            TOML
-          end
-          let(:lockfile_body) do
-            super().sub(
-              %( "utf8-ranges 1.0.0 (git+ssh://git@github.com/BurntSushi/utf8-ranges)",\n),
-              ""
-            )
-          end
           let(:dependency_name) { "time" }
           let(:dependency_version) { "0.1.40" }
           let(:dependency_previous_version) { "0.1.38" }
+          let(:requirements) { previous_requirements }
+          let(:previous_requirements) do
+            [{ file: "Cargo.toml", requirement: "0.1.12", groups: [], source: nil }]
+          end
           let(:lockfile_on_disk) { [] }
+          let(:manifest_on_disk) { [] }
 
           before do
             allow(updater).to receive(:run_cargo_command) do
               content = File.read("Cargo.lock")
               lockfile_on_disk << content.dup
+              manifest_on_disk << File.read("Cargo.toml")
               content = content.sub('version = "0.1.38"', 'version = "0.1.40"')
               content = content.sub(
                 "d5d788d3aa77bc0ef3e9621256885555368b47bd495c13dd2e7413c89f845520",
                 "d825be0eb33fda1a7e68012d51e9c7f451dc1a69391e7fdc197060bb8c56667b"
               )
+              direct_source = TomlRB.parse(manifest_on_disk.last).dig("dependencies", "utf8-ranges", "git")
+              if direct_source == "https://github.com/BurntSushi/utf8-ranges"
+                content += <<~LOCK
+
+                  [[package]]
+                  name = "utf8-ranges"
+                  version = "1.0.0"
+                  source = "git+ssh://git@github.com/BurntSushi/utf8-ranges#83141b376b93484341c68fbca3ca110ae5cd2708"
+                  dependencies = [
+                   "serde 1.0.0",
+                  ]
+                LOCK
+              end
               File.write("Cargo.lock", content)
             end
           end
 
-          it "rewrites transitive SSH URLs in the temporary lockfile" do
-            updated_lockfile_content
+          it "retains a transitive-only SSH source and its locked commit while resolving" do
+            allow(manifest).to receive(:content).and_return(
+              manifest_body.sub(
+                %(utf8-ranges = { git = "ssh://git@github.com/BurntSushi/utf8-ranges", optional = true }\n),
+                ""
+              ).sub(%(extended = ["dep:utf8-ranges", "utf8-ranges/extra"]), "extended = []")
+            )
+            allow(lockfile).to receive(:content).and_return(
+              lockfile_body.sub(
+                %( "utf8-ranges 1.0.0 (git+ssh://git@github.com/BurntSushi/utf8-ranges)",\n),
+                ""
+              )
+            )
 
-            expect(lockfile_on_disk.last)
-              .to include("git+https://github.com/BurntSushi/utf8-ranges")
-            expect(lockfile_on_disk.last)
-              .not_to include("git+ssh://git@github.com/BurntSushi/utf8-ranges")
+            result = updated_lockfile_content
+            source = "git+ssh://git@github.com/BurntSushi/utf8-ranges#" \
+                     "83141b376b93484341c68fbca3ca110ae5cd2708"
+            expect(lockfile_on_disk.last).to include(source)
+            expect(result).to include(source)
+          end
+
+          it "does not duplicate a shared SSH dependency with different feature dependencies" do
+            result = updated_lockfile_content
+
+            expect(manifest_on_disk.last).to include("ssh://git@github.com/BurntSushi/utf8-ranges")
+            expect(result.scan('name = "utf8-ranges"').count).to eq(1)
+            expect(result).to include("chrono", "url")
+          end
+
+          it "preserves a separate HTTPS source for the same repository" do
+            allow(manifest).to receive(:content).and_return(
+              manifest_body + 'utf8_https = { package = "utf8-ranges", ' \
+                              "git = \"https://github.com/BurntSushi/utf8-ranges\" }\n"
+            )
+            original = lockfile_body + <<~LOCK
+
+              [[package]]
+              name = "utf8-ranges"
+              version = "1.0.0"
+              source = "git+https://github.com/BurntSushi/utf8-ranges#83141b376b93484341c68fbca3ca110ae5cd2708"
+            LOCK
+            allow(lockfile).to receive(:content).and_return(original)
+
+            expect(updated_lockfile_content)
+              .to include("git+https://github.com/BurntSushi/utf8-ranges#83141b376b93484341c68fbca3ca110ae5cd2708")
+          end
+        end
+
+        context "when fetching SSH git dependencies using local repositories" do
+          let(:urls) { %w(helper middle target).to_h { |name| [name, "ssh://git@git.invalid/#{name}"] } }
+          let(:run) do
+            lambda do |*command|
+              output, status = Open3.capture2e(*command)
+              raise "#{command.join(' ')} failed: #{output}" unless status.success?
+
+              output.strip
+            end
+          end
+
+          it "updates a git dependency without splitting the shared SSH source" do
+            Dir.mktmpdir("cargo-ssh-regression") do |dir|
+              manifests = {
+                "helper" => "[features]\nextra = [\"dep:extra\"]\n" \
+                            "[dependencies]\nextra = { path = \"extra\", optional = true }\n",
+                "middle" => "[dependencies]\nhelper = { git = \"#{urls.fetch('helper')}\" }\n",
+                "target" => ""
+              }
+              manifests.each do |name, content|
+                path = File.join(dir, name)
+                FileUtils.mkdir_p(File.join(path, "src"))
+                File.write(
+                  File.join(path, "Cargo.toml"),
+                  "[package]\nname = \"#{name}\"\nversion = \"0.1.0\"\nedition = \"2021\"\n#{content}"
+                )
+                File.write(File.join(path, "src/lib.rs"), "")
+                if name == "helper"
+                  FileUtils.mkdir_p(File.join(path, "extra/src"))
+                  File.write(
+                    File.join(path, "extra/Cargo.toml"),
+                    "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"
+                  )
+                  File.write(File.join(path, "extra/src/lib.rs"), "")
+                end
+                run.call("git", "init", "-q", path)
+                run.call("git", "-C", path, "add", ".")
+                run.call("git", "-C", path, "commit", "-qm", "initial")
+              end
+              helper_sha = run.call("git", "-C", File.join(dir, "helper"), "rev-parse", "HEAD")
+              old_sha = run.call("git", "-C", File.join(dir, "target"), "rev-parse", "HEAD")
+              app = File.join(dir, "app")
+              FileUtils.mkdir_p(File.join(app, "src"))
+              manifest_content = <<~TOML
+                [package]
+                name = "app"
+                version = "0.1.0"
+                edition = "2021"
+                [dependencies]
+                helper = { git = "#{urls.fetch('helper')}", features = ["extra"] }
+                helper_https = { package = "helper", git = "https://git.invalid/helper" }
+                middle = { git = "#{urls.fetch('middle')}" }
+                target = { git = "#{urls.fetch('target')}" }
+              TOML
+              File.write(File.join(app, "Cargo.toml"), manifest_content)
+              File.write(File.join(app, "src/lib.rs"), "")
+              git_env = {
+                "CARGO_NET_GIT_FETCH_WITH_CLI" => "true",
+                "GIT_ALLOW_PROTOCOL" => "file:https",
+                "CARGO_HOME" => File.join(dir, "cargo-home")
+              }
+              urls.each_with_index do |(name, url), index|
+                git_env["GIT_CONFIG_KEY_#{index}"] = "url.file://#{dir}/#{name}.insteadOf"
+                git_env["GIT_CONFIG_VALUE_#{index}"] = url
+              end
+              git_env["GIT_CONFIG_KEY_3"] = "url.file://#{dir}/helper.insteadOf"
+              git_env["GIT_CONFIG_VALUE_3"] = "https://git.invalid/helper"
+              git_env["GIT_CONFIG_COUNT"] = "4"
+              old_env = git_env.to_h { |key, _value| [key, ENV.fetch(key, nil)] }
+              begin
+                git_env.each { |key, value| ENV[key] = value }
+                run.call("cargo", "generate-lockfile", "--manifest-path", File.join(app, "Cargo.toml"))
+                initial_lockfile = File.read(File.join(app, "Cargo.lock"))
+                ENV["CARGO_NET_GIT_FETCH_WITH_CLI"] = "false"
+                File.write(File.join(dir, "target/src/lib.rs"), "pub fn updated() {}\n")
+                run.call("git", "-C", File.join(dir, "target"), "add", ".")
+                run.call("git", "-C", File.join(dir, "target"), "commit", "-qm", "update")
+                new_sha = run.call("git", "-C", File.join(dir, "target"), "rev-parse", "HEAD")
+                requirement = {
+                  file: "Cargo.toml", requirement: nil, groups: ["dependencies"],
+                  source: { type: "git", url: urls.fetch("target"), branch: nil, ref: nil }
+                }
+                target_dependency = Dependabot::Dependency.new(
+                  name: "target",
+                  version: new_sha,
+                  previous_version: old_sha,
+                  requirements: [requirement],
+                  previous_requirements: [requirement],
+                  package_manager: "cargo"
+                )
+                files = [
+                  Dependabot::DependencyFile.new(name: "Cargo.toml", content: manifest_content),
+                  Dependabot::DependencyFile.new(name: "Cargo.lock", content: initial_lockfile)
+                ]
+                content = described_class.new(
+                  dependencies: [target_dependency], dependency_files: files, credentials: []
+                ).updated_lockfile_content
+                packages = TomlRB.parse(content).fetch("package")
+                helper = packages.select { |package| package["name"] == "helper" }
+                expect(helper.length).to eq(2)
+                ssh_helper = helper.find { |package| package.fetch("source").start_with?("git+ssh://") }
+                expect(ssh_helper).not_to be_nil
+                expect(ssh_helper.fetch("source")).to eq("git+#{urls.fetch('helper')}##{helper_sha}")
+                expect(ssh_helper.fetch("dependencies")).to include(a_string_starting_with("extra"))
+                expect(helper.map { |package| package.fetch("source") })
+                  .to include("git+https://git.invalid/helper##{helper_sha}")
+                expect(content).to include("git+#{urls.fetch('target')}##{new_sha}")
+              ensure
+                old_env.each { |key, value| ENV[key] = value }
+              end
+            end
           end
         end
 

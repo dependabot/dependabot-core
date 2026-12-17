@@ -22,8 +22,6 @@ module Dependabot
           (?:(?!^\[(?:\[package|metadata)).)+
         /mx
 
-        LOCKFILE_CHECKSUM_REGEX = /^"checksum .*$/
-
         sig do
           params(
             dependencies: T::Array[Dependabot::Dependency],
@@ -37,7 +35,6 @@ module Dependabot
           @credentials = credentials
           @custom_specifications = T.let({}, T::Hash[String, String])
           @current_dependency = T.let(nil, T.nilable(Dependabot::Dependency))
-          @git_ssh_requirements_to_swap = T.let(nil, T.nilable(T::Hash[String, String]))
           @manifest_files = T.let(nil, T.nilable(T::Array[Dependabot::DependencyFile]))
           @path_dependency_files = T.let(nil, T.nilable(T::Array[Dependabot::DependencyFile]))
           @lockfile = T.let(nil, T.nilable(Dependabot::DependencyFile))
@@ -53,7 +50,6 @@ module Dependabot
             run_updates
 
             updated_lockfile = File.read("Cargo.lock")
-            updated_lockfile = post_process_lockfile(updated_lockfile)
             validate_updates(updated_lockfile)
           end
         rescue Dependabot::SharedHelpers::HelperSubprocessFailed => e
@@ -344,12 +340,31 @@ module Dependabot
           start = Time.now
           command = SharedHelpers.escape_command(command)
           env = Helpers.cargo_command_env(dependency_files, credentials)
+          env.merge!(cargo_git_env)
           stdout, process = Open3.capture2e(env, command)
           time_taken = Time.now - start
 
           return if process.success?
 
           handle_cargo_command_error(stdout, command, fingerprint, time_taken)
+        end
+
+        sig { returns(T::Hash[String, String]) }
+        def cargo_git_env
+          # Git's insteadOf rules change the transport without changing Cargo's source identities.
+          env = { "CARGO_NET_GIT_FETCH_WITH_CLI" => "true" }
+          hosts = dependency_files.filter_map(&:content).flat_map do |content|
+            content.scan(%r{ssh://git@([^/\s"'?#]+)/}).flatten
+          end.uniq
+          return env if hosts.empty?
+
+          count = Integer(ENV.fetch("GIT_CONFIG_COUNT", "0"))
+          hosts.each_with_index do |host, index|
+            env["GIT_CONFIG_KEY_#{count + index}"] = "url.https://#{host}/.insteadOf"
+            env["GIT_CONFIG_VALUE_#{count + index}"] = "ssh://git@#{host}/"
+          end
+          env["GIT_CONFIG_COUNT"] = (count + hosts.length).to_s
+          env
         end
 
         sig { params(stdout: String, command: String, fingerprint: String, time_taken: Float).returns(T.noreturn) }
@@ -429,7 +444,7 @@ module Dependabot
           write_temporary_manifest_files
           write_temporary_path_dependency_files
 
-          File.write(lockfile.name, replace_ssh_urls(T.must(lockfile.content)))
+          File.write(lockfile.name, T.must(lockfile.content))
           File.write(T.must(toolchain).name, T.must(toolchain).content) if toolchain
           config_files.each do |config_file|
             FileUtils.mkdir_p(File.dirname(config_file.name))
@@ -476,7 +491,6 @@ module Dependabot
         def prepared_manifest_content(file)
           content = updated_manifest_content(file)
           content = pin_version(content) unless git_dependency?
-          content = replace_ssh_urls(content)
           content = remove_binary_specifications(content)
           content = remove_default_run_specification(content)
           content
@@ -484,9 +498,7 @@ module Dependabot
 
         sig { params(file: Dependabot::DependencyFile).returns(String) }
         def prepared_path_dependency_content(file)
-          content = T.must(file.content).dup
-          content = replace_ssh_urls(content)
-          content
+          T.must(file.content).dup
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(String) }
@@ -550,14 +562,6 @@ module Dependabot
         end
 
         sig { params(content: String).returns(String) }
-        def replace_ssh_urls(content)
-          git_ssh_requirements_to_swap.each do |ssh_url, https_url|
-            content = content.gsub(ssh_url, https_url)
-          end
-          content
-        end
-
-        sig { params(content: String).returns(String) }
         def remove_binary_specifications(content)
           parsed_manifest = TomlRB.parse(content)
           parsed_manifest.delete("bin")
@@ -569,75 +573,6 @@ module Dependabot
           parsed_manifest = TomlRB.parse(content)
           parsed_manifest["package"].delete("default-run") if parsed_manifest.dig("package", "default-run")
           TomlRB.dump(parsed_manifest)
-        end
-
-        sig { params(content: String).returns(String) }
-        def post_process_lockfile(content)
-          git_ssh_requirements_to_swap.each do |ssh_url, https_url|
-            content = content.gsub(https_url, ssh_url)
-            content = remove_duplicate_lockfile_entries(content)
-          end
-
-          content
-        end
-
-        sig { returns(T::Hash[String, String]) }
-        def git_ssh_requirements_to_swap
-          return @git_ssh_requirements_to_swap if @git_ssh_requirements_to_swap
-
-          @git_ssh_requirements_to_swap = {}
-
-          [*manifest_files, *path_dependency_files].each do |manifest|
-            parsed_manifest = TomlRB.parse(manifest.content)
-
-            Cargo::FileParser::DEPENDENCY_TYPES.each do |type|
-              (parsed_manifest[type] || {}).each do |_, details|
-                next unless details.is_a?(Hash)
-                next unless details["git"]&.match?(%r{ssh://git@(.*?)/})
-
-                @git_ssh_requirements_to_swap[details["git"]] =
-                  details["git"].gsub(%r{ssh://git@(.*?)/}, 'https://\1/')
-              end
-            end
-          end
-
-          T.must(lockfile.content).scan(%r{git\+(ssh://git@[^?#"]+)}).flatten.uniq.each do |ssh_url|
-            @git_ssh_requirements_to_swap[ssh_url] =
-              ssh_url.gsub(%r{ssh://git@(.*?)/}, 'https://\1/')
-          end
-
-          @git_ssh_requirements_to_swap
-        end
-
-        sig { params(lockfile_content: String).returns(String) }
-        def remove_duplicate_lockfile_entries(lockfile_content)
-          # Loop through the lockfile entries looking for duplicates. Replace
-          # any that are found
-          lockfile_entries = []
-          lockfile_content.scan(LOCKFILE_ENTRY_REGEX) do
-            lockfile_entries << Regexp.last_match.to_s
-          end
-          lockfile_entries
-            .select { |e| lockfile_entries.count(e) > 1 }.uniq
-            .each do |entry|
-              (lockfile_entries.count(entry) - 1)
-                .times { lockfile_content = lockfile_content.sub(entry, "") }
-            end
-
-          # Loop through the lockfile checksums looking for duplicates. Replace
-          # any that are found
-          lockfile_checksums = []
-          lockfile_content.scan(LOCKFILE_CHECKSUM_REGEX) do
-            lockfile_checksums << Regexp.last_match.to_s
-          end
-          lockfile_checksums
-            .select { |e| lockfile_checksums.count(e) > 1 }.uniq
-            .each do |cs|
-              (lockfile_checksums.count(cs) - 1)
-                .times { lockfile_content = lockfile_content.sub("\n#{cs}", "") }
-            end
-
-          lockfile_content
         end
 
         sig { params(value: T.anything).returns(T::Hash[String, T.anything]) }
