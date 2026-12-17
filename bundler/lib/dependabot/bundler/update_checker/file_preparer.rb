@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 
 require "dependabot/dependency_file"
+require "dependabot/bundler/helpers"
 require "dependabot/bundler/update_checker"
 require "dependabot/bundler/cached_lockfile_parser"
 require "dependabot/bundler/file_updater/gemspec_sanitizer"
@@ -120,7 +121,8 @@ module Dependabot
             ruby_version_file,
             tool_versions_file,
             *imported_ruby_files,
-            *specification_files
+            *specification_files,
+            *Helpers.yaml_support_files(dependency_files)
           ].compact
         end
         # rubocop:enable Metrics/AbcSize
@@ -329,7 +331,7 @@ module Dependabot
           return "0.0.1" unless lockfile
 
           gemspec_specs =
-            CachedLockfileParser.parse(sanitized_lockfile_content).specs
+            CachedLockfileParser.parse(T.must(T.must(lockfile).content)).specs
                                 .select { |s| gemspec_sources.include?(s.source.class) }
 
           gem_name =
@@ -343,13 +345,6 @@ module Dependabot
           spec&.version&.to_s || gemspec_specs.first&.version&.to_s || "0.0.1"
         end
         # rubocop:enable Metrics/PerceivedComplexity
-
-        # TODO: Stop sanitizing the lockfile once we have bundler 2 installed
-        sig { returns(String) }
-        def sanitized_lockfile_content
-          re = FileUpdater::LockfileUpdater::LOCKFILE_ENDING
-          T.must(T.must(lockfile).content).gsub(re, "")
-        end
       end
     end
   end

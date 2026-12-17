@@ -2,8 +2,12 @@ common: &common
   - .github/workflows/smoke.yml
   - .dockerignore
   - Dockerfile.updater-core
+  - docker-bake.hcl
   - 'common/**'
   - 'updater/**'
+apm:
+  - *common
+  - 'apm/**'
 bazel:
   - *common
   - 'bazel/**'

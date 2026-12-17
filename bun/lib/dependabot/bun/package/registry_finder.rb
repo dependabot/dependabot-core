@@ -3,6 +3,7 @@
 
 require "excon"
 require "dependabot/bun/update_checker"
+require "dependabot/package/yarn_registry_config"
 require "dependabot/registry_client"
 require "sorbet-runtime"
 
@@ -20,7 +21,7 @@ module Dependabot
           https://registry.yarnpkg.com
           http://registry.yarnpkg.com
         ).freeze
-        NPM_AUTH_TOKEN_REGEX = %r{//(?<registry>.*)/:_authToken=(?<token>.*)$}
+        NPM_AUTH_TOKEN_REGEX = %r{^[ \t]*//(?<registry>.*)/:_authToken=(?<token>.*)$}
         NPM_GLOBAL_REGISTRY_REGEX = /^registry\s*=\s*['"]?(?<registry>.*?)['"]?$/
         YARN_GLOBAL_REGISTRY_REGEX = /^(?:--)?registry\s+((['"](?<registry>.*)['"])|(?<registry>.*))/
         NPM_SCOPED_REGISTRY_REGEX = /^(?<scope>@[^:]+)\s*:registry\s*=\s*['"]?(?<registry>.*?)['"]?$/
@@ -53,7 +54,7 @@ module Dependabot
           @known_registries = T.let([], T::Array[T::Hash[String, T.nilable(String)]])
           @configured_global_registry = T.let(nil, T.nilable(String))
           @global_registry = T.let(nil, T.nilable(String))
-          @parsed_yarnrc_yml = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
+          @parsed_yarnrc_yml = T.let(nil, T.nilable(Dependabot::Package::YarnRegistryConfig))
         end
 
         sig { returns(String) }
@@ -298,9 +299,8 @@ module Dependabot
                                         (yarnrc_file && yarnrc_global_registries.first&.fetch("url"))
           return @configured_global_registry if @configured_global_registry
 
-          if parsed_yarnrc_yml&.key?("npmRegistryServer")
-            return @configured_global_registry = T.must(parsed_yarnrc_yml)["npmRegistryServer"]
-          end
+          config = parsed_yarnrc_yml
+          return @configured_global_registry = config.global_registry if config&.global_registry_configured?
 
           replaces_base = credentials.find { |cred| cred["type"] == "npm_registry" && cred.replaces_base? }
           if replaces_base
@@ -329,12 +329,7 @@ module Dependabot
                                scoped_rc_registry(yarnrc_file, syntax: YARN_SCOPED_REGISTRY_REGEX, scope: scope)
           return scoped_rc_registry if scoped_rc_registry
 
-          if parsed_yarnrc_yml
-            yarn_berry_registry = parsed_yarnrc_yml&.dig("npmScopes", scope.delete_prefix("@"), "npmRegistryServer")
-            return yarn_berry_registry if yarn_berry_registry
-          end
-
-          nil
+          parsed_yarnrc_yml&.scoped_registry(scope.delete_prefix("@"))
         end
 
         sig do
@@ -399,14 +394,20 @@ module Dependabot
           T.cast(sources&.find { |s| s[:type] == "registry" }&.fetch(:url), T.nilable(String))
         end
 
-        sig { returns(T.nilable(T::Hash[String, T.untyped])) }
+        sig { returns(T.nilable(Dependabot::Package::YarnRegistryConfig)) }
         def parsed_yarnrc_yml
-          yarnrc_yml_file_content = yarnrc_yml_file&.content
-          return unless yarnrc_yml_file_content
+          file = yarnrc_yml_file
+          return unless file
+
+          content = file.content
+          return unless content
           return @parsed_yarnrc_yml if @parsed_yarnrc_yml
 
-          @parsed_yarnrc_yml = YAML.safe_load(yarnrc_yml_file_content)
-          @parsed_yarnrc_yml
+          parsed = YAML.safe_load(content)
+          return if parsed.nil?
+          raise TypeError, "#{file.path}: root must be a mapping" unless parsed.is_a?(Hash)
+
+          @parsed_yarnrc_yml = Dependabot::Package::YarnRegistryConfig.new(parsed, file.path)
         end
 
         sig { params(url: String).returns(String) }

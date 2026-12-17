@@ -1,6 +1,7 @@
 shared: &shared
   - .dockerignore
   - Dockerfile.updater-core
+  - docker-bake.hcl
   - 'common/**'
   - 'updater/Gemfil*'
   - 'omnibus/**'
@@ -13,6 +14,9 @@ dry_run:
   - *shared
   - 'bin/dry-run.rb'
   - 'bin/spec/**'
+apm:
+  - *shared
+  - 'apm/**'
 bazel:
   - *shared
   - 'bazel/**'

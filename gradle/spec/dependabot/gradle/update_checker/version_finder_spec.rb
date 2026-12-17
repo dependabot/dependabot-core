@@ -1,4 +1,5 @@
 # typed: false
+# Sorbet cannot resolve parameterized its examples. https://srb.help/7003
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -987,6 +988,8 @@ RSpec.describe Dependabot::Gradle::UpdateChecker::VersionFinder do
 
         before do
           stub_request(:get, google_metadata_url)
+            .to_return(status: 404, body: "")
+          stub_request(:get, magnusja_metadata_url)
             .to_return(status: 404, body: "")
         end
 
