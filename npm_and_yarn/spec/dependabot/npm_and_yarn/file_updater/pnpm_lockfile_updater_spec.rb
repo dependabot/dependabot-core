@@ -561,8 +561,8 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
       end
     end
 
-    # pnpm 12 does not enforce engines.pnpm and succeeds here, but a repository pinned to pnpm 10 or 11 still gets
-    # this error from pnpm, so the pnpm 11 output is replayed.
+    # pnpm 12 enforces engines.pnpm, but with a different message (see "when pnpm 12 reports an unsupported engine
+    # for pnpm"), so the pnpm 11 output is replayed for the older format.
     context "when pnpm 11 reports an unsupported engine for pnpm" do
       let(:project_name) { "pnpm/unsupported_engine_pnpm" }
 
@@ -594,12 +594,12 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
         )
       end
 
-      it "raises ToolVersionNotSupported with both versions" do
+      it "raises ToolVersionNotSupported reporting the versions Dependabot supports" do
         expect { updated_pnpm_lock_content }
           .to raise_error(Dependabot::ToolVersionNotSupported) do |error|
             expect(error.tool_name).to eq("pnpm")
             expect(error.detected_version).to eq("^9 || ^10")
-            expect(error.supported_versions).to eq("12.22.0")
+            expect(error.supported_versions).to eq("7.*, 8.*, 9.*, 10.*, 11.*, 12.*")
           end
       end
 

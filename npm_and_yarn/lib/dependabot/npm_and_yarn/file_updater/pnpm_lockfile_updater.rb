@@ -1324,7 +1324,9 @@ module Dependabot
                 "Regenerate the lockfile with a pnpm version that satisfies the requirement."
         end
 
-        # pnpm 12 reports `Unsupported engine for <path>: wanted: {...} (current: {...})`
+        # pnpm 12 reports `Unsupported engine for <path>: wanted: {...} (current: {...})`. Version selection runs a
+        # pnpm that `engines.pnpm` accepts where one exists (see Helpers.engines_pnpm_version), so reaching this
+        # means no pnpm Dependabot can run satisfies the requirement.
         sig { params(error_message: String).returns(T.nilable(T.noreturn)) }
         def raise_unsupported_pnpm_engine_error(error_message)
           diagnostic = error_message.each_line.find { |line| line.include?("Unsupported engine for ") }
@@ -1334,15 +1336,15 @@ module Dependabot
           wanted, _, current = engines.partition(" (current: ")
           return nil unless current.end_with?(")")
 
-          supported_ver = pnpm_engine_version(wanted)
-          detected_ver = pnpm_engine_version(current.delete_suffix(")"))
-          return nil unless supported_ver && detected_ver
+          wanted_pnpm = pnpm_engine_version(wanted)
+          current_pnpm = pnpm_engine_version(current.delete_suffix(")"))
+          return nil unless wanted_pnpm && current_pnpm
 
           Dependabot.logger.warn(error_message)
           raise Dependabot::ToolVersionNotSupported.new(
             PNPMPackageManager::NAME,
-            sanitize_message(supported_ver),
-            sanitize_message(detected_ver)
+            sanitize_message(wanted_pnpm),
+            PNPMPackageManager::SUPPORTED_VERSIONS.map { |version| "#{version}.*" }.join(", ")
           )
         end
 
