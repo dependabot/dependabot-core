@@ -108,7 +108,7 @@ module Dependabot
         sig { void }
         def run_bun_updater
           dependency_updates_by_target.each do |workspace_name, deps|
-            dependency_updates = deps.map { |d| "#{d.name}@#{d.version}" }
+            dependency_updates = deps.map { |dep| install_spec(dep) }
 
             command = T.let(["install", *dependency_updates], T::Array[String])
             command += ["--filter", workspace_name] if workspace_name
@@ -119,6 +119,18 @@ module Dependabot
               fingerprint: "install <dependency_updates> --save-text-lockfile --ignore-scripts"
             )
           end
+        end
+
+        # Bun treats name@<commit> as an npm dist-tag unless the Git source is explicit.
+        sig { params(dependency: Dependabot::Dependency).returns(String) }
+        def install_spec(dependency)
+          version = dependency.version
+          if version&.match?(/\A[0-9a-f]{40}\z/)
+            url = dependency.source_string("url", allowed_types: ["git"])
+            return "#{dependency.name}@git+#{url}##{version}" if url
+          end
+
+          "#{dependency.name}@#{version}"
         end
 
         # Maps each install target (nil for the repo root, or a workspace

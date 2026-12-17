@@ -1,0 +1,8 @@
+{
+  "name": "native-packages",
+  "packageManager": "bun@1.4.5",
+  "trustedDependencies": [],
+  "dependencies": {
+    "@parcel/watcher": "2.5.4"
+  }
+}

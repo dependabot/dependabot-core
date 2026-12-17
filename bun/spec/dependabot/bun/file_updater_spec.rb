@@ -246,6 +246,31 @@ RSpec.describe Dependabot::Bun::FileUpdater do
       end
     end
 
+    context "when updating a package with platform-specific binaries and an install script" do
+      let(:files) { project_dependency_files("bun/native_packages") }
+      let(:repo_contents_path) { build_tmp_repo("bun/native_packages", path: "projects") }
+      let(:dependency_name) { "@parcel/watcher" }
+      let(:previous_version) { "2.5.4" }
+      let(:version) { "2.5.6" }
+      let(:previous_requirements) do
+        [{ file: "package.json", requirement: previous_version, groups: ["dependencies"], source: nil }]
+      end
+      let(:requirements) do
+        [{ file: "package.json", requirement: version, groups: ["dependencies"], source: nil }]
+      end
+
+      it "preserves libc constraints, install script metadata and the empty trust list", :aggregate_failures do
+        lock = YAML.safe_load(updated_bun_lock.content)
+        packages = lock.fetch("packages")
+
+        expect(packages[dependency_name].first).to eq("@parcel/watcher@2.5.6")
+        expect(packages[dependency_name][2]).to include("hasInstallScript" => true)
+        expect(packages["@parcel/watcher-linux-x64-glibc"][2]).to include("libc" => "glibc")
+        expect(packages["@parcel/watcher-linux-x64-musl"][2]).to include("libc" => "musl")
+        expect(lock).to include("trustedDependencies" => [])
+      end
+    end
+
     %w(workspace_dependency_not_at_root workspace_dependency_not_at_root_v1
        workspace_dependency_not_at_root_v3).each do |project|
       context "with a dependency only declared in a nested workspace package.json (#{project})" do
