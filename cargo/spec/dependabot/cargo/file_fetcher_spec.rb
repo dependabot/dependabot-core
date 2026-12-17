@@ -1689,6 +1689,57 @@ RSpec.describe Dependabot::Cargo::FileFetcher do
       end
     end
 
+    describe "when the main manifest is also the workspace root" do
+      let(:main_cargo_file) do
+        Dependabot::DependencyFile.new(
+          name: "Cargo.toml",
+          content: <<~TOML
+            [package]
+            name = "app"
+            version = "0.1.0"
+            edition = "2021"
+
+            [workspace]
+
+            [workspace.dependencies]
+            serde = "1"
+
+            [dependencies]
+            serde = { workspace = true }
+          TOML
+        )
+      end
+
+      let(:parent_cargo_file) do
+        Dependabot::DependencyFile.new(
+          name: "../Cargo.toml",
+          content: main_cargo_file.content
+        )
+      end
+
+      before do
+        allow(file_fetcher_instance).to receive_messages(
+          cargo_toml: main_cargo_file,
+          cargo_lock: nil,
+          cargo_config: nil,
+          rust_toolchain: nil,
+          fetch_path_dependency_and_workspace_files: []
+        )
+        allow(file_fetcher_instance).to receive(:fetch_file_from_host).and_call_original
+        allow(file_fetcher_instance).to receive(:fetch_file_from_host)
+          .with("./../Cargo.toml", fetch_submodules: true)
+          .and_return(parent_cargo_file)
+      end
+
+      it "does not fetch an alias for the root manifest" do
+        files = file_fetcher_instance.fetch_files
+
+        expect(files.map(&:path)).to include("/Cargo.toml")
+        expect(files.map(&:path).uniq).to eq(files.map(&:path))
+        expect(files.map(&:name)).not_to include("../Cargo.toml")
+      end
+    end
+
     describe "integration with fetch_path_dependency_files" do
       let(:main_file) do
         Dependabot::DependencyFile.new(
