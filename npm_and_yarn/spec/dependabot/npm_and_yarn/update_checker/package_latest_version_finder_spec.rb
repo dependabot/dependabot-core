@@ -1049,6 +1049,31 @@ RSpec.describe Dependabot::NpmAndYarn::UpdateChecker::PackageLatestVersionFinder
 
       it { is_expected.to be_nil }
     end
+
+    context "when the latest dist-tag version is in its cooldown and a higher version is outside it" do
+      let(:cooldown_options) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 3) }
+      let(:dependency_version) { "1.6.0" }
+      let(:target_version) { "1.6.0" }
+      let(:registry_response) do
+        data = JSON.parse(fixture("npm_responses", "etag.json"))
+        old = (Time.now - (30 * 24 * 3600)).utc.iso8601
+        data["dist-tags"] = { "latest" => "1.7.0", "next" => "2.0.0" }
+        data["time"] = data["time"].transform_values { old }
+        data["time"]["1.7.0"] = (Time.now - (6 * 3600)).utc.iso8601
+        data["versions"]["2.0.0"].delete("deprecated")
+        data.to_json
+      end
+
+      before do
+        %w(1.7.0 2.0.0).each do |version|
+          stub_request(:head, "#{registry_base}/etag/-/etag-#{version}.tgz").to_return(status: 200)
+        end
+      end
+
+      it "does not propose a version above latest" do
+        expect(latest_version_from_registry).to eq(Gem::Version.new("1.6.0"))
+      end
+    end
   end
 
   describe "#latest_version_with_no_unlock" do

@@ -16,7 +16,7 @@ require "sorbet-runtime"
 module Dependabot
   module NpmAndYarn
     class UpdateChecker
-      class PackageLatestVersionFinder < Dependabot::Package::PackageLatestVersionFinder
+      class PackageLatestVersionFinder < Dependabot::Package::PackageLatestVersionFinder # rubocop:disable Metrics/ClassLength
         extend T::Sig
 
         sig do
@@ -114,7 +114,7 @@ module Dependabot
 
             return if specified_dist_tag_requirement?
 
-            filtered_releases = releases_outside_cooldown
+            filtered_releases = releases_up_to_latest_dist_tag(releases_outside_cooldown)
             filtered_releases.find { |r| !yanked_version?(r.version) }&.version
           end
         end
@@ -378,6 +378,24 @@ module Dependabot
           return false if yanked_version?(version)
 
           true
+        end
+
+        # When the version tagged `latest` is still in its cooldown, `version_from_dist_tags`
+        # returns nil. Cap the fallback at `latest` (as npm does) so that a higher release that
+        # isn't tagged `latest`, such as a beta published under `next`, isn't proposed instead.
+        sig do
+          params(releases: T::Array[Dependabot::Package::PackageRelease])
+            .returns(T::Array[Dependabot::Package::PackageRelease])
+        end
+        def releases_up_to_latest_dist_tag(releases)
+          dist_tags = package_details&.dist_tags
+          return releases unless dist_tags
+          return releases unless dist_tags["latest"]
+
+          latest_version = Version.new(dist_tags["latest"])
+          return releases unless wants_latest_dist_tag?(latest_version)
+
+          releases.select { |release| release.version <= latest_version }
         end
 
         sig { params(version: Dependabot::Version).returns(T::Boolean) }
