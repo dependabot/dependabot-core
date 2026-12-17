@@ -34,7 +34,9 @@ module Dependabot
               file
             elsif parent_workspace_lockfile?(file)
               # The fetcher treats ancestor files as context. A member's lock must ship with its manifest.
-              file.dup.tap { |lockfile| lockfile.support_file = false }
+              lockfile = file.dup
+              lockfile.support_file = false
+              lockfile
             end
           end,
           T.nilable(T::Array[DependencyFile])
