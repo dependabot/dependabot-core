@@ -161,6 +161,42 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
       end
     end
 
+    context "with a parenthesized requirement" do
+      let(:pyproject_content) do
+        <<~TOML
+          [project]
+          name = "example"
+          version = "1.0.0"
+          dependencies = ["fastapi(==0.115.12)"]
+        TOML
+      end
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "fastapi",
+          version: "0.122.0",
+          requirements: [{
+            file: "pyproject.toml", requirement: "==0.122.0", groups: [], source: nil
+          }],
+          previous_requirements: [{
+            file: "pyproject.toml", requirement: "==0.115.12", groups: [], source: nil
+          }],
+          previous_version: "0.115.12",
+          package_manager: "uv"
+        )
+      end
+
+      before do
+        allow(updater).to receive(:updated_pyproject_content).and_call_original
+      end
+
+      it "updates the dependency requirement" do
+        pyproject = updated_files.find { |file| file.name == "pyproject.toml" }
+
+        expect(pyproject.content).to include('"fastapi==0.122.0"')
+      end
+    end
+
     context "when the lockfile doesn't change" do
       before do
         allow(updater).to receive(:updated_lockfile_content).and_return(lockfile_content)
