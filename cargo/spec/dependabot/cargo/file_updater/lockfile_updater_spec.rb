@@ -1070,6 +1070,84 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
             expect(updated_lockfile_content)
               .to include("git+https://github.com/BurntSushi/utf8-ranges#83141b376b93484341c68fbca3ca110ae5cd2708")
           end
+
+          it "adds transport rewriting for a transitive-only SSH host while preserving Git config" do
+            allow(updater).to receive(:run_cargo_command).and_call_original
+            transitive_lockfile = <<~LOCK
+              [[package]]
+              name = "dependabot"
+              version = "0.1.0"
+              dependencies = [
+               "helper",
+               "time",
+              ]
+
+              [[package]]
+              name = "helper"
+              version = "1.0.0"
+              source = "git+ssh://git@transitive.example/org/helper.git#1234567890abcdef"
+
+              [[package]]
+              name = "time"
+              version = "0.1.38"
+              source = "registry+https://github.com/rust-lang/crates.io-index"
+            LOCK
+            allow(manifest).to receive(:content).and_return(
+              <<~TOML
+                [package]
+                name = "dependabot"
+                version = "0.1.0"
+
+                [dependencies]
+                time = "0.1.40"
+              TOML
+            )
+            allow(lockfile).to receive(:content).and_return(transitive_lockfile)
+
+            config_keys = %w(
+              GIT_CONFIG_COUNT
+              GIT_CONFIG_KEY_0
+              GIT_CONFIG_VALUE_0
+              GIT_CONFIG_KEY_1
+              GIT_CONFIG_VALUE_1
+            )
+            previous = config_keys.to_h { |key| [key, ENV.fetch(key, nil)] }
+            ENV["GIT_CONFIG_COUNT"] = "2"
+            ENV["GIT_CONFIG_KEY_0"] = "url.https://existing.example/.insteadOf"
+            ENV["GIT_CONFIG_VALUE_0"] = "ssh://git@existing.example/"
+            ENV["GIT_CONFIG_KEY_1"] = "http.https://example.com/.extraHeader"
+            ENV["GIT_CONFIG_VALUE_1"] = "AUTHORIZATION: value"
+            captured_env = nil
+            status = instance_double(Process::Status, success?: true)
+            allow(Open3).to receive(:capture2e) do |env, _command|
+              captured_env = env
+              content = File.read("Cargo.lock")
+              File.write("Cargo.lock", content.sub('version = "0.1.38"', 'version = "0.1.40"'))
+              ["", status]
+            end
+
+            begin
+              updated_lockfile_content
+
+              expect(captured_env.fetch("GIT_CONFIG_COUNT")).to eq("3")
+              expect(ENV.fetch("GIT_CONFIG_KEY_0"))
+                .to eq("url.https://existing.example/.insteadOf")
+              expect(ENV.fetch("GIT_CONFIG_VALUE_0"))
+                .to eq("ssh://git@existing.example/")
+              expect(ENV.fetch("GIT_CONFIG_KEY_1"))
+                .to eq("http.https://example.com/.extraHeader")
+              expect(ENV.fetch("GIT_CONFIG_VALUE_1"))
+                .to eq("AUTHORIZATION: value")
+              expect(captured_env.fetch("GIT_CONFIG_KEY_2"))
+                .to eq("url.https://transitive.example/.insteadOf")
+              expect(captured_env.fetch("GIT_CONFIG_VALUE_2"))
+                .to eq("ssh://git@transitive.example/")
+            ensure
+              previous.each do |key, value|
+                value.nil? ? ENV.delete(key) : ENV[key] = value
+              end
+            end
+          end
         end
 
         context "when fetching SSH git dependencies using local repositories" do
