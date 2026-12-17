@@ -97,7 +97,6 @@ module Dependabot
 
           sig { returns(T.nilable(String)) }
           def distribution_type
-            url = T.must(@requirements[0]).source_string("url")
             # Anchor to the `-bin.zip` / `-all.zip` filename suffix so a path segment such as a
             # mirror host (e.g. https://binaries.example.com/...) can't false-match `bin`/`all`.
             distribution_url&.match(/-(bin|all)\.zip/)&.captures&.first
@@ -105,8 +104,7 @@ module Dependabot
 
           sig { returns(T.nilable(String)) }
           def distribution_url
-            source = T.let(T.must(@requirements[0])[:source], T::Hash[Symbol, String])
-            source[:url]&.gsub("\\:", ":")
+            T.must(@requirements[0]).source_string("url")&.gsub("\\:", ":")
           end
 
           sig { returns(T.nilable(String)) }
