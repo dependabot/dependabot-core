@@ -16,31 +16,32 @@ RSpec.describe Dependabot::Bun::FileUpdater::BunLockfileUpdater do
     )
   end
 
+  let(:remote_manifest_name) { "../packages/remote/package.json" }
   let(:dependency) do
     Dependabot::Dependency.new(
       name: "etag",
       version: "1.8.1",
       previous_version: "1.0.1",
       package_manager: "bun",
-      requirements: [{ file: "../packages/remote/package.json", requirement: "^1.8.1", groups: [], source: nil }],
-      previous_requirements: [
-        { file: "../packages/remote/package.json", requirement: "^1.0.0", groups: [], source: nil }
-      ]
+      requirements: [{ file: remote_manifest_name, requirement: "^1.0.0", groups: [], source: nil }],
+      previous_requirements: [{ file: remote_manifest_name, requirement: "^1.0.0", groups: [], source: nil }]
     )
   end
+  let(:bun_lock_name) { "bun.lock" }
   let(:bun_lock) do
     Dependabot::DependencyFile.new(
-      name: "bun.lock",
+      name: bun_lock_name,
       content: "{\"lockfileVersion\": 1, \"packages\": {}}",
       directory: "/app"
     )
   end
+  let(:root_package_json_content) { '{"name":"app"}' }
   let(:root_package_json) do
-    Dependabot::DependencyFile.new(name: "package.json", content: '{"name":"app"}', directory: "/app")
+    Dependabot::DependencyFile.new(name: "package.json", content: root_package_json_content, directory: "/app")
   end
   let(:remote_package_json) do
     Dependabot::DependencyFile.new(
-      name: "../packages/remote/package.json",
+      name: remote_manifest_name,
       content: '{"name":"remote","dependencies":{"etag":"^1.0.0"}}',
       directory: "/app"
     )
@@ -53,22 +54,51 @@ RSpec.describe Dependabot::Bun::FileUpdater::BunLockfileUpdater do
     allow(Dependabot::Bun::Helpers).to receive(:run_bun_command)
     allow(File).to receive(:write)
     allow(FileUtils).to receive(:mkdir_p)
-    allow(File).to receive(:read).with("bun.lock").and_return("{}")
+    allow(File).to receive(:read).with(bun_lock_name).and_return("{}")
   end
 
   describe "#updated_bun_lock_content" do
-    it "does not target a manifest outside the job directory with --filter" do
-      updater.updated_bun_lock_content(bun_lock)
+    context "when the dependency is only declared outside the lockfile's root" do
+      it "raises DependencyFileNotResolvable without running bun" do
+        expect { updater.updated_bun_lock_content(bun_lock) }.to raise_error(
+          Dependabot::DependencyFileNotResolvable,
+          %r{etag is only declared in /packages/remote/package\.json}
+        )
+        expect(Dependabot::Bun::Helpers).not_to have_received(:run_bun_command)
+      end
+    end
 
-      expect(Dependabot::Bun::Helpers).not_to have_received(:run_bun_command)
-        .with(array_including("--filter"), any_args)
-      expect(Dependabot::Bun::Helpers).to have_received(:run_bun_command)
-        .with(["install", "etag@1.8.1", "--save-text-lockfile", "--ignore-scripts"], any_args)
+    context "when the dependency is also declared in the job's package.json" do
+      let(:root_package_json_content) { '{"name":"app","dependencies":{"etag":"^1.0.0"}}' }
+
+      it "installs it there without targeting the outside manifest with --filter" do
+        updater.updated_bun_lock_content(bun_lock)
+
+        expect(Dependabot::Bun::Helpers).not_to have_received(:run_bun_command)
+          .with(array_including("--filter"), any_args)
+        expect(Dependabot::Bun::Helpers).to have_received(:run_bun_command)
+          .with(["install", "etag@1.8.1", "--save-text-lockfile", "--ignore-scripts"], any_args)
+      end
+    end
+
+    context "when the lockfile is in a parent directory that contains the manifest" do
+      let(:bun_lock_name) { "../bun.lock" }
+
+      it "targets the manifest's workspace with --filter" do
+        updater.updated_bun_lock_content(bun_lock)
+
+        expect(Dependabot::Bun::Helpers).to have_received(:run_bun_command).with(
+          ["install", "etag@1.8.1", "--filter", "./../packages/remote", "--save-text-lockfile", "--ignore-scripts"],
+          any_args
+        )
+      end
     end
 
     context "when bun reports that a filter matched no workspace" do
+      let(:bun_lock_name) { "../bun.lock" }
+
       before do
-        message = "error: No workspace packages matched the filter \"./apps/mobile\"\n"
+        message = "error: No workspace packages matched the filter \"./../packages/remote\"\n"
         allow(Dependabot::Bun::Helpers).to receive(:run_bun_command).and_raise(
           Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: message, error_context: {})
         )
@@ -76,7 +106,7 @@ RSpec.describe Dependabot::Bun::FileUpdater::BunLockfileUpdater do
 
       it "raises DependencyFileNotResolvable" do
         expect { updater.updated_bun_lock_content(bun_lock) }
-          .to raise_error(Dependabot::DependencyFileNotResolvable, %r{matches "./apps/mobile"})
+          .to raise_error(Dependabot::DependencyFileNotResolvable, %r{matches "./../packages/remote"})
       end
     end
   end
