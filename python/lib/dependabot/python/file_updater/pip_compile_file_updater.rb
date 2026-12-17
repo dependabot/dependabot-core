@@ -13,11 +13,12 @@ require "dependabot/python/language_version_manager"
 require "dependabot/python/native_helpers"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/authed_url_builder"
+require "dependabot/python/dependency_hashes"
 
 module Dependabot
   module Python
     class FileUpdater
-      # rubocop:disable Metrics/ClassLength
+      # rubocop:disable-next Metrics/ClassLength
       class PipCompileFileUpdater
         extend T::Sig
 
@@ -218,7 +219,8 @@ module Dependabot
               removed: dep.removed?
             )],
             dependency_files: files,
-            credentials: credentials
+            credentials: credentials,
+            index_urls: @index_urls
           ).updated_dependency_files
         end
 
@@ -262,9 +264,9 @@ module Dependabot
           )
         end
 
-        sig { returns(T::Hash[String, T.untyped]) }
+        sig { returns(T::Hash[String, String]) }
         def python_env
-          env = {}
+          env = T.let({}, T::Hash[String, String])
 
           # Handle Apache Airflow 1.10.x installs
           if dependency_files.any? { |f| T.must(f.content).include?("apache-airflow") }
@@ -334,7 +336,8 @@ module Dependabot
             dependency_name: T.must(dependency).name,
             old_requirement: old_req.requirement_string,
             new_requirement: "==#{T.must(dependency).version}",
-            index_urls: @index_urls
+            index_urls: @index_urls,
+            dependency_file_name: file.name
           ).updated_content
         end
 
@@ -354,7 +357,8 @@ module Dependabot
             dependency_name: T.must(dependency).name,
             old_requirement: old_req.requirement_string,
             new_requirement: T.must(T.must(new_req).requirement_string),
-            index_urls: @index_urls
+            index_urls: @index_urls,
+            dependency_file_name: file.name
           ).updated_content
         end
 
@@ -363,7 +367,17 @@ module Dependabot
           content = replace_header_with_original(updated_content, T.must(file.content))
           content = remove_new_warnings(content, T.must(file.content))
           content = update_hashes_if_required(content, T.must(file.content))
+          content = scrub_index_url_credentials(content)
           replace_absolute_file_paths(content, T.must(file.content))
+        end
+
+        # Index URLs are passed to pip-compile with credentials embedded so the
+        # private index can be fetched, and pip-tools emits those URLs verbatim
+        # into the compiled file when index-url emission is active. Strip any
+        # userinfo so tokens are never written into the regenerated file.
+        sig { params(content: String).returns(String) }
+        def scrub_index_url_credentials(content)
+          content.gsub(%r{^(--(?:extra-)?index-url[= ]https?://)[^/\s]+@}, "\\1")
         end
 
         sig { params(updated_content: String, original_content: String).returns(String) }
@@ -419,45 +433,40 @@ module Dependabot
             deps_to_augment_hashes_for(updated_content, original_content)
 
           updated_content_with_hashes = updated_content
-          deps_to_update.each do |mtch|
-            updated_string = mtch.to_s.sub(
+          deps_to_update.each do |entry|
+            updated_string = entry.text.sub(
               RequirementParser::HASHES,
               package_hashes_for(
-                name: mtch.named_captures.fetch("name"),
-                version: mtch.named_captures.fetch("version"),
-                algorithm: mtch.named_captures.fetch("algorithm")
-              ).sort.join(T.must(hash_separator(mtch.to_s)))
+                name: entry.name,
+                version: entry.version,
+                algorithm: entry.required_algorithm
+              ).sort.join(T.must(hash_separator(entry.text)))
             )
 
-            updated_content_with_hashes = updated_content_with_hashes
-                                          .gsub(mtch.to_s, updated_string)
+            updated_content_with_hashes = updated_content_with_hashes.gsub(entry.text, updated_string)
           end
           updated_content_with_hashes
         end
 
-        sig { params(updated_content: String, original_content: String).returns(T::Array[T.untyped]) }
+        sig do
+          params(updated_content: String, original_content: String)
+            .returns(T::Array[RequirementParser::CompiledRequirement])
+        end
         def deps_to_augment_hashes_for(updated_content, original_content)
-          regex = /^#{RequirementParser::INSTALL_REQ_WITH_REQUIREMENT}/o
+          updated = RequirementParser.compiled_requirements(updated_content)
+          original = RequirementParser.compiled_requirements(original_content)
+          new_deps = T.let([], T::Array[RequirementParser::CompiledRequirement])
+          changed_hashes_deps = T.let([], T::Array[RequirementParser::CompiledRequirement])
 
-          new_matches = []
-          updated_content.scan(regex) { new_matches << Regexp.last_match }
+          updated.each do |entry|
+            previous = original.find { |candidate| candidate.name == entry.name }
+            next new_deps << entry unless previous
 
-          old_matches = []
-          original_content.scan(regex) { old_matches << Regexp.last_match }
+            old_hashes = previous.hashes
+            next unless old_hashes
 
-          new_deps = []
-          changed_hashes_deps = []
-
-          new_matches.each do |mtch|
-            nm = mtch.named_captures["name"]
-            old_match = old_matches.find { |m| m.named_captures["name"] == nm }
-
-            next new_deps << mtch unless old_match
-            next unless old_match.named_captures["hashes"]
-
-            old_count = old_match.named_captures["hashes"].split("--hash").count
-            new_count = mtch.named_captures["hashes"].split("--hash").count
-            changed_hashes_deps << mtch if new_count < old_count
+            new_count = T.must(entry.hashes).split("--hash").count
+            changed_hashes_deps << entry if new_count < old_hashes.split("--hash").count
           end
 
           return [] if changed_hashes_deps.none?
@@ -466,6 +475,7 @@ module Dependabot
         end
 
         sig { params(name: String, version: String, algorithm: String).returns(T::Array[String]) }
+        # rubocop:disable-next Metrics/PerceivedComplexity
         def package_hashes_for(name:, version:, algorithm:)
           index_urls = @index_urls || [nil]
           hashes = []
@@ -477,14 +487,17 @@ module Dependabot
             args << index_url if index_url
 
             begin
-              native_helper_hashes = T.cast(
-                SharedHelpers.run_helper_subprocess(
-                  command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
-                  function: "get_dependency_hash",
-                  args: args
-                ),
-                T::Array[T::Hash[String, String]]
-              ).map { |h| "--hash=#{algorithm}:#{h['hash']}" }
+              helper_result = SharedHelpers.run_helper_subprocess(
+                command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
+                function: "get_dependency_hash",
+                args: args
+              )
+
+              # Skip this index if helper returned nil (can happen with unavailable registries)
+              next if helper_result.nil?
+
+              native_helper_hashes = DependencyHashes.from_helper_result(helper_result)
+                                                     .map { |hash| "--hash=#{algorithm}:#{hash}" }
 
               hashes.concat(native_helper_hashes)
             rescue SharedHelpers::HelperSubprocessFailed => e
@@ -494,9 +507,10 @@ module Dependabot
             end
           end
 
+          raise DependencyFileNotResolvable, "Unable to find hashes for package #{name}" if hashes.empty?
+
           hashes
         end
-
         sig { params(requirement_string: String).returns(T.nilable(String)) }
         def hash_separator(requirement_string)
           hash_regex = RequirementParser::HASH
@@ -613,19 +627,24 @@ module Dependabot
 
         sig { returns(T::Array[String]) }
         def pip_tools_config_options
-          return [] unless pip_tools_config_file&.content
+          file = pip_tools_config_file
+          return [] unless file&.content
 
-          config = parse_pip_tools_config
-          return [] unless config
+          parsed = T.cast(TomlRB.parse(T.must(file.content)), Object)
+          return [] unless parsed.is_a?(Hash)
 
-          options = []
-          options << "--allow-unsafe" if config["allow-unsafe"] == true
-          options << "--strip-extras" if config["strip-extras"] == true
+          config = T.cast(parsed["pip-tools"], Object)
+          return [] unless config.is_a?(Hash)
 
-          options.concat(resolver_option_from_config(config))
-          options.concat(unsafe_package_options_from_config(config))
+          options = T.let([], T::Array[String])
+          options << "--allow-unsafe" if T.cast(config["allow-unsafe"], Object) == true
+          options << "--strip-extras" if T.cast(config["strip-extras"], Object) == true
 
+          options.concat(resolver_option_from_config(T.cast(config["resolver"], Object)))
+          options.concat(unsafe_package_options_from_config(T.cast(config["unsafe-package"], Object)))
           options
+        rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
+          []
         end
 
         sig { params(existing_options: T::Array[String], option: String).returns(T::Boolean) }
@@ -638,31 +657,19 @@ module Dependabot
           false
         end
 
-        sig { params(config: T::Hash[String, T.untyped]).returns(T::Array[String]) }
-        def resolver_option_from_config(config)
-          resolver = config["resolver"]
+        sig { params(resolver: Object).returns(T::Array[String]) }
+        def resolver_option_from_config(resolver)
           return [] unless resolver.is_a?(String)
           return [] if resolver.empty?
 
           ["--resolver=#{resolver}"]
         end
 
-        sig { params(config: T::Hash[String, T.untyped]).returns(T::Array[String]) }
-        def unsafe_package_options_from_config(config)
-          Array(config["unsafe-package"])
-            .select { |package_name| package_name.is_a?(String) && !package_name.empty? }
-            .map { |package_name| "--unsafe-package=#{package_name}" }
-        end
-
-        sig { returns(T.nilable(T::Hash[String, T.untyped])) }
-        def parse_pip_tools_config
-          parsed = T.let(TomlRB.parse(T.must(pip_tools_config_file).content), T::Hash[String, T.untyped])
-          pip_tools_config = parsed["pip-tools"]
-          return unless pip_tools_config.is_a?(Hash)
-
-          pip_tools_config
-        rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
-          nil
+        sig { params(value: Object).returns(T::Array[String]) }
+        def unsafe_package_options_from_config(value)
+          Array(value).filter_map do |package_name|
+            "--unsafe-package=#{package_name}" if package_name.is_a?(String) && !package_name.empty?
+          end
         end
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
@@ -807,7 +814,6 @@ module Dependabot
           dependency_files.select { |f| f.name.end_with?("setup.cfg") }
         end
       end
-      # rubocop:enable Metrics/ClassLength
     end
   end
 end

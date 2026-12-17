@@ -1,4 +1,4 @@
-# typed: false
+# typed: true
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -9,6 +9,7 @@ require "dependabot/dependency_file"
 require "dependabot/dependency"
 require "dependabot/requirements_update_strategy"
 require_common_spec "update_checkers/shared_examples_for_update_checkers"
+require_relative "../../support/crates_index"
 
 RSpec.describe Dependabot::Cargo::UpdateChecker do
   let(:dependency_version) { "0.1.38" }
@@ -65,10 +66,11 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
   end
   let(:crates_fixture_name) { "#{dependency_name}.json" }
   let(:crates_response) { fixture("crates_io_responses", crates_fixture_name) }
-  let(:crates_url) { "https://crates.io/api/v1/crates/#{dependency_name}" }
+  let(:crates_index_url) { CratesIndex.url(dependency_name) }
+  let(:crates_index_response) { CratesIndex.response_from_api(dependency_name, crates_response) }
 
   before do
-    stub_request(:get, crates_url).to_return(status: 200, body: crates_response)
+    stub_request(:get, crates_index_url).to_return(status: 200, body: crates_index_response) if crates_response
   end
 
   it_behaves_like "an update checker"
@@ -244,7 +246,7 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "cargo",
-            vulnerable_versions: ["<= 0.1.39"]
+            vulnerable_versions: [Dependabot::Cargo::Requirement.new("<= 0.1.39")]
           )
         ]
       end
@@ -377,7 +379,7 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "cargo",
-            vulnerable_versions: ["<= 0.1.38"]
+            vulnerable_versions: [Dependabot::Cargo::Requirement.new("<= 0.1.38")]
           )
         ]
       end
@@ -479,7 +481,7 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
 
   describe "#updated_requirements" do
     it "delegates to the RequirementsUpdater" do
-      expect(described_class::RequirementsUpdater)
+      expect(Dependabot::Cargo::UpdateChecker::RequirementsUpdater)
         .to receive(:new)
         .with(
           requirements: requirements,
@@ -507,13 +509,13 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "cargo",
-            vulnerable_versions: ["<= 0.1.38"]
+            vulnerable_versions: [Dependabot::Cargo::Requirement.new("<= 0.1.38")]
           )
         ]
       end
 
       it "delegates to the RequirementsUpdater" do
-        expect(described_class::RequirementsUpdater)
+        expect(Dependabot::Cargo::UpdateChecker::RequirementsUpdater)
           .to receive(:new)
           .with(
             requirements: requirements,
@@ -560,7 +562,7 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
         )
         allow(git_checker).to receive_messages(
           pinned_ref_looks_like_version?: true,
-          local_tag_for_latest_version: { tag: "v1.5.0" }
+          local_tag_for_latest_version: Dependabot::GitTagDetails.new(tag: "v1.5.0")
         )
       end
 
@@ -798,7 +800,7 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
             Dependabot::SecurityAdvisory.new(
               dependency_name: "getrandom",
               package_manager: "cargo",
-              vulnerable_versions: [">= 0.4.0, < 0.4.3"]
+              vulnerable_versions: [Dependabot::Cargo::Requirement.new(">= 0.4.0, < 0.4.3")]
             )
           ]
         end
@@ -816,7 +818,10 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
               Dependabot::SecurityAdvisory.new(
                 dependency_name: "getrandom",
                 package_manager: "cargo",
-                vulnerable_versions: [">= 0.2.0, < 0.2.17", ">= 0.4.0, < 0.4.3"]
+                vulnerable_versions: [
+                  Dependabot::Cargo::Requirement.new(">= 0.2.0, < 0.2.17"),
+                  Dependabot::Cargo::Requirement.new(">= 0.4.0, < 0.4.3")
+                ]
               )
             ]
           end

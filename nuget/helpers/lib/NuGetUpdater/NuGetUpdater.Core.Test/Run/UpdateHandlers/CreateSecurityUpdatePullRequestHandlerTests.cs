@@ -117,6 +117,7 @@ public class CreateSecurityUpdatePullRequestHandlerTests : UpdateHandlersTestsBa
                         new()
                         {
                             Name = "Some.Dependency",
+                            Directory = "/src",
                             Version = "2.0.0",
                             Requirements = [
                                 new() { Requirement = "2.0.0", File = "/src/project.csproj", Groups = ["dependencies"], Source = new() { SourceUrl = null } },
@@ -264,6 +265,7 @@ public class CreateSecurityUpdatePullRequestHandlerTests : UpdateHandlersTestsBa
                         new()
                         {
                             Name = "Some.Dependency",
+                            Directory = "/src",
                             Version = "2.0.0",
                             Requirements = [
                                 new() { Requirement = "2.0.0", File = "/src/project1.csproj", Groups = ["dependencies"], Source = new() { SourceUrl = null } },
@@ -501,15 +503,23 @@ public class CreateSecurityUpdatePullRequestHandlerTests : UpdateHandlersTestsBa
         );
     }
 
-    [Fact]
-    public async Task GeneratesSecurityUpdateIgnored()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(">= 0")]
+    public async Task GeneratesSecurityUpdateIgnored(string? versionRequirement)
     {
         // vulnerable dependency exists, but it is explicitly ignored
         await TestAsync(
             job: new Job()
             {
                 Dependencies = ["Some.Dependency"],
-                IgnoreConditions = [new() { DependencyName = "Some.Dependency" }],
+                IgnoreConditions = [
+                    new()
+                    {
+                        DependencyName = "Some.Dependency",
+                        VersionRequirement = versionRequirement is null ? null : Requirement.Parse(versionRequirement),
+                    }
+                ],
                 SecurityAdvisories = [new() { DependencyName = "Some.Dependency", AffectedVersions = [Requirement.Parse("= 1.0.0")] }],
                 SecurityUpdatesOnly = true,
                 Source = CreateJobSource("/src"),
@@ -968,6 +978,7 @@ public class CreateSecurityUpdatePullRequestHandlerTests : UpdateHandlersTestsBa
                         new()
                         {
                             Name = "Some.Dependency",
+                            Directory = "/src/client",
                             Version = "2.0.0",
                             Requirements = [
                                 new() { Requirement = "2.0.0", File = "/src/client/client.csproj", Groups = ["dependencies"], Source = new() { SourceUrl = null } },

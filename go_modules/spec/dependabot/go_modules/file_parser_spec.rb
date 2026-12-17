@@ -1,11 +1,14 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve fixtures and matcher calls in class-scope generated examples.
+
 require "spec_helper"
 require "dependabot/dependency_file"
 require "dependabot/source"
 require "dependabot/dependency"
 require "dependabot/go_modules/file_parser"
+require "dependabot/go_modules/go_mod_manifest"
 require_common_spec "file_parsers/shared_examples_for_file_parsers"
 
 RSpec.describe Dependabot::GoModules::FileParser do
@@ -274,6 +277,64 @@ RSpec.describe Dependabot::GoModules::FileParser do
 
     its(:length) { is_expected.to eq(4) }
 
+    context "with tool directives" do
+      let(:project_name) { "tool_directives" }
+      let(:go_mod_content) do
+        fixture("projects", project_name, "go.mod") + <<~MOD
+          require example.com/tool v1.0.0 // indirect
+          require example.com/imported v1.2.0
+          tool example.com/imported/cmd/format
+        MOD
+      end
+
+      it "exposes the owning module once, using its pinned requirement rather than either package path" do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+        expect(dependencies.select(&:top_level?).map(&:name)).to contain_exactly(
+          "example.com/tools", "example.com/imported"
+        )
+        tools = dependencies.find { |dep| dep.name == "example.com/tools" }
+        expect(tools.version).to eq("1.0.0")
+        expect(tools.requirements).to contain_exactly(
+          { file: "go.mod", requirement: "v1.0.0", groups: [],
+            source: { type: "default", source: "example.com/tools" } }
+        )
+        expect(dependencies.find { |dep| dep.name == "example.com/tool" }).not_to be_top_level
+        expect(Dependabot::SharedHelpers).not_to have_received(:run_shell_command)
+          .with(start_with("go", "list"), any_args)
+      end
+
+      context "when the tool's module is replaced" do
+        let(:go_mod_content) { super() + "replace example.com/tools => ./local\n" }
+
+        it "does not emit the replaced tool module" do
+          expect(dependencies.map(&:name)).not_to include("example.com/tools")
+        end
+      end
+    end
+
+    context "when multiple required modules match tool package paths" do
+      let(:project_name) { "ambiguous_tool" }
+      let(:go_mod_content) { fixture("projects", project_name, "go.mod") }
+
+      it "uses the actual provider, even if it is the shorter path, and leaves unresolved tools alone" do
+        allow(Dependabot.logger).to receive(:warn)
+        expect(dependencies.select(&:top_level?).map(&:name)).to contain_exactly("example.com/tools")
+        expect(Dependabot.logger).to have_received(:warn).with(%r{example\.com/tools/cmd/missing})
+      end
+
+      it "does not guess or abort parsing when the ownership command fails" do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+          .with(start_with("go", "list"), any_args)
+          .and_raise(Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "lookup failed", error_context: {}))
+        allow(Dependabot.logger).to receive(:warn)
+        expect(dependencies.reject(&:top_level?).map(&:name)).to contain_exactly(
+          "example.com/tools", "example.com/tools/cmd"
+        )
+        expect(Dependabot.logger).to have_received(:warn).with(%r{/go\.mod})
+      end
+    end
+
     describe "top level dependencies" do
       subject(:dependencies) do
         parser.parse.select(&:top_level?)
@@ -540,6 +601,80 @@ RSpec.describe Dependabot::GoModules::FileParser do
       its(:length) { is_expected.to eq(0) }
     end
 
+    context "with typed command output" do
+      let(:command_status) { instance_double(Process::Status, success?: true) }
+      let(:required) { { "Path" => "example.com/module", "Version" => "v1.2.3" } }
+      let(:manifest_json) { JSON.generate("Require" => [required]) }
+
+      before do
+        allow(Open3).to receive(:capture3).and_call_original
+        allow(Open3).to receive(:capture3)
+          .with("go mod edit -json").and_return([manifest_json, "", command_status])
+      end
+
+      it "preserves dependency details from the command" do
+        expect(dependencies.first).to have_attributes(name: "example.com/module", version: "1.2.3")
+        expect(dependencies.first.requirements.first).to have_attributes(requirement: "v1.2.3", file: "go.mod")
+      end
+
+      context "when the original manifest contains a malformed later entry" do
+        let(:manifest_json) { JSON.generate("Require" => [required, nil]) }
+
+        it "does not return a partially parsed dependency list" do
+          expect { dependencies }.to raise_error(
+            Dependabot::GoModules::GoModManifest::InvalidOutput,
+            "go mod edit -json for /go.mod: Require[1] must be an object"
+          )
+        end
+      end
+
+      context "when go mod edit returns malformed JSON" do
+        let(:manifest_json) { '{"do-not-echo-this":' }
+
+        it "reports the original manifest path" do
+          expect { dependencies }.to raise_error(
+            Dependabot::GoModules::GoModManifest::InvalidOutput,
+            "go mod edit -json for /go.mod: result must be valid JSON"
+          )
+        end
+      end
+
+      context "when a matching replacement precedes malformed data" do
+        let(:manifest_json) do
+          JSON.generate(
+            "Require" => [required],
+            "Replace" => [{ "Old" => { "Path" => required.fetch("Path") }, "New" => { "Path" => "../local" } }, nil]
+          )
+        end
+
+        it "does not hide the later replacement behind a match" do
+          expect { dependencies }.to raise_error(
+            Dependabot::GoModules::GoModManifest::InvalidOutput,
+            "go mod edit -json for /go.mod: Replace[1] must be an object"
+          )
+        end
+      end
+
+      [nil, "v1.2.3", "v9.0.0", ""].each do |old_version|
+        context "with replacement version #{old_version.inspect}" do
+          let(:manifest_json) do
+            JSON.generate(
+              "Require" => [required],
+              "Replace" => [{
+                "Old" => { "Path" => required.fetch("Path"), "Version" => old_version },
+                "New" => { "Path" => "example.com/replacement", "Version" => "v1.0.0" }
+              }]
+            )
+          end
+
+          it "skips only replacements for this dependency version" do
+            expected_names = old_version.nil? || old_version == "v1.2.3" ? [] : ["example.com/module"]
+            expect(dependencies.map(&:name)).to eq(expected_names)
+          end
+        end
+      end
+    end
+
     context "when using a monorepo" do
       let(:project_name) { "monorepo" }
       let(:go_mod_content) { fixture("projects", project_name, "go.mod") }
@@ -641,6 +776,22 @@ RSpec.describe Dependabot::GoModules::FileParser do
         expect(top_level_names).to include("rsc.io/quote")
         expect(top_level_names).to include("golang.org/x/tools")
       end
+
+      context "when a workspace module returns malformed output" do
+        before do
+          status = instance_double(Process::Status, success?: true)
+          allow(Open3).to receive(:capture3).and_call_original
+          allow(Open3).to receive(:capture3)
+            .with("go mod edit -json").and_return(['{"Require":[]}', "", status], ['{"Require":[null]}', "", status])
+        end
+
+        it "identifies the workspace manifest rather than the temporary path" do
+          expect { dependencies }.to raise_error(
+            Dependabot::GoModules::GoModManifest::InvalidOutput,
+            "go mod edit -json for /libs/go.mod: Require[0] must be an object"
+          )
+        end
+      end
     end
   end
 
@@ -683,6 +834,51 @@ RSpec.describe Dependabot::GoModules::FileParser do
 
       it "does not require a root go.mod" do
         expect { parser.parse }.not_to raise_error
+      end
+
+      context "when only one member declares tools" do
+        let(:api_go_mod) do
+          content = fixture("projects", "tool_directives", "go.mod") + <<~MOD
+            require example.com/worker v1.0.0 // indirect
+            tool example.com/worker/cmd/check
+          MOD
+          Dependabot::DependencyFile.new(name: "api/go.mod", content: content)
+        end
+        let(:worker_go_mod) do
+          Dependabot::DependencyFile.new(name: "worker/go.mod", content: <<~MOD)
+            module example.com/worker
+            go 1.24
+            require example.com/tools v1.0.0 // indirect
+          MOD
+        end
+
+        it "promotes the external owner only in the declaring member, never a workspace-local tool" do
+          expect(dependencies.select(&:top_level?).map(&:name)).to contain_exactly("example.com/tools")
+          tools = dependencies.find { |dep| dep.name == "example.com/tools" }
+          expect(tools.requirements.map(&:file)).to contain_exactly("api/go.mod")
+        end
+
+        context "when the workspace overrides the tool provider" do
+          let(:go_work) do
+            Dependabot::DependencyFile.new(
+              name: "go.work",
+              content: "#{super().content}\nreplace example.com/tools v1.0.0 => ./fork\n"
+            )
+          end
+
+          before do
+            allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_call_original
+            allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+              .with(start_with("go", "list"), any_args)
+              .and_return(
+                "example.com/tools example.com/tools false\nexample.com/tools/cmd/generate example.com/tools false\n"
+              )
+          end
+
+          it "leaves the overridden requirement indirect" do
+            expect(dependencies.find { |dep| dep.name == "example.com/tools" }).not_to be_top_level
+          end
+        end
       end
     end
   end
@@ -736,7 +932,7 @@ RSpec.describe Dependabot::GoModules::FileParser do
       it "returns the correct package manager" do
         expect(package_manager.name).to eq "go_modules"
         expect(package_manager.requirement).to be_nil
-        expect(package_manager.version.to_s).to eq "1.26.5"
+        expect(package_manager.version.to_s).to eq "1.27.0"
       end
     end
 

@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve fixtures and matchers in the class-scope generated Bazelisk examples.
+
 require "spec_helper"
 require "dependabot/dependency_file"
 require "dependabot/bazel/file_parser"
@@ -25,6 +27,36 @@ RSpec.describe Dependabot::Bazel::FileParser do
   let(:dependency_files) { bazel_project_dependency_files("simple_module") }
 
   describe "#parse" do
+    context "with triple-quoted dependency values" do
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "MODULE.bazel",
+            content: <<~BAZEL
+              """Documentation containing bazel_dep(
+              """
+              bazel_dep(name = "triple_double", version = """1.0.0""")
+              bazel_dep(name = "triple_single", version = '''1.0.0''')
+              bazel_dep(name = "plain_module", version = "1.0.0")
+            BAZEL
+          ),
+          Dependabot::DependencyFile.new(
+            name: "WORKSPACE",
+            content: <<~BAZEL
+              git_repository(name = "double_tag", tag = """v1.0.0""", remote = "https://example.com/double")
+              git_repository(name = "single_tag", tag = '''v1.0.0''', remote = "https://example.com/single")
+              git_repository(name = "plain_workspace", tag = "v1.0.0", remote = "https://example.com/plain")
+            BAZEL
+          )
+        ]
+      end
+
+      it "does not expose values the dependency rewriters cannot safely replace" do
+        expect(parser.parse.map { |dependency| [dependency.name, dependency.version] })
+          .to contain_exactly(["plain_module", "1.0.0"], ["plain_workspace", "v1.0.0"])
+      end
+    end
+
     it "returns the expected dependencies" do
       dependencies = parser.parse
 
@@ -67,9 +99,32 @@ RSpec.describe Dependabot::Bazel::FileParser do
       it "uses the default version for detected_version" do
         ecosystem = parser.ecosystem
 
-        expect(ecosystem.package_manager.detected_version.to_s).to eq("8.4.2")
+        expect(ecosystem.package_manager.detected_version.to_s).to eq("8.5.1")
         expect(ecosystem.package_manager.version).to be_nil
-        expect(ecosystem.language.version.to_s).to eq("8.4.2")
+        expect(ecosystem.language.version.to_s).to eq("8.5.1")
+      end
+    end
+
+    # Bazelisk accepts values that are not plain versions, such as release channels and forks
+    %w(buildbuddy-io/5.0.382 latest last_green rolling).each do |bazelisk_value|
+      context "with a .bazelversion value of #{bazelisk_value}" do
+        let(:dependency_files) do
+          bazel_project_dependency_files("simple_module") + [
+            Dependabot::DependencyFile.new(name: ".bazelversion", content: "#{bazelisk_value}\n")
+          ]
+        end
+
+        it "falls back to the default version instead of raising" do
+          ecosystem = parser.ecosystem
+
+          expect(ecosystem.package_manager.detected_version.to_s).to eq("8.5.1")
+          expect(ecosystem.package_manager.version).to be_nil
+          expect(ecosystem.language.version.to_s).to eq("8.5.1")
+        end
+
+        it "does not report the value as the Bazel version" do
+          expect(parser.send(:bazel_version)).to be_nil
+        end
       end
     end
   end

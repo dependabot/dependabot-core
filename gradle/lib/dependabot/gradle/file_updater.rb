@@ -15,33 +15,80 @@ module Dependabot
       require_relative "file_updater/dependency_set_updater"
       require_relative "file_updater/property_value_updater"
       require_relative "file_updater/lockfile_updater"
+      require_relative "file_updater/lockfile_validator"
+      require_relative "file_updater/transitive_dependency_updater"
       require_relative "file_updater/wrapper_updater"
 
       SUPPORTED_BUILD_FILE_NAMES = %w(build.gradle build.gradle.kts).freeze
 
+      # Matches the start of a Gradle dependency substitution block, e.g.
+      #   resolutionStrategy.dependencySubstitution {
+      # Coordinates inside such a block are substitution targets, not real
+      # dependency declarations, and must never be rewritten.
+      SUBSTITUTION_BLOCK_START_REGEX = /\bdependencySubstitution\s*\{/
+
+      # Same block comment pattern FileParser#prepared_content strips, limited
+      # to one line.
+      INLINE_BLOCK_COMMENT_REGEX = %r{(?<=^|\s)/\*.*?\*/}
+
+      STRING_LITERAL_REGEX = /'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/
+
+      # A quoted `group:name:version...` string, capturing `group:name`.
+      COORDINATE_STRING_REGEX = /\A['"](?<coordinates>#{FileParser::PART}:#{FileParser::PART}):/o
+
+      # Everything before the first `#` that is outside a TOML string.
+      TOML_COMMENT_REGEX = /\A(?<code>(?:[^"'#]|#{STRING_LITERAL_REGEX})*)#.*/m
+
       sig { override.returns(T::Array[::Dependabot::DependencyFile]) }
       def updated_dependency_files
         updated_files = buildfiles.dup
+        transitive_dependencies =
+          if Dependabot::Experiments.enabled?(:gradle_transitive_security_updates)
+            dependencies.reject(&:top_level?)
+          else
+            []
+          end
 
         # Loop through each of the changed requirements, applying changes to
         # all buildfiles for that change. Note that the logic is different
         # here to other languages because Java has property inheritance across
         # files (although we're not supporting it for gradle yet).
-        dependencies.each do |dependency|
+        (dependencies - transitive_dependencies).each do |dependency|
           updated_files = update_buildfiles_for_dependency(
             buildfiles: updated_files,
             dependency: dependency
           )
         end
 
+        # Regenerating locks for direct updates would undo transitive pins applied earlier.
+        transitive_dependencies.each do |dependency|
+          updated_files = update_transitive_dependency(updated_files, dependency)
+        end
+
         updated_files = updated_files.reject { |f| buildfiles.include?(f) }
 
-        raise "No files changed!" if updated_files.none?
+        raise no_files_changed_error("No files changed!") if updated_files.none?
 
         updated_files
       end
 
       private
+
+      sig do
+        params(files: T::Array[Dependabot::DependencyFile], dependency: Dependabot::Dependency)
+          .returns(T::Array[Dependabot::DependencyFile])
+      end
+      def update_transitive_dependency(files, dependency)
+        updater = TransitiveDependencyUpdater.new(
+          dependency: dependency,
+          dependency_files: files + dependency_files.select(&:support_file?),
+          repo_contents_path: repo_contents_path,
+          vulnerable_versions: dependency.metadata_string_array(:vulnerable_versions) ||
+            [T.must(dependency.previous_version)]
+        )
+        updated = updater.updated_dependency_files(version: T.must(dependency.version))
+        replace_updated_files(files, updated)
+      end
 
       sig { override.void }
       def check_required_files
@@ -108,9 +155,7 @@ module Dependabot
           updated_files = wrapper_updater.update_files(buildfile)
           replace_updated_files(files, updated_files)
         end
-        if Dependabot::Experiments.enabled?(:gradle_lockfile_updater)
-          update_lockfiles_for_buildfiles(files, buildfiles_processed)
-        end
+        update_lockfiles_for_buildfiles(files, buildfiles_processed)
 
         files
       end
@@ -232,7 +277,7 @@ module Dependabot
           original_buildfile_declarations(dependency, previous_req).reduce(original_content) do |content, declaration|
             content.gsub(
               declaration,
-              updated_buildfile_declaration(declaration, previous_req, requirement)
+              updated_buildfile_declaration(declaration, dependency, buildfile, previous_req, requirement)
             )
           end
 
@@ -254,30 +299,98 @@ module Dependabot
         # single line.
         file = T.must(requirement.file)
         buildfile = T.must(buildfiles.find { |f| f.name == file })
+        content = T.must(buildfile.content)
+        substitution_ranges = substitution_block_line_ranges(content, kotlin: file.end_with?(".kts"))
 
-        T.must(buildfile.content).lines.select do |line|
-          line = evaluate_properties(line, buildfile)
-          line = line.gsub(%r{(?<=^|\s)//.*$}, "")
+        content.lines.each_with_index.filter_map do |line, index|
+          next if substitution_ranges.any? { |range| range.cover?(index) }
+
+          evaluated = without_line_comment(evaluate_properties(line, buildfile), file)
 
           if dependency.name.include?(":")
-            dep_parts = dependency.name.split(":")
-            next false unless line.include?(T.must(dep_parts.first)) || line.include?(T.must(dep_parts.last))
+            next unless declares_dependency?(evaluated, dependency.name)
           elsif file.end_with?(".properties")
             property = requirement.source_string("property")
-            next false unless property && line.start_with?(property)
+            next unless property && evaluated.start_with?(property)
           elsif file.end_with?(".toml")
-            next false unless line.include?(dependency.name)
+            next unless evaluated.include?(dependency.name)
           else
             name_regex_value = /['"]#{Regexp.quote(dependency.name)}['"]/
             name_regex = /(id|kotlin)(\s+#{name_regex_value}|\(#{name_regex_value}\))/
-            next false unless line.match?(name_regex)
+            next unless evaluated.match?(name_regex)
           end
 
-          line.include?(T.must(requirement.requirement_string))
+          line if evaluated.include?(T.must(requirement.requirement_string))
         end
       end
       # rubocop:enable Metrics/AbcSize
       # rubocop:enable Metrics/PerceivedComplexity
+
+      # Version catalogs use TOML `#` comments; build scripts use `//`.
+      sig { params(line: String, file: String).returns(String) }
+      def without_line_comment(line, file)
+        return line.sub(TOML_COMMENT_REGEX, '\k<code>') if file.end_with?(".toml")
+
+        line.gsub(%r{(?<=^|\s)//.*$}, "")
+      end
+
+      # Matching on the group or name alone would also update other artifacts
+      # that share it and the same version (see #14214).
+      sig { params(line: String, dependency_name: String).returns(T::Boolean) }
+      def declares_dependency?(line, dependency_name)
+        group, name = dependency_name.split(":", 2)
+        coordinates_regex = /['"]#{Regexp.quote(dependency_name)}(?=[:@'"])/
+        # FileParser#prepared_content strips block comments before finding
+        # declarations, so `group = /* note */ "g"` must match here too.
+        line = line.gsub(INLINE_BLOCK_COMMENT_REGEX, "")
+
+        line.match?(coordinates_regex) ||
+          (line.match?(map_argument_regex("group", T.must(group))) &&
+            line.match?(map_argument_regex("name", T.must(name))))
+      end
+
+      # Based on FileParser#map_value_regex, which handles Groovy/Kotlin map
+      # arguments and version catalog `{ group = "...", name = "..." }` tables.
+      # Keys may also be quoted, as TOML allows `{ "group" = "...", ... }`.
+      sig { params(key: String, value: String).returns(Regexp) }
+      def map_argument_regex(key, value)
+        /(?:^|\s|,|\(|\{)(?:#{key}|'#{key}'|"#{key}")(\s*=|:)\s*['"]#{Regexp.quote(value)}['"]/
+      end
+
+      # Returns the (0-based) line-index ranges covered by dependencySubstitution
+      # blocks, so lines inside them can be excluded regardless of formatting.
+      # Braces inside strings/comments are masked so the matching closing brace
+      # is located correctly.
+      sig { params(content: String, kotlin: T::Boolean).returns(T::Array[T::Range[Integer]]) }
+      def substitution_block_line_ranges(content, kotlin: false)
+        ranges = T.let([], T::Array[T::Range[Integer]])
+        masked = Gradle::FileParser.mask_literals_and_comments(content, kotlin: kotlin)
+
+        masked.to_enum(:scan, SUBSTITUTION_BLOCK_START_REGEX).each do
+          match = T.must(Regexp.last_match)
+          start_offset = match.begin(0)
+          close_offset = match.end(0) + closing_bracket_index(T.must(masked[match.end(0)..]))
+
+          start_line = T.must(masked[0...start_offset]).count("\n")
+          end_line = T.must(masked[0..close_offset]).count("\n")
+          ranges << (start_line..end_line)
+        end
+
+        ranges
+      end
+
+      sig { params(string: String).returns(Integer) }
+      def closing_bracket_index(string)
+        closes_required = 1
+
+        string.chars.each_with_index do |char, index|
+          closes_required += 1 if char == "{"
+          closes_required -= 1 if char == "}"
+          return index if closes_required.zero?
+        end
+
+        0
+      end
 
       sig { params(string: String, buildfile: Dependabot::DependencyFile).returns(String) }
       def evaluate_properties(string, buildfile)
@@ -307,16 +420,34 @@ module Dependabot
 
       sig do
         params(
-          original_buildfile_declaration: String,
+          declaration: String,
+          dependency: Dependabot::Dependency,
+          buildfile: Dependabot::DependencyFile,
           previous_req: Dependabot::DependencyRequirement,
           requirement: Dependabot::DependencyRequirement
         ).returns(String)
       end
-      def updated_buildfile_declaration(original_buildfile_declaration, previous_req, requirement)
+      def updated_buildfile_declaration(declaration, dependency, buildfile, previous_req, requirement)
         original_req_string = T.must(previous_req.requirement_string)
         new_req_string = T.must(requirement.requirement_string)
+        return declaration.gsub(original_req_string, new_req_string) unless dependency.name.include?(":")
 
-        original_buildfile_declaration.gsub(original_req_string, new_req_string)
+        # A line can hold several declarations (`implementation 'g:a:1.0', 'g:b:1.0'`),
+        # so leave other dependencies' coordinate strings untouched.
+        replaceable_regex = /#{STRING_LITERAL_REGEX}|#{Regexp.quote(original_req_string)}/
+        declaration.gsub(replaceable_regex) do |match|
+          if other_dependency_coordinates?(evaluate_properties(match, buildfile), dependency.name)
+            match
+          else
+            match.gsub(original_req_string, new_req_string)
+          end
+        end
+      end
+
+      sig { params(string: String, dependency_name: String).returns(T::Boolean) }
+      def other_dependency_coordinates?(string, dependency_name)
+        coordinates = string.match(COORDINATE_STRING_REGEX)&.[](:coordinates)
+        !coordinates.nil? && coordinates != dependency_name
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }

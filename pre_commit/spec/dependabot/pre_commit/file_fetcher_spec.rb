@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve the filenames fixture defined only in child contexts.
+
 require "spec_helper"
 require "dependabot/pre_commit/file_fetcher"
 require_common_spec "file_fetchers/shared_examples_for_file_fetchers"
@@ -134,9 +136,6 @@ RSpec.describe Dependabot::PreCommit::FileFetcher do
 
     context "when exclude_paths is configured" do
       before do
-        allow(Dependabot::Experiments).to receive(:enabled?).and_return(false)
-        allow(Dependabot::Experiments).to receive(:enabled?)
-          .with(:enable_exclude_paths_subdirectory_manifest_files).and_return(true)
         file_fetcher_instance.exclude_paths = [".pre-commit-config.yaml"]
       end
 

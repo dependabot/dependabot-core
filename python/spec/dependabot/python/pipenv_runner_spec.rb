@@ -1,4 +1,5 @@
 # typed: false
+# Sorbet cannot resolve the child-context updated_lockfile_content fixture. https://srb.help/7003
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -12,7 +13,9 @@ RSpec.describe Dependabot::Python::PipenvRunner do
     described_class.new(
       dependency: dependency,
       lockfile: lockfile,
-      language_version_manager: language_version_manager
+      language_version_manager: language_version_manager,
+      dependency_files: dependency_files,
+      repo_contents_path: repo_contents_path
     )
   end
 
@@ -58,6 +61,89 @@ RSpec.describe Dependabot::Python::PipenvRunner do
         "develop" => {}
       }
     )
+  end
+
+  let(:dependency_files) { nil }
+  let(:repo_contents_path) { nil }
+
+  describe "#run_upgrade" do
+    let(:requirements) { [] }
+    let(:lockfile_content) do
+      JSON.generate(
+        "default" => { "requests" => { "version" => "==2.19.0" } },
+        "develop" => { "requests" => { "version" => "==2.18.0" } }
+      )
+    end
+
+    before do
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_return("")
+    end
+
+    it "upgrades the section containing the dependency's current version" do
+      runner.run_upgrade("==2.19.0")
+
+      expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+        .with("pyenv exec pipenv upgrade --verbose requests==2.19.0 --dev", anything)
+    end
+
+    context "when generating updated dependency files" do
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "requests",
+          version: "2.19.0",
+          previous_version: "2.18.0",
+          requirements: [],
+          previous_requirements: [],
+          package_manager: "pip"
+        )
+      end
+
+      it "selects the section using the previous version rather than the target version" do
+        runner.run_upgrade("==2.19.0")
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with("pyenv exec pipenv upgrade --verbose requests==2.19.0 --dev", anything)
+      end
+    end
+
+    context "when the pipenv command fails" do
+      let(:error) do
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "failed", error_context: {})
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+          .with(start_with("pyenv exec pipenv upgrade"), anything)
+          .and_raise(error)
+      end
+
+      it "attaches the command name and index host without the command line" do
+        expect { runner.run_upgrade("==2.19.0") }.to raise_error(error)
+
+        context = Dependabot::ErrorReportContext.build(error: error)
+        expect(context).to include("command-name" => "pipenv upgrade", "index-hosts" => ["pypi.org"])
+        expect(context.values.flatten.join(" ")).not_to include("requests", "--verbose")
+      end
+
+      context "when the index is configured only in the Pipfile" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "Pipfile",
+              content: "[[source]]\nname = \"internal\"\nurl = \"https://pipfile.example.com/simple\"\n"
+            ),
+            lockfile
+          ]
+        end
+
+        it "reports the Pipfile index host" do
+          expect { runner.run_upgrade("==2.19.0") }.to raise_error(error)
+
+          expect(Dependabot::ErrorReportContext.build(error: error))
+            .to include("index-hosts" => ["pipfile.example.com"])
+        end
+      end
+    end
   end
 
   describe "#run_upgrade_and_fetch_version" do
@@ -190,6 +276,59 @@ RSpec.describe Dependabot::Python::PipenvRunner do
 
       it "returns nil" do
         expect(runner.run_upgrade_and_fetch_version(">=2.19.0")).to be_nil
+      end
+    end
+  end
+
+  describe "#run_pipenv_graph" do
+    context "when the repository contains a local path dependency" do
+      let(:repo_contents_path) { Dir.mktmpdir }
+      let(:commands) { [] }
+      let(:python_version) { "3.10" }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "Pipfile",
+            content: "[packages]\nlocal-package = {path = \"./local-package\"}\n",
+            directory: "/project"
+          ),
+          Dependabot::DependencyFile.new(
+            name: "Pipfile.lock",
+            content: "{}",
+            directory: "/project"
+          ),
+          Dependabot::DependencyFile.new(
+            name: ".python-version",
+            content: "3.9\n",
+            directory: "/project"
+          )
+        ]
+      end
+
+      before do
+        FileUtils.mkdir_p(File.join(repo_contents_path, "project", "local-package"))
+        File.write(File.join(repo_contents_path, "project", "local-package", "setup.py"), "")
+        File.write(File.join(repo_contents_path, "project", ".python-version"), "3.9\n")
+        allow(language_version_manager).to receive(:python_major_minor).and_return(python_version)
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, **_options|
+          commands << [command, Dir.pwd]
+          next "" if command.start_with?("git ")
+
+          command.include?("pipenv graph") ? "[]" : ""
+        end
+      end
+
+      after do
+        FileUtils.rm_rf(repo_contents_path)
+      end
+
+      it "runs Pipenv from the checked out repository" do
+        expect(runner.run_pipenv_graph).to eq("[]")
+        pipenv_commands = commands.reject { |command, _directory| command.start_with?("git ") }
+
+        expect(pipenv_commands.map(&:last)).to all(eq(File.join(repo_contents_path, "project")))
+        expect(File).to exist(File.join(repo_contents_path, "project", "local-package", "setup.py"))
+        expect(File.read(File.join(repo_contents_path, "project", ".python-version"))).to eq(python_version)
       end
     end
   end

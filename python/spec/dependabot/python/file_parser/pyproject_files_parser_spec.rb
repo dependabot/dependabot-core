@@ -1,4 +1,5 @@
 # typed: false
+# Sorbet cannot resolve child-context manifest and lockfile fixtures. https://srb.help/7003
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -384,6 +385,40 @@ RSpec.describe Dependabot::Python::FileParser::PyprojectFilesParser do
       end
     end
 
+    context "with a reserved PyPI source and a private source" do
+      subject(:dependency) { dependencies.find { |dep| dep.name == "requests" } }
+
+      let(:pyproject_body) do
+        <<~TOML
+          [tool.poetry]
+          name = "source-test"
+          version = "0.1.0"
+
+          [tool.poetry.dependencies]
+          python = "^3.12"
+          requests = { version = "^2.0", source = "private" }
+
+          [[tool.poetry.source]]
+          name = "pypi"
+          priority = "explicit"
+
+          [[tool.poetry.source]]
+          name = "private"
+          url = "https://private.example.com/simple"
+        TOML
+      end
+
+      it "resolves the referenced source without requiring a URL on PyPI" do
+        expect(dependency.requirements.first[:source]).to eq(
+          {
+            type: "registry",
+            url: "https://private.example.com/simple",
+            name: "private"
+          }
+        )
+      end
+    end
+
     describe "Poetry v2 fixtures" do
       let(:files) { [pyproject, poetry_lock] }
       let(:poetry_lock) do
@@ -428,6 +463,51 @@ RSpec.describe Dependabot::Python::FileParser::PyprojectFilesParser do
         it "does not include tool.poetry in the manifest" do
           parsed = TomlRB.parse(fixture("pyproject_files", pyproject_fixture_name))
           expect(parsed.dig("tool", "poetry")).to be_nil
+        end
+      end
+
+      context "with a locked PEP 621 only project declaring a dependency with a `<` marker" do
+        let(:pyproject_fixture_name) { "poetry_v2_pep621_only.toml" }
+        let(:poetry_lock_fixture_name) { "poetry_v2_pep621_only.lock" }
+        let(:pyproject_body) do
+          fixture("pyproject_files", pyproject_fixture_name)
+            .sub('"urllib3>=1.26.0"', %q("urllib3>=1.26.0; python_version < '3.12'"))
+        end
+
+        it "keeps it as a direct dependency rather than a requirement-less sub-dependency" do
+          urllib3 = dependencies.find { |d| d.name == "urllib3" }
+          expect(urllib3.requirements.map { |r| r[:requirement] }).to eq([">=1.26.0"])
+        end
+      end
+
+      context "with a locked hybrid project declaring a PEP 621 dependency with a `<` marker" do
+        let(:pyproject_fixture_name) { "poetry_v2_hybrid.toml" }
+        let(:poetry_lock_fixture_name) { "poetry_v2_hybrid.lock" }
+        let(:pyproject_body) do
+          fixture("pyproject_files", pyproject_fixture_name)
+            .sub('"flask>=2.3.0",', %("flask>=2.3.0",\n    "urllib3>=1.26.0; python_version < '3.12'",))
+        end
+
+        it "still skips the marker dependency" do
+          urllib3 = dependencies.find { |d| d.name == "urllib3" }
+          expect(urllib3&.requirements.to_a.map { |r| r[:requirement] }).not_to include(">=1.26.0")
+        end
+      end
+
+      context "with a PEP 621 only project that declares the Poetry build backend but has no committed lockfile" do
+        let(:pyproject_fixture_name) { "poetry_v2_pep621_only.toml" }
+        let(:files) { [pyproject] }
+
+        it "does not skip the build-system.requires dependency" do
+          # Without a lockfile, a declared Poetry build backend alone isn't evidence the project
+          # is actively Poetry-managed, so its build dependency should still be tracked.
+          names = dependencies.map(&:name)
+          expect(names).to include("poetry-core")
+        end
+
+        it "still parses the top-level PEP 621 dependencies" do
+          names = dependencies.map(&:name)
+          expect(names).to include("requests", "urllib3")
         end
       end
 
@@ -955,6 +1035,46 @@ RSpec.describe Dependabot::Python::FileParser::PyprojectFilesParser do
 
         actual_deps = dependencies.map { |dep| { name: dep.name, version: dep.version } }
         expect(actual_deps).to match_array(expected_deps)
+      end
+    end
+  end
+
+  describe "malformed parsed data" do
+    context "with a malformed Poetry dependency" do
+      let(:pyproject_body) do
+        <<~TOML
+          [tool.poetry.dependencies]
+          requests = 123
+        TOML
+      end
+
+      it "raises at the TOML boundary" do
+        expect { parser.dependency_set }
+          .to raise_error(TypeError, "Poetry dependency requests must be a string, object, or array")
+      end
+    end
+
+    context "with a malformed successful helper result" do
+      let(:pyproject_body) do
+        <<~TOML
+          [project]
+          dependencies = ["requests>=2"]
+        TOML
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_helper_subprocess)
+          .and_return([{
+            "file" => "pyproject.toml",
+            "requirement" => ">=2",
+            "extras" => []
+          }])
+      end
+
+      it "raises at the helper boundary" do
+        expect { parser.dependency_set }
+          .to raise_error(TypeError, "PEP dependency name must be a string")
       end
     end
   end

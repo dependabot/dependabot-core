@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve the dependency_files fixture defined only in child contexts.
+
 require "spec_helper"
 require "dependabot/bazel/file_updater/lockfile_updater"
 
@@ -75,6 +77,19 @@ RSpec.describe Dependabot::Bazel::FileUpdater::LockfileUpdater do
 
         updated_lockfile = lockfile_updater.updated_lockfile
         expect(updated_lockfile).to be_nil
+      end
+
+      it "uses bazel mod deps to update the lockfile" do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do
+          File.write("MODULE.bazel.lock", new_lockfile_content)
+        end
+
+        lockfile_updater.updated_lockfile
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+          a_string_matching(/\A(?:bazelisk|bazel) mod deps --lockfile_mode=update\z/),
+          fingerprint: a_string_matching(/\A(?:bazelisk|bazel) mod deps --lockfile_mode=update\z/)
+        )
       end
     end
 
@@ -169,9 +184,8 @@ RSpec.describe Dependabot::Bazel::FileUpdater::LockfileUpdater do
     context "when .bazelversion file does not exist" do
       let(:dependency_files) { bazel_project_dependency_files("simple_module_with_lockfile") }
 
-      it "returns DEFAULT_BAZEL_VERSION" do
-        expect(lockfile_updater.determine_bazel_version)
-          .to eq(Dependabot::Bazel::DEFAULT_BAZEL_VERSION)
+      it "returns Bazel 8.5.1" do
+        expect(lockfile_updater.determine_bazel_version).to eq("8.5.1")
       end
     end
 
@@ -186,9 +200,8 @@ RSpec.describe Dependabot::Bazel::FileUpdater::LockfileUpdater do
         files
       end
 
-      it "returns DEFAULT_BAZEL_VERSION" do
-        expect(lockfile_updater.determine_bazel_version)
-          .to eq(Dependabot::Bazel::DEFAULT_BAZEL_VERSION)
+      it "returns Bazel 8.5.1" do
+        expect(lockfile_updater.determine_bazel_version).to eq("8.5.1")
       end
     end
 
@@ -203,9 +216,8 @@ RSpec.describe Dependabot::Bazel::FileUpdater::LockfileUpdater do
         files
       end
 
-      it "returns DEFAULT_BAZEL_VERSION" do
-        expect(lockfile_updater.determine_bazel_version)
-          .to eq(Dependabot::Bazel::DEFAULT_BAZEL_VERSION)
+      it "returns Bazel 8.5.1" do
+        expect(lockfile_updater.determine_bazel_version).to eq("8.5.1")
       end
     end
   end

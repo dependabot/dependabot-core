@@ -3,6 +3,7 @@ using System.Text.Json;
 
 using Microsoft.Build.Evaluation;
 
+using NuGetUpdater.Core.Analyze;
 using NuGetUpdater.Core.Discover;
 using NuGetUpdater.Core.Run.ApiModel;
 using NuGetUpdater.Core.Test.Utilities;
@@ -1183,6 +1184,72 @@ public partial class DiscoveryWorkerTests : DiscoveryWorkerTestBase
     }
 
     [Fact]
+    public async Task ResultFileHasDependencyGraphInAlphabeticalOrder()
+    {
+        using var temporaryDirectory = await TemporaryDirectory.CreateWithContentsAsync([]);
+        var discoveryResultPath = Path.Combine(temporaryDirectory.DirectoryPath, DiscoveryWorker.DiscoveryResultFileName);
+        var unorderedKeys = Enumerable.Range(0, 26).Reverse().Select(i => $"{(char)('A' + i)}.Package/1.0.0").ToArray();
+        await DiscoveryWorker.WriteResultsAsync(temporaryDirectory.DirectoryPath, discoveryResultPath, new()
+        {
+            Path = "/",
+            Projects =
+            [
+                new()
+                {
+                    FilePath = "project.csproj",
+                    Dependencies = [],
+                    ImportedFiles = [],
+                    AdditionalFiles = [],
+                    DependencyGraph = unorderedKeys.ToImmutableDictionary(
+                        k => k,
+                        _ => ImmutableArray.Create("Z.Package/1.0.0", "a.Package/1.0.0", "M.Package/1.0.0"),
+                        StringComparer.OrdinalIgnoreCase),
+                },
+            ],
+        });
+        var discoveryContents = await File.ReadAllTextAsync(discoveryResultPath, TestContext.Current.CancellationToken);
+
+        var jsonDocument = JsonDocument.Parse(discoveryContents);
+        var dependencyGraph = jsonDocument.RootElement.GetProperty("Projects")[0].GetProperty("DependencyGraph");
+        var actualKeys = dependencyGraph.EnumerateObject().Select(p => p.Name).ToArray();
+        var expectedKeys = unorderedKeys.OrderBy(k => k, StringComparer.OrdinalIgnoreCase).ToArray();
+        Assert.Equal(expectedKeys, actualKeys);
+        foreach (var property in dependencyGraph.EnumerateObject())
+        {
+            var actualValues = property.Value.EnumerateArray().Select(v => v.GetString()!).ToArray();
+            Assert.Equal<string>(["a.Package/1.0.0", "M.Package/1.0.0", "Z.Package/1.0.0"], actualValues);
+        }
+    }
+
+    [Fact]
+    public void DependencyGraphRoundTripsThroughAnalysisSerializer()
+    {
+        var project = new ProjectDiscoveryResult
+        {
+            FilePath = "project.csproj",
+            Dependencies = [],
+            ImportedFiles = [],
+            AdditionalFiles = [],
+            DependencyGraph = new Dictionary<string, ImmutableArray<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Z.Parent/2.0.0"] = ["a.Dependency/1.0.0", "M.Dependency/2.0.0"],
+                ["a.Dependency/1.0.0"] = [],
+                ["M.Dependency/2.0.0"] = [],
+            }.ToImmutableDictionary(StringComparer.OrdinalIgnoreCase),
+        };
+        var json = JsonSerializer.Serialize(project, DiscoveryWorker.SerializerOptions);
+        var deserialized = JsonSerializer.Deserialize<ProjectDiscoveryResult>(json, AnalyzeWorker.SerializerOptions)
+            ?? throw new InvalidOperationException("Failed to deserialize project discovery result.");
+
+        Assert.True(deserialized.DependencyGraph.TryGetValue("z.parent/2.0.0", out var parentDependencies));
+        Assert.Equal(["a.Dependency/1.0.0", "M.Dependency/2.0.0"], parentDependencies);
+        Assert.True(deserialized.DependencyGraph.TryGetValue("A.DEPENDENCY/1.0.0", out var leafDependencies));
+        Assert.Empty(leafDependencies);
+        Assert.True(deserialized.DependencyGraph.TryGetValue("m.dependency/2.0.0", out leafDependencies));
+        Assert.Empty(leafDependencies);
+    }
+
+    [Fact]
     public async Task ReportsPrivateSourceAuthenticationFailure()
     {
         static (int, string) TestHttpHandler(string uriString)
@@ -1737,6 +1804,45 @@ public partial class DiscoveryWorkerTests : DiscoveryWorkerTestBase
     }
 
     [Fact]
+    public async Task ExpandEntryPoints_IgnoresSolutionFolders()
+    {
+        using var tempDir = await TemporaryDirectory.CreateWithContentsAsync(
+            ("solution.sln", """
+                Microsoft Visual Studio Solution File, Format Version 12.00
+                Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Project", "src\project.csproj", "{00000000-0000-0000-0000-000000000001}"
+                EndProject
+                Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = ".sln", ".sln", "{2730C57A-D6A7-4A4F-913A-AF211E54B717}"
+                    ProjectSection(SolutionItems) = preProject
+                        .editorconfig = .editorconfig
+                    EndProjectSection
+                EndProject
+                """),
+            ("src/project.csproj", """
+                <Project Sdk="Microsoft.NET.Sdk">
+                  <PropertyGroup>
+                    <TargetFramework>net9.0</TargetFramework>
+                  </PropertyGroup>
+                </Project>
+                """)
+        );
+        Directory.CreateDirectory(Path.Combine(tempDir.DirectoryPath, ".sln"));
+
+        var actualEntryPoints = (await DiscoveryWorker.ExpandEntryPointsIntoProjectsAsync(
+            [Path.Combine(tempDir.DirectoryPath, "solution.sln")],
+            new ExperimentsManager(),
+            new TestLogger(),
+            repoRootPath: tempDir.DirectoryPath))
+            .Select(p => p.NormalizePathToUnix())
+            .ToArray();
+        var expectedEntryPoints = new[]
+        {
+            Path.Combine(tempDir.DirectoryPath, "src/project.csproj").NormalizePathToUnix(),
+        };
+
+        AssertEx.Equal(expectedEntryPoints, actualEntryPoints);
+    }
+
+    [Fact]
     public async Task ExpandEntryPoints_FiltersProjectsInSubmodules()
     {
         using var tempDir = await TemporaryDirectory.CreateWithContentsAsync(
@@ -2023,6 +2129,11 @@ public partial class DiscoveryWorkerTests : DiscoveryWorkerTestBase
             Error = null,
             TargetFrameworks = ["net8.0"],
             ReferencedProjectPaths = ["referenced/a.csproj"],
+            TargetFrameworkFallbacks = ImmutableDictionary<string, TargetFrameworkFallback>.Empty.Add("net8.0", new(["net461"], AssetTargetFallback: false)),
+            CentralPackageVersions = ImmutableDictionary<string, ImmutableDictionary<string, string>>.Empty
+                .Add("net8.0", ImmutableDictionary<string, string>.Empty.Add("Package.A", "[1.0.0,2.0.0)")),
+            PackageReferenceVersionOverrides = ImmutableDictionary<string, ImmutableDictionary<string, string>>.Empty
+                .Add("net8.0", ImmutableDictionary<string, string>.Empty.Add("Package.A", "1.0.0")),
             ImportedFiles = ["imported/a.props"],
             AdditionalFiles = ["a/packages.config"],
             PackageManagementKind = PackageManagementKind.Default,
@@ -2040,6 +2151,13 @@ public partial class DiscoveryWorkerTests : DiscoveryWorkerTestBase
             Error = null,
             TargetFrameworks = ["net9.0"],
             ReferencedProjectPaths = ["referenced/b.csproj"],
+            TargetFrameworkFallbacks = ImmutableDictionary<string, TargetFrameworkFallback>.Empty.Add("net9.0", new(["net472"], AssetTargetFallback: true)),
+            CentralPackageVersions = ImmutableDictionary<string, ImmutableDictionary<string, string>>.Empty
+                .Add("net8.0", ImmutableDictionary<string, string>.Empty.Add("Package.A", "[2.0.0,3.0.0)"))
+                .Add("net9.0", ImmutableDictionary<string, string>.Empty.Add("Package.B", "3.0.0")),
+            PackageReferenceVersionOverrides = ImmutableDictionary<string, ImmutableDictionary<string, string>>.Empty
+                .Add("net8.0", ImmutableDictionary<string, string>.Empty.Add("Package.A", "2.0.0"))
+                .Add("net9.0", ImmutableDictionary<string, string>.Empty.Add("Package.B", "4.0.0")),
             ImportedFiles = ["imported/b.props"],
             AdditionalFiles = ["b/app.config"],
             PackageManagementKind = PackageManagementKind.CentralPackageManagement,
@@ -2068,6 +2186,14 @@ public partial class DiscoveryWorkerTests : DiscoveryWorkerTestBase
         Assert.Null(merged.Error);
 
         AssertEx.Equal(["net8.0", "net9.0"], merged.TargetFrameworks);
+        AssertEx.Equal(["net461"], merged.TargetFrameworkFallbacks["net8.0"].Imports);
+        Assert.False(merged.TargetFrameworkFallbacks["net8.0"].AssetTargetFallback);
+        AssertEx.Equal(["net472"], merged.TargetFrameworkFallbacks["net9.0"].Imports);
+        Assert.True(merged.TargetFrameworkFallbacks["net9.0"].AssetTargetFallback);
+        Assert.Equal("[2.0.0,3.0.0)", merged.CentralPackageVersions["net8.0"]["Package.A"]);
+        Assert.Equal("3.0.0", merged.CentralPackageVersions["net9.0"]["Package.B"]);
+        Assert.Equal("2.0.0", merged.PackageReferenceVersionOverrides["net8.0"]["Package.A"]);
+        Assert.Equal("4.0.0", merged.PackageReferenceVersionOverrides["net9.0"]["Package.B"]);
         AssertEx.Equal(["referenced/a.csproj", "referenced/b.csproj"], merged.ReferencedProjectPaths);
         AssertEx.Equal(["imported/a.props", "imported/b.props"], merged.ImportedFiles);
         AssertEx.Equal(["a/packages.config", "b/app.config"], merged.AdditionalFiles);
@@ -2385,4 +2511,3 @@ public partial class DiscoveryWorkerTests : DiscoveryWorkerTestBase
         );
     }
 }
-

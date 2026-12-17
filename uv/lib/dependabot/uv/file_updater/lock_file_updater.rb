@@ -14,11 +14,12 @@ require "dependabot/uv/file_updater"
 require "dependabot/uv/native_helpers"
 require "dependabot/uv/name_normaliser"
 require "dependabot/uv/requirement_suffix_helper"
+require "dependabot/uv/sources_table"
 
 module Dependabot
   module Uv
     class FileUpdater
-      # rubocop:disable Metrics/ClassLength
+      # rubocop:disable-next Metrics/ClassLength
       class LockFileUpdater
         extend T::Sig
 
@@ -44,21 +45,33 @@ module Dependabot
         sig { returns(T.nilable(String)) }
         attr_reader :repo_contents_path
 
+        sig { returns(T.nilable(String)) }
+        attr_reader :target_requirement
+
         sig do
           params(
             dependencies: T::Array[Dependency],
             dependency_files: T::Array[DependencyFile],
             credentials: T::Array[Dependabot::Credential],
             index_urls: T.nilable(T::Array[T.nilable(String)]),
-            repo_contents_path: T.nilable(String)
+            repo_contents_path: T.nilable(String),
+            target_requirement: T.nilable(String)
           ).void
         end
-        def initialize(dependencies:, dependency_files:, credentials:, index_urls: nil, repo_contents_path: nil)
+        def initialize(
+          dependencies:,
+          dependency_files:,
+          credentials:,
+          index_urls: nil,
+          repo_contents_path: nil,
+          target_requirement: nil
+        )
           @dependencies = dependencies
           @dependency_files = dependency_files
           @credentials = credentials
           @index_urls = index_urls
           @repo_contents_path = repo_contents_path
+          @target_requirement = target_requirement
           @prepared_pyproject = T.let(nil, T.nilable(String))
           @updated_lockfile_content = T.let(nil, T.nilable(String))
           @pyproject = T.let(nil, T.nilable(Dependabot::DependencyFile))
@@ -112,7 +125,9 @@ module Dependabot
             # Use updated_lockfile_content which might raise if the lockfile doesn't change
             new_content = updated_lockfile_content
 
-            raise "Expected lockfile to change!" if T.must(lockfile).content == new_content
+            if T.must(lockfile).content == new_content
+              raise DependencyFileContentNotChanged, "Expected lockfile to change!"
+            end
 
             updated_files << updated_file(file: T.must(lockfile), content: new_content)
           end
@@ -131,12 +146,17 @@ module Dependabot
           return content unless file_changed?(file)
 
           updated_content = content.dup
+          nothing_to_rewrite = T.let(false, T::Boolean)
 
           T.must(dependency).requirements.zip(T.must(T.must(dependency).previous_requirements)).each do |new_r, old_r|
             next unless new_r.file == file.name && T.must(old_r).file == file.name
 
-            updated_content = replace_dep(T.must(dependency), updated_content, new_r, T.must(old_r))
+            rewritten = rewrite_requirement(updated_content, new_r, T.must(old_r))
+            nothing_to_rewrite = true if rewritten.nil?
+            updated_content = rewritten if rewritten
           end
+
+          return content if nothing_to_rewrite && content == updated_content
 
           raise DependencyFileContentNotChanged, "Content did not change!" if content == updated_content
 
@@ -184,6 +204,106 @@ module Dependabot
           end
 
           updated_content
+        end
+
+        sig { returns(T::Boolean) }
+        def git_dependency?
+          T.must(dependency).requirements.any? { |r| r.source_string("type") == "git" }
+        end
+
+        # nil when this file has nothing to rewrite: updated_git_requirements stamps the resolved source
+        # onto every requirement of the merged dependency, including one from a manifest that does not
+        # declare it, and that file had nothing to rewrite before this either.
+        sig do
+          params(
+            content: String,
+            new_r: Dependabot::DependencyRequirement,
+            old_r: Dependabot::DependencyRequirement
+          ).returns(T.nilable(String))
+        end
+        def rewrite_requirement(content, new_r, old_r)
+          return replace_git_tag(T.must(dependency), content, new_r, old_r) if git_tag_moved?(new_r, old_r)
+          return nil if git_source_arrived?(new_r, old_r)
+
+          replace_dep(T.must(dependency), content, new_r, old_r)
+        end
+
+        sig do
+          params(new_r: Dependabot::DependencyRequirement, old_r: Dependabot::DependencyRequirement)
+            .returns(T::Boolean)
+        end
+        def git_source_arrived?(new_r, old_r)
+          new_r.source_string("type") == "git" && old_r.source_string("type").nil?
+        end
+
+        sig do
+          params(new_r: Dependabot::DependencyRequirement, old_r: Dependabot::DependencyRequirement)
+            .returns(T::Boolean)
+        end
+        def git_tag_moved?(new_r, old_r)
+          return false unless new_r.source_string("type") == "git"
+          return false unless old_r.source_string("type") == "git"
+
+          old_ref = old_r.source_string("ref")
+          new_ref = new_r.source_string("ref")
+          return false if old_ref.nil? || new_ref.nil?
+
+          old_ref != new_ref
+        end
+
+        sig do
+          params(
+            dep: Dependabot::Dependency,
+            content: String,
+            new_r: Dependabot::DependencyRequirement,
+            old_r: Dependabot::DependencyRequirement
+          ).returns(String)
+        end
+        def replace_git_tag(dep, content, new_r, old_r)
+          old_ref = T.must(old_r.source_string("ref"))
+          new_ref = T.must(new_r.source_string("ref"))
+
+          key = raw_source_key(content, dep.name, old_ref)
+          return content unless key
+
+          span = SourcesTable.span(content)
+          return content unless span
+
+          rewritten = span[1].sub(SourcesTable.tag_regex(key, old_ref)) do
+            "#{Regexp.last_match(1)}#{new_ref}#{Regexp.last_match(2)}"
+          end
+          candidate = content.dup.tap { |c| c[span[0]] = rewritten }
+          moved_tag?(candidate, key, new_ref) ? candidate : content
+        end
+
+        # The table is located by pattern over raw text, so a [tool.uv.sources] block quoted inside
+        # a string can answer for the real one. Asking TOML what the result says the tag is turns any
+        # such surprise into the no-op this had before, instead of an edit reported as a bump.
+        sig { params(content: String, key: String, ref: String).returns(T::Boolean) }
+        def moved_tag?(content, key, ref)
+          TomlRB.parse(content).dig("tool", "uv", "sources", key, "tag") == ref
+        rescue TomlRB::ParseError
+          false
+        end
+
+        # uv resolves a source under PEP 508 normalisation, so the file's key can differ from dep.name.
+        # Two keys can normalise the same - `pkg` and `Pkg_` - so the ref decides between them: the
+        # one whose entry actually carries it is the one the parser attached, and the only one this
+        # can rewrite.
+        sig { params(content: String, name: String, ref: String).returns(T.nilable(String)) }
+        def raw_source_key(content, name, ref)
+          sources = TomlRB.parse(content).dig("tool", "uv", "sources")
+          return nil unless sources.is_a?(Hash)
+
+          table = SourcesTable.span(content)&.last
+          return nil unless table
+
+          normalised = normalise(name)
+          sources.keys.find do |key|
+            normalise(key) == normalised && table.match?(SourcesTable.tag_regex(key, ref))
+          end
+        rescue TomlRB::ParseError
+          nil
         end
 
         sig { params(req1: String, req2: String).returns(T::Boolean) }
@@ -291,7 +411,18 @@ module Dependabot
           # Strip extras from the package name for the uv lock command
           # uv lock --upgrade-package expects the base package name without extras
           base_dep_name = normalise(dep_name)
-          package_spec = dep_version ? "#{base_dep_name}==#{dep_version}" : base_dep_name
+          package_spec =
+            if git_dependency?
+              # There is no index to pin a version against: the ref in [tool.uv.sources] has already
+              # been rewritten, so re-resolving the package by name is what picks the new tag up.
+              base_dep_name
+            elsif target_requirement
+              "#{base_dep_name}#{target_requirement}"
+            elsif dep_version
+              "#{base_dep_name}==#{dep_version}"
+            else
+              base_dep_name
+            end
 
           command = "pyenv exec uv lock --upgrade-package #{package_spec} #{options}"
           fingerprint = "pyenv exec uv lock --upgrade-package <dependency_name> #{options_fingerprint}"
@@ -718,8 +849,31 @@ module Dependabot
         sig { returns(T::Boolean) }
         def create_or_update_lock_file?
           return true if lockfile && T.must(dependency).requirements.empty?
+          return true if T.must(dependency).requirements.any? { |req| req.file&.end_with?(*REQUIRED_FILES) }
 
-          T.must(dependency).requirements.any? { |req| req.file&.end_with?(*REQUIRED_FILES) }
+          locked_with_unchanged_requirements?
+        end
+
+        # A requirements file that uv doesn't manage, such as requirements.txt, can list a package that uv.lock holds
+        # as a dependency of a pyproject.toml dependency. uv lock updates it there. That file isn't rewritten, so this
+        # applies only while its requirement stays the same (for example an unpinned name).
+        sig { returns(T::Boolean) }
+        def locked_with_unchanged_requirements?
+          dep = T.must(dependency)
+          return false unless lockfile
+          return false unless dep.requirements == dep.previous_requirements
+
+          locked_package_names.include?(normalise(dep.name))
+        end
+
+        sig { returns(T::Array[String]) }
+        def locked_package_names
+          packages = TomlRB.parse(T.must(lockfile).content)["package"]
+          return [] unless packages.is_a?(Array)
+
+          packages.filter_map { |package| normalise(package["name"]) if package.is_a?(Hash) && package["name"] }
+        rescue TomlRB::ParseError
+          []
         end
 
         sig { returns(T::Hash[String, String]) }
@@ -777,7 +931,6 @@ module Dependabot
           )
         end
       end
-      # rubocop:enable Metrics/ClassLength
     end
   end
 end

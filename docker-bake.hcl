@@ -16,6 +16,7 @@ variable "UPDATER_IMAGE_PREFIX" {
 
 variable "ECOSYSTEMS" {
   default = [
+    { name = "apm", image = "apm", dockerfile = "apm/Dockerfile" },
     { name = "bazel", image = "bazel", dockerfile = "bazel/Dockerfile" },
     { name = "bun", image = "bun", dockerfile = "bun/Dockerfile" },
     { name = "bundler", image = "bundler", dockerfile = "bundler/Dockerfile" },
@@ -121,4 +122,22 @@ target "ecosystem" {
   cache-to = [
     { type = "gha", mode = "max", scope = item.name },
   ]
+}
+
+target "common" {
+  description = "Common test image"
+  context     = "."
+  dockerfile  = "common/Dockerfile"
+  contexts = {
+    (UPDATER_CORE_IMAGE) = "target:updater-core"
+  }
+}
+
+target "silent" {
+  description = "Silent integration test image"
+  context     = "."
+  dockerfile  = "silent/Dockerfile"
+  contexts = {
+    (UPDATER_CORE_IMAGE) = "target:updater-core"
+  }
 }
