@@ -248,12 +248,9 @@ module Dependabot
             next unless json[keys[:manifest]]
 
             json[keys[:manifest]].each do |name, req|
-              next unless req.start_with?("dev-")
-              next if req.include?("#")
+              next unless Helpers.unlocked_dev_branch_requirement?(req)
 
-              package = parsed_lockfile
-                        .fetch(T.must(keys[:lockfile]), [])
-                        .find { |d| d["name"] == name }
+              package = parsed_lockfile.fetch(T.must(keys[:lockfile]), [])&.find { |d| d["name"] == name }
 
               commit_sha = package&.dig("source", "reference") || package&.dig("dist", "reference")
 

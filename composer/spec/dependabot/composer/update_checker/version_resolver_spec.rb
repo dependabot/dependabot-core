@@ -228,6 +228,30 @@ RSpec.describe Dependabot::Composer::UpdateChecker::VersionResolver do
       it { is_expected.to eq(Dependabot::Composer::Version.new("1.25.1")) }
     end
 
+    context "when a manifest requirement is not a string" do
+      let(:project_name) { "non_string_requirement_with_lockfile" }
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_return("6.0.0")
+      end
+
+      it "skips the requirement when locking git dependencies" do
+        expect(resolver.latest_resolvable_version).to eq(Dependabot::Composer::Version.new("6.0.0"))
+      end
+    end
+
+    context "when a lockfile dependency section is null" do
+      let(:project_name) { "null_dependency_section_with_dev_requirement" }
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_return("6.0.0")
+      end
+
+      it "treats the section as empty when locking git dependencies" do
+        expect(resolver.latest_resolvable_version).to eq(Dependabot::Composer::Version.new("6.0.0"))
+      end
+    end
+
     context "with a local VCS source" do
       let(:project_name) { "local_vcs_source" }
 

@@ -353,12 +353,9 @@ module Dependabot
             next unless json[keys[:manifest]]
 
             json[keys[:manifest]].each do |name, req|
-              next unless req.start_with?("dev-")
-              next if req.include?("#")
+              next unless Helpers.unlocked_dev_branch_requirement?(req)
 
-              package = parsed_lockfile
-                        .fetch(T.must(keys[:lockfile]), [])
-                        .find { |d| d["name"] == name }
+              package = parsed_lockfile.fetch(T.must(keys[:lockfile]), [])&.find { |d| d["name"] == name }
 
               commit_sha = package&.dig("source", "reference") || package&.dig("dist", "reference")
 
@@ -393,17 +390,14 @@ module Dependabot
         def replace_patches(updated_content)
           content = updated_content
           %w(packages packages-dev).each do |package_type|
-            JSON.parse(T.must(lockfile.content))
-                .fetch(package_type, [])
-                .each do |details|
+            original_packages = JSON.parse(T.must(lockfile.content)).fetch(package_type, []) || []
+            original_packages.each do |details|
               next unless details["extra"].is_a?(Hash)
               next unless (patches = details.dig("extra", "patches_applied"))
 
               updated_object = JSON.parse(content)
-              updated_object_package =
-                updated_object
-                .fetch(package_type, [])
-                .find { |d| d["name"] == details["name"] }
+              updated_packages = updated_object.fetch(package_type, []) || []
+              updated_object_package = updated_packages.find { |d| d["name"] == details["name"] }
 
               next unless updated_object_package
 
