@@ -215,8 +215,10 @@ module Dependabot
 
           pins = constraints_pins.reject { |name, _| name == dependency.name }
 
-          peers_accept?(dependency.name, candidate, pins, required: false) &&
-            conflicting_pins(dependency.name, candidate, pins + pyproject_pins)&.empty? == true
+          return false unless peers_accept?(dependency.name, candidate, pins, required: false)
+
+          conflicts = conflicting_pins(dependency.name, candidate, pins + pyproject_pins, allow_simple_registry: true)
+          conflicts&.empty? == true
         end
 
         sig do
@@ -251,13 +253,25 @@ module Dependabot
           end
         end
 
-        sig { params(name: String, candidate: Dependabot::Version, pins: T::Array[Pin]).returns(T.nilable(T::Array[Pin])) }
-        def conflicting_pins(name, candidate, pins)
+        sig do
+          params(name: String, candidate: Dependabot::Version, pins: T::Array[Pin], allow_simple_registry: T::Boolean)
+            .returns(T.nilable(T::Array[Pin]))
+        end
+        def conflicting_pins(name, candidate, pins, allow_simple_registry: false)
           return [] if pins.none? { |peer, _| peer != name }
 
           entries, status = pin_metadata(name, candidate.to_s)
+          # Simple indexes need not implement release JSON. Keep the existing update path only
+          # for a release listed exclusively by those indexes, not for transport failures.
+          return [] if status == :not_found && allow_simple_registry && simple_registry_release?(candidate)
+
           return unless status == :found
 
+          conflicts_in(entries, pins)
+        end
+
+        sig { params(entries: T::Array[String], pins: T::Array[Pin]).returns(T::Array[Pin]) }
+        def conflicts_in(entries, pins)
           entries.filter_map do |entry|
             parsed = parse_requirement(entry)
             next unless parsed
@@ -267,6 +281,14 @@ module Dependabot
               parsed
             end
           end
+        end
+
+        sig { params(candidate: Dependabot::Version).returns(T::Boolean) }
+        def simple_registry_release?(candidate)
+          releases = Array(latest_version_finder.package_details&.releases).select do |release|
+            release.version == candidate
+          end
+          releases.any? && releases.all? { |release| release.details.key?("simple_registry") }
         end
 
         sig { params(requirement: String, version: Dependabot::Version).returns(T::Boolean) }

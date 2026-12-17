@@ -122,6 +122,62 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
   end
 
+  context "with a Simple-only private index and unrelated constraint pins" do
+    let(:index_option) { "--index-url" }
+    let(:index_url) { "https://packages.example.com/simple/" }
+    let(:requirements_content) { "#{index_option} #{index_url}\n-c constraints.txt\n" }
+    let(:dependency_requirements) { [{ file: "constraints.txt", requirement: "==1.2.4", groups: [], source: nil }] }
+    let(:dependency_files) do
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: requirements_content),
+        Dependabot::DependencyFile.new(name: "constraints.txt", content: "django==1.2.4\nrequests==2.31.0\n")
+      ]
+    end
+    let(:security_advisories) do
+      [
+        Dependabot::SecurityAdvisory.new(
+          dependency_name: dependency_name,
+          package_manager: "pip",
+          vulnerable_versions: [Dependabot::Python::Requirement.new("<=1.2.4")]
+        )
+      ]
+    end
+    let(:candidate_json_url) { "https://packages.example.com/pypi/django/3.2.4/json/" }
+
+    before do
+      stub_request(:get, "#{index_url}django/").to_return(
+        status: 200, body: '<a href="Django-3.2.4-py3-none-any.whl">Django-3.2.4-py3-none-any.whl</a>'
+      )
+      stub_request(:get, "https://packages.example.com/pypi/requests/2.31.0/json/").to_return(status: 404)
+      stub_request(:get, candidate_json_url).to_return(status: 404)
+    end
+
+    it "preserves version and security updates when the release is only listed by the Simple index" do
+      expect(resolver.latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+      expect(resolver.lowest_resolvable_security_fix_version).to eq(Gem::Version.new("3.2.4"))
+    end
+
+    it "still rejects a candidate when release JSON returns a server error" do
+      stub_request(:get, candidate_json_url).to_return(status: 503)
+
+      expect(resolver.latest_resolvable_version).to be_nil
+    end
+
+    context "when the release is also listed by PyPI" do
+      let(:index_option) { "--extra-index-url" }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/").to_return(status: 404)
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/").to_return(status: 404)
+      end
+
+      it "does not bypass missing release metadata on PyPI" do
+        expect(resolver.latest_resolvable_version).to be_nil
+      end
+    end
+  end
+
   describe "#latest_resolvable_version" do
     subject(:latest_resolvable_version) { resolver.latest_resolvable_version }
 
