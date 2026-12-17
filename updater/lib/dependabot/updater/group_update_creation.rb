@@ -176,7 +176,7 @@ module Dependabot
             next
           end
 
-          updated_dependencies = compile_updates_for(dependency, dependency_files, group, reparsed_dependencies)
+          updated_dependencies = compile_updates_for(dependency, dependency_files, group)
           if original_dependency &&
              Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(dependency)
             original_dependency.metadata[
@@ -494,17 +494,15 @@ module Dependabot
         params(
           dependency: Dependabot::Dependency,
           dependency_files: T::Array[Dependabot::DependencyFile],
-          group: Dependabot::DependencyGroup,
-          parsed_dependencies: T::Array[Dependabot::Dependency]
+          group: Dependabot::DependencyGroup
         )
           .returns(T::Array[Dependabot::Dependency])
       end
-      def compile_updates_for(dependency, dependency_files, group, parsed_dependencies = []) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
+      def compile_updates_for(dependency, dependency_files, group) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
         checker = update_checker_for(
           dependency,
           dependency_files,
           group,
-          parsed_dependencies,
           raise_on_ignored: raise_on_ignored?(dependency)
         )
 
@@ -554,7 +552,7 @@ module Dependabot
         updates = checker.updated_dependencies(
           requirements_to_unlock: requirements_to_unlock
         )
-        return updates if allowed_pin_updates?(updates, group)
+        return updates if allowed_companion_updates?(updates, group)
 
         note_security_update_not_possible(dependency, checker, group)
         []
@@ -611,12 +609,11 @@ module Dependabot
           dependency: Dependabot::Dependency,
           dependency_files: T::Array[Dependabot::DependencyFile],
           dependency_group: Dependabot::DependencyGroup,
-          parsed_dependencies: T::Array[Dependabot::Dependency],
           raise_on_ignored: T::Boolean
         )
           .returns(Dependabot::UpdateCheckers::Base)
       end
-      def update_checker_for(dependency, dependency_files, dependency_group, parsed_dependencies, raise_on_ignored:)
+      def update_checker_for(dependency, dependency_files, dependency_group, raise_on_ignored:)
         Dependabot::UpdateCheckers.for_package_manager(job.package_manager).new(
           dependency: dependency,
           dependency_files: dependency_files,
@@ -628,22 +625,21 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: checker_options(parsed_dependencies)
+          options: checker_options
         )
       end
 
-      sig { params(parsed_dependencies: T::Array[Dependabot::Dependency]).returns(T::Hash[Symbol, Object]) }
-      def checker_options(parsed_dependencies)
-        return job.experiments unless job.package_manager == "pip"
-
-        job.pip_update_checker_options.merge(
-          pip_constraint_peers: parsed_dependencies,
-          pip_constraint_peer_policy: ->(peer) { pip_constraint_peer_policy(T.cast(peer, Dependabot::Dependency)) }
+      # A checker can propose an update to another dependency together with this one, marking it with
+      # `companion_update` metadata. It looks up that dependency's ignore conditions and advisories with this policy.
+      sig { returns(T::Hash[Symbol, Object]) }
+      def checker_options
+        job.experiments.merge(
+          companion_update_policy: ->(dep) { companion_update_policy(T.cast(dep, Dependabot::Dependency)) }
         )
       end
 
       sig { params(dependency: Dependabot::Dependency).returns([T::Array[String], T::Array[SecurityAdvisory]]) }
-      def pip_constraint_peer_policy(dependency)
+      def companion_update_policy(dependency)
         [job.ignore_conditions_for(dependency), job.security_advisories_for(dependency)]
       end
 
@@ -659,10 +655,11 @@ module Dependabot
         group_changes.add_updated_dependency(updated)
       end
 
+      # Companion updates (see checker_options) are kept only when each update is allowed in this group on its own:
+      # assigned to it, allowed by the job's config, and within the group's update types.
       sig { params(updates: T::Array[Dependabot::Dependency], group: Dependabot::DependencyGroup).returns(T::Boolean) }
-      def allowed_pin_updates?(updates, group)
-        return true unless job.package_manager == "pip" &&
-                           updates.any? { |dep| dep.metadata_boolean(:pip_constraint_companion) }
+      def allowed_companion_updates?(updates, group)
+        return true unless updates.any? { |dep| dep.metadata_boolean(:companion_update) }
 
         selector = GroupDependencySelector.new(group: group, dependency_snapshot: dependency_snapshot)
         semver = SemverGroupingRules.new(job: job)

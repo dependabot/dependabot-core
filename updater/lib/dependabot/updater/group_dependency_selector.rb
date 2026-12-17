@@ -292,11 +292,7 @@ module Dependabot
         ignore_conditions = job.ignore_conditions_for(dep)
         return false if ignore_conditions.any?(Dependabot::Config::IgnoreCondition::ALL_VERSIONS)
 
-        if dep.package_manager == "pip" && dep.metadata_boolean(:pip_constraint_companion)
-          job.allowed_update?(dep, check_previous_version: true, security_companion: true)
-        else
-          job.allowed_update?(dep, check_previous_version: true)
-        end
+        job.allowed_update?(dep, check_previous_version: true)
       end
 
       sig { params(dep_name: String, pattern: String).returns(T::Boolean) }

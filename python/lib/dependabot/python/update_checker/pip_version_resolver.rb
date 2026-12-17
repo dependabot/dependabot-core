@@ -32,6 +32,18 @@ module Dependabot
         PACKAGE_SPECIFIER = /\A([a-z\d][a-z\d._-]*+)(?:\[[^\]]++\])?\s*+(?:\(([^)@]*+)\)|([<>=!~][^@]*+))?\z/i
         EXACT_PIN = /\A={2,3}\s*([^\s*,]+)\z/
 
+        # Pin metadata shared by the checkers of every dependency in this process. A job runs in its own process, so
+        # each version's metadata is requested once per job.
+        sig { returns(MetadataCache) }
+        def self.job_pin_metadata_cache
+          @job_pin_metadata_cache ||= T.let({}, T.nilable(MetadataCache))
+        end
+
+        sig { void }
+        def self.reset_job_pin_metadata_cache!
+          @job_pin_metadata_cache = nil
+        end
+
         sig do
           params(
             dependency: Dependabot::Dependency,

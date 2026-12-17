@@ -37,5 +37,12 @@ RSpec.configure do |config|
     end
   end
 
+  # The pin metadata cache lasts for a job's process; reset it so stubbed registry responses don't leak between examples
+  config.before do
+    if defined?(Dependabot::Python::UpdateChecker::PipVersionResolver)
+      Dependabot::Python::UpdateChecker::PipVersionResolver.reset_job_pin_metadata_cache!
+    end
+  end
+
   config.profile_examples = 10
 end

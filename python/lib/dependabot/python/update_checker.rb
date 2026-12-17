@@ -217,18 +217,26 @@ module Dependabot
       sig { returns(T::Array[Dependabot::Dependency]) }
       def resolve_coupled_pin_updates
         return [] unless dependency.package_manager == "pip" && dependency_group && resolver_type == :requirements
-
-        peers = T.cast(options[:pip_constraint_peers], T.nilable(T::Array[Dependabot::Dependency]))
-        return [] unless peers
+        # The updater passes this policy where a companion update can be grouped with this one
+        return [] unless options[:companion_update_policy]
 
         plan = pip_version_resolver.coupled_pins(security: vulnerable?)
         return [] unless plan
 
         candidate, (name, version) = plan
-        peer = peers.find { |dep| dep.name == name }
+        peer = constraint_peers.find { |dep| dep.name == name }
         return [] unless peer && eligible_companion?(peer, version)
 
         coupled_updates_for(candidate, peer, version)
+      end
+
+      # The dependencies in these files, parsed only once a coupled pin is planned
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      def constraint_peers
+        @constraint_peers ||= T.let(
+          Python::FileParser.new(dependency_files: dependency_files, source: nil, credentials: credentials).parse,
+          T.nilable(T::Array[Dependabot::Dependency])
+        )
       end
 
       sig { params(candidate: String, peer: Dependabot::Dependency, version: String).returns(T::Array[Dependabot::Dependency]) }
@@ -240,7 +248,7 @@ module Dependabot
         updates = [lead_update, companion_update]
         return [] unless pip_version_resolver.compatible_coupled_updates?(updates, updated_pyprojects(updates))
 
-        companion_update.metadata[:pip_constraint_companion] = true
+        companion_update.metadata[:companion_update] = true
         updates
       end
 
@@ -274,7 +282,7 @@ module Dependabot
         return false unless current && Python::Version.new(version) > current
 
         policy = T.cast(
-          options.fetch(:pip_constraint_peer_policy),
+          options.fetch(:companion_update_policy),
           T.proc.params(peer: Dependabot::Dependency).returns([T::Array[String], T::Array[Dependabot::SecurityAdvisory]])
         )
         ignored, advisories = policy.call(peer)
@@ -424,7 +432,7 @@ module Dependabot
             update_cooldown: @update_cooldown,
             raise_on_ignored: @raise_on_ignored,
             security_advisories: security_advisories,
-            pin_metadata_cache: T.cast(options[:pip_pin_metadata_cache] || {}, PipVersionResolver::MetadataCache)
+            pin_metadata_cache: PipVersionResolver.job_pin_metadata_cache
           ),
           T.nilable(PipVersionResolver)
         )
