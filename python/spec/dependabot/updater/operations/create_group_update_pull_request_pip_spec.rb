@@ -1,7 +1,14 @@
-# typed: strict
+# typed: false
+# Sorbet cannot resolve methods inside the generated RSpec contexts.
 # frozen_string_literal: true
 
 require "spec_helper"
+
+root = File.expand_path("../../../../..", __dir__)
+# Docker names the updater checkout dependabot-updater.
+updater_dir = File.join(root, File.directory?(File.join(root, "updater")) ? "updater" : "dependabot-updater")
+$LOAD_PATH.unshift(File.join(updater_dir, "lib"))
+
 require "dependabot/python"
 require "dependabot/dependency_snapshot"
 require "dependabot/updater/error_handler"
@@ -16,21 +23,25 @@ RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
   let(:advisories) { [] }
   let(:allowed) { [{ "dependency-type" => "direct", "update-type" => "all" }] }
   let(:job) do
-    definition = job_definition_fixture("bundler/version_updates/pull_request_simple")
-    definition.fetch("job").merge!(
-      "allowed-updates" => allowed,
-      "dependency-groups" => groups,
-      "package-manager" => "pip",
-      "requirements-update-strategy" => "bump_versions",
-      "security-advisories" => advisories,
-      "dependencies" => (advisories.map { |entry| entry.fetch("dependency-name") } if advisories.any?),
-      "security-updates-only" => advisories.any?,
-      "existing-pull-requests" => [],
-      "experiments" => {}
-    )
     Dependabot::Job.new_update_job(
       job_id: "1",
-      job_definition: definition
+      job_definition: {
+        "job" => {
+          "allowed-updates" => allowed,
+          "dependency-groups" => groups,
+          "dependencies" => (advisories.map { |entry| entry.fetch("dependency-name") } if advisories.any?),
+          "existing-pull-requests" => [],
+          "ignore-conditions" => [],
+          "lockfile-only" => false,
+          "package-manager" => "pip",
+          "requirements-update-strategy" => "bump_versions",
+          "security-advisories" => advisories,
+          "security-updates-only" => advisories.any?,
+          "source" => { "provider" => "github", "repo" => "test/example", "directory" => "/" },
+          "update-subdependencies" => false,
+          "updating-a-pull-request" => false
+        }
+      }
     )
   end
   let(:snapshot) do
