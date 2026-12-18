@@ -1726,7 +1726,8 @@ RSpec.describe Dependabot::Python::FileParser do
 
           expect { ecosystem.raise_if_unsupported! }.to raise_error(Dependabot::ToolVersionNotSupported) do |error|
             expect(error.tool_name).to eq("poetry")
-            expect(error.supported_versions).to eq(">= 3.0")
+            expect(error.detected_version).to eq(">= 3.0")
+            expect(error.supported_versions).to eq(ecosystem.package_manager.version.to_s)
           end
         end
       end
