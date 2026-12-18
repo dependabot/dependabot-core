@@ -1,0 +1,10 @@
+packages:
+  - packages/*
+
+catalog:
+  unused: prune
+  mode: strict
+  entries:
+    react-icons: 4.3.1
+    prettier: "3.3.0"
+    "express": 4.15.2

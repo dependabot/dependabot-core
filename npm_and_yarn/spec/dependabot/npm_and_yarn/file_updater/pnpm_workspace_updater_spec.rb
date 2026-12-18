@@ -204,6 +204,23 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmWorkspaceUpdater do
       its(:content) { is_expected.to include '"@trpc/client": ^11.0.0-rc.500' }
     end
 
+    context("with the grouped default catalog (`catalog.entries`)") do
+      let(:project_name) { "pnpm/catalog_grouped_entries" }
+      let(:dependency) do
+        create_dependency(
+          file: "pnpm-workspace.yaml",
+          name: "prettier",
+          version: "3.3.3",
+          required_version: "3.3.3",
+          previous_required_version: "3.3.0"
+        )
+      end
+
+      its(:content) { is_expected.to include 'prettier: "3.3.3"' }
+      its(:content) { is_expected.to include "unused: prune" }
+      its(:content) { is_expected.to include "react-icons: 4.3.1" }
+    end
+
     context("with catalog and catalog groups with valid yaml") do
       let(:project_name) { "pnpm/catalogs_valid_yaml" }
       let(:dependencies) do
