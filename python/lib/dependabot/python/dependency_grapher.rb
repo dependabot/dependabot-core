@@ -1,7 +1,6 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "json"
 require "sorbet-runtime"
 require "pathname"
 
@@ -11,6 +10,7 @@ require "dependabot/python/file_parser"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/pip_compile_file_matcher"
+require "dependabot/python/pipenv_graph"
 require "dependabot/python/pipenv_runner"
 require "dependabot/python/requirement_references"
 require "dependabot/python/shared_file_fetcher"
@@ -312,78 +312,7 @@ module Dependabot
       def fetch_package_relationships
         return {} unless python_package_manager == PipenvPackageManager::NAME && pipfile_lock
 
-        fetch_pipfile_lock_relationships
-      end
-
-      sig { returns(T::Hash[String, T::Array[String]]) }
-      def fetch_pipfile_lock_relationships
-        json_output = pipenv_runner.run_pipenv_graph
-        parse_pipenv_graph_output(json_output)
-      end
-
-      # Parses the JSON output from `pipenv graph --json`.
-      #
-      # The format is a flat list where each entry has a "package" object and a "dependencies" array:
-      #   [
-      #     {
-      #       "package": { "package_name": "requests", "installed_version": "2.32.5", ... },
-      #       "dependencies": [
-      #         { "package_name": "certifi", "installed_version": "2024.2.2", ... },
-      #         ...
-      #       ]
-      #     },
-      #     ...
-      #   ]
-      sig { params(json_output: String).returns(T::Hash[String, T::Array[String]]) }
-      def parse_pipenv_graph_output(json_output)
-        graph = JSON.parse(json_output)
-        return {} unless valid_pipenv_graph_array?(graph)
-
-        graph.each_with_object({}) do |entry, rels|
-          parent = pipenv_parent_name(entry)
-          next unless parent
-
-          rels[parent] = pipenv_child_names(entry)
-        end
-      rescue JSON::ParserError
-        Dependabot.logger.warn("Unexpected output from 'pipenv graph --json': could not parse as JSON")
-        {}
-      end
-
-      sig { params(graph: T.untyped).returns(T::Boolean) }
-      def valid_pipenv_graph_array?(graph)
-        return true if graph.is_a?(Array)
-
-        Dependabot.logger.warn("Unexpected output from 'pipenv graph --json': expected a JSON array")
-        false
-      end
-
-      sig { params(entry: T.untyped).returns(T.nilable(String)) }
-      def pipenv_parent_name(entry)
-        return nil unless entry.is_a?(Hash)
-
-        pkg = entry["package"]
-        return nil unless pkg.is_a?(Hash)
-
-        package_name = pkg["package_name"]
-        return nil unless package_name.is_a?(String)
-
-        NameNormaliser.normalise(package_name)
-      end
-
-      sig { params(entry: T.untyped).returns(T::Array[String]) }
-      def pipenv_child_names(entry)
-        deps = entry.is_a?(Hash) ? entry["dependencies"] : nil
-        return [] unless deps.is_a?(Array)
-
-        deps.filter_map do |dep|
-          next unless dep.is_a?(Hash)
-
-          package_name = dep["package_name"]
-          next unless package_name.is_a?(String)
-
-          NameNormaliser.normalise(package_name)
-        end
+        PipenvGraph.parse(pipenv_runner.run_pipenv_graph)
       end
 
       sig { returns(T::Set[String]) }
