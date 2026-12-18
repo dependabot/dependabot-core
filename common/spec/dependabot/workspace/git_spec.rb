@@ -261,6 +261,38 @@ RSpec.describe Dependabot::Workspace::Git do
       end
     end
 
+    context "when a submodule has uncommitted changes in its working tree" do
+      let(:submodule_source) { Dir.mktmpdir }
+
+      before do
+        Dir.chdir(submodule_source) do
+          `git init --quiet`
+          File.write("file.txt", "submodule content")
+          `git add file.txt`
+          `git -c user.name=test -c user.email=test@example.com commit --quiet -m init`
+        end
+        `git -c protocol.file.allow=always submodule --quiet add #{submodule_source} vendored 2>&1`
+        `git commit --quiet -m "Add submodule"`
+        # e.g. a submodule left partly checked out after another submodule failed to clone
+        FileUtils.rm(File.join(repo_contents_path, "vendored", "file.txt"))
+      end
+
+      after { FileUtils.rm_rf(submodule_source) }
+
+      it "returns nil and doesn't try to commit the submodule's working tree" do
+        expect(workspace.store_change("noop")).to be_nil
+        expect(workspace).not_to be_changed
+      end
+
+      it "still stores changes to other files" do
+        workspace.change { `echo 'gem "timecop", "~> 0.9.6", group: :test' >> Gemfile` }
+        workspace.store_change("Update timecop")
+
+        expect(workspace.changes.size).to eq(1)
+        expect(`git show --format= --name-only HEAD`.lines.map(&:strip)).to eq(["Gemfile"])
+      end
+    end
+
     context "when there are changes to store" do
       it "stores the changes correctly" do
         workspace.change("timecop") do

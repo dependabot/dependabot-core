@@ -104,11 +104,15 @@ module Dependabot
         run_shell_command(%(git log -1 --pretty="%h% B"), allow_unsafe_shell_command: true).strip
       end
 
+      # Changes inside a submodule's working tree (for example a submodule that was
+      # only partly cloned because another submodule could not be fetched) can't be
+      # committed from the outer repository, so they are left out. A submodule that
+      # points at a different commit is still reported.
       sig { params(ignored_mode: String).returns(String) }
       def changed_files(ignored_mode: "traditional")
         run_shell_command(
-          "git status --untracked-files=all --ignored=#{ignored_mode} --short .",
-          fingerprint: "git status --untracked-files=all --ignored=<ignored_mode> --short ."
+          "git status --untracked-files=all --ignored=#{ignored_mode} --ignore-submodules=dirty --short .",
+          fingerprint: "git status --untracked-files=all --ignored=<ignored_mode> --ignore-submodules=dirty --short ."
         ).strip
       end
 
