@@ -173,6 +173,44 @@ RSpec.describe Dependabot::Docker::MetadataFinder do
       end
     end
 
+    context "with a GitHub Enterprise source annotation for a GHCR image" do
+      let(:image_source) { "https://ghes.example.com/acme/widget" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "different-owner/image",
+          version: "v0.0.1",
+          requirements: [{
+            file: "Dockerfile",
+            requirement: nil,
+            groups: [],
+            source: { registry: "ghcr.io", tag: "v0.0.1" }
+          }],
+          package_manager: "docker"
+        )
+      end
+
+      before do
+        stub_request(:get, "https://ghes.example.com/status").to_return(
+          status: 200,
+          headers: { "X-GitHub-Request-Id" => "abc123" }
+        )
+
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command)
+          .and_return({
+            config: {
+              Labels: {
+                "org.opencontainers.image.source" => image_source
+              }
+            }
+          }.to_json)
+      end
+
+      it "keeps the GitHub Enterprise source" do
+        expect(finder.source_url).to eq image_source
+      end
+    end
+
     context "with a docker image with both tag and sha that has an OCI source annotation" do
       let(:dependency_with_tag_and_sha_source) do
         Dependabot::Dependency.new(

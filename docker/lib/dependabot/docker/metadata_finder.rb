@@ -110,6 +110,7 @@ module Dependabot
 
         parsed_source = Dependabot::Source.from_url(image_source)
         return true unless parsed_source&.provider == "github"
+        return true unless T.must(parsed_source).hostname == "github.com"
 
         image_owner = T.must(image_path_parts[1])
         label_owner = T.must(T.must(parsed_source).repo.split("/", 2).first)
