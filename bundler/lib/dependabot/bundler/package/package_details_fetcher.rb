@@ -41,6 +41,7 @@ module Dependabot
           @dependency = dependency
           @dependency_files = dependency_files
           @credentials = credentials
+          @versions_api_registry = T.let(nil, T.nilable(String))
 
           @source_type = T.let(nil, T.nilable(String))
           @options = T.let({}, T::Hash[Symbol, T.untyped])
@@ -49,6 +50,9 @@ module Dependabot
 
         sig { returns(Dependabot::Dependency) }
         attr_reader :dependency
+
+        sig { returns(T.nilable(String)) }
+        attr_reader :versions_api_registry
 
         sig { override.returns(T::Array[T.untyped]) }
         attr_reader :dependency_files
@@ -220,7 +224,9 @@ module Dependabot
             )
           end
 
-          package_details(package_releases)
+          details = package_details(package_releases)
+          @versions_api_registry = registry_url
+          details
         rescue JSON::ParserError
           log_error("Failed to parse JSON response for '#{dependency.name}' from '#{registry_url}'")
           package_details([])
