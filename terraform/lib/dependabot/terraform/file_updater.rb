@@ -181,34 +181,76 @@ module Dependabot
         old_requirement = T.must(old_req.requirement_string)
         new_requirement = T.must(new_req.requirement_string)
         hostname = T.must(old_req.source_string("registry_hostname"))
+        encoded_new_requirement = URI.encode_www_form_component(new_requirement)
+        module_identifier = T.must(old_req.source_string("module_identifier"))
+        source_pattern = terragrunt_registry_source_pattern(hostname, module_identifier)
+        masked_content = mask_hcl_block_comments(updated_content)
+        matches = T.let(
+          masked_content.to_enum(:scan, source_pattern).map { T.cast(Regexp.last_match, MatchData) },
+          T::Array[MatchData]
+        )
+
+        matches.reverse_each do |match|
+          updated_query, changed = update_terragrunt_query(
+            T.must(match[:query]),
+            old_requirement,
+            encoded_new_requirement
+          )
+          next unless changed
+
+          updated_assignment =
+            "#{match[:prefix]}#{match[:quote]}#{match[:address]}?" \
+            "#{updated_query}#{match[:quote]}"
+          range = match.begin(0)...match.end(0)
+          updated_content[range] = updated_assignment
+        end
+      end
+
+      sig { params(hostname: String, module_identifier: String).returns(Regexp) }
+      def terragrunt_registry_source_pattern(hostname, module_identifier)
         hostname_pattern =
           if hostname == "registry.terraform.io"
             "(?:#{Regexp.escape(hostname)})?"
           else
             Regexp.escape(hostname)
           end
-        source_pattern = %r{
+
+        %r{
           ^(?<prefix>[ \t]*(?:terraform[ \t]*\{[ \t]*)?source[ \t]*=[ \t]*)
           (?<quote>["'])
-          (?<address>tfr://#{hostname_pattern}/#{Regexp.escape(T.must(old_req.source_string('module_identifier')))}
+          (?<address>tfr://#{hostname_pattern}/#{Regexp.escape(module_identifier)}
             (?://[^?"']*)?)
           \?(?<query>[^"']*)
           \k<quote>
         }ix
+      end
 
-        encoded_old_requirement = URI.encode_www_form_component(old_requirement)
-        encoded_new_requirement = URI.encode_www_form_component(new_requirement)
-        version_pattern = /(^|&)version=#{Regexp.escape(encoded_old_requirement)}(?=&|\z)/i
+      sig { params(content: String).returns(String) }
+      def mask_hcl_block_comments(content)
+        content.gsub(%r{/\*.*?\*/}m) { |comment| comment.gsub(/[^\n]/, " ") }
+      end
 
-        updated_content.sub!(source_pattern) do |assignment|
-          match = T.must(source_pattern.match(assignment))
-          query = match[:query]
-          updated_query = T.must(query).sub(version_pattern) do
-            "#{Regexp.last_match(1)}version=#{encoded_new_requirement}"
+      sig do
+        params(query: String, old_requirement: String, encoded_new_requirement: String)
+          .returns([String, T::Boolean])
+      end
+      def update_terragrunt_query(query, old_requirement, encoded_new_requirement)
+        changed = T.let(false, T::Boolean)
+        updated_parts = query.split("&", -1).map do |part|
+          key, separator, encoded_value = part.partition("=")
+          next part unless separator == "=" && key == "version"
+
+          begin
+            next part unless URI.decode_www_form_component(encoded_value) == old_requirement
+
+            changed = true
+            "#{key}=#{encoded_new_requirement}"
+          rescue ArgumentError
+            part
           end
-
-          "#{match[:prefix]}#{match[:quote]}#{match[:address]}?#{updated_query}#{match[:quote]}"
         end
+
+        [updated_parts.join("&"), changed]
       end
 
       sig { params(content: String, declaration_regex: Regexp).returns(T::Array[String]) }

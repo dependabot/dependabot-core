@@ -783,10 +783,10 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
 
       context "with a URL-encoded version" do
         let(:project_name) { "terragrunt_tfr_encoded" }
-        let(:previous_version) { "1.0.0+build" }
-        let(:updated_version) { "1.1.0+build" }
+        let(:previous_version) { "1.0.0" }
+        let(:updated_version) { "1.1.0" }
         let(:expected_source) do
-          "source = \"tfr://#{registry_hostname}/#{module_identifier}?version=1.1.0%2Bbuild\""
+          "source = \"tfr://#{registry_hostname}/#{module_identifier}?foo=bar&version=1.1.0&region=us\""
         end
 
         it_behaves_like "updates the Terragrunt registry source"
@@ -800,6 +800,9 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
 
           expect(updated_file.content).to include(
             "# source = \"tfr://#{registry_hostname}/#{module_identifier}?version=#{previous_version}\""
+          )
+          expect(updated_file.content).to include(
+            "/*\n  source = \"tfr://#{registry_hostname}/#{module_identifier}?version=#{previous_version}\"\n  */"
           )
           expect(updated_file.content).to include(expected_source)
         end

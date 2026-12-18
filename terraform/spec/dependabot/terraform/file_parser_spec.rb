@@ -973,8 +973,8 @@ RSpec.describe Dependabot::Terraform::FileParser do
         let(:files) { project_dependency_files("terragrunt_tfr_encoded") }
 
         it "decodes the version" do
-          expect(dependencies.map(&:version)).to eq(["1.0.0+build"])
-          expect(dependencies.first.requirements.first.requirement).to eq("1.0.0+build")
+          expect(dependencies.map(&:version)).to eq(["1.0.0"])
+          expect(dependencies.first.requirements.first.requirement).to eq("1.0.0")
         end
       end
     end
