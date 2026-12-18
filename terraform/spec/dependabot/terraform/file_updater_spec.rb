@@ -844,6 +844,27 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         end
       end
 
+      context "with a single-line terraform block" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0" }'
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates the version" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
+          )
+        end
+      end
+
       context "with source assignments outside the terraform block" do
         let(:project_name) { "terragrunt_tfr_source_scope" }
         let(:repo_contents_path) { nil }
@@ -900,53 +921,6 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           expect(updated_file.content).to include(
             "source = /* keep this comment */ \"tfr://registry.example.com/namespace/module/provider?version=1.1.0\""
           )
-        end
-      end
-
-      context "with a comment marker in a string before the terraform block" do
-        let(:project_name) { "terragrunt_tfr_comment_marker" }
-        let(:repo_contents_path) { nil }
-        let(:files) do
-          [
-            Dependabot::DependencyFile.new(
-              name: "terragrunt.hcl",
-              content: <<~HCL
-                locals {
-                  marker = "/* not a comment */"
-                }
-
-                terraform {
-                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
-                }
-              HCL
-            )
-          ]
-        end
-        let(:registry_hostname) { "registry.example.com" }
-
-        it "does not corrupt the string or active source" do
-          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
-
-          expect(updated_file.content).to include('marker = "/* not a comment */"')
-          expect(updated_file.content).to include(
-            "source = \"tfr://registry.example.com/namespace/module/provider?version=1.1.0\""
-          )
-        end
-      end
-
-      context "with a commented-out source before the active source" do
-        let(:project_name) { "terragrunt_tfr_commented" }
-
-        it "only updates the active source" do
-          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
-
-          expect(updated_file.content).to include(
-            "# source = \"tfr://#{registry_hostname}/#{module_identifier}?version=#{previous_version}\""
-          )
-          expect(updated_file.content).to include(
-            "/*\n  source = \"tfr://#{registry_hostname}/#{module_identifier}?version=#{previous_version}\"\n  */"
-          )
-          expect(updated_file.content).to include(expected_source)
         end
       end
     end

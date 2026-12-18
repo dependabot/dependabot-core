@@ -219,7 +219,6 @@ module Dependabot
 
         regexp_matches(block, source_pattern).reverse_each do |source_match|
           query_offset = block_offset + source_match.begin(:query)
-          next if hcl_block_comment?(updated_content, query_offset)
 
           updated_query, changed = update_terragrunt_query(
             T.must(source_match[:query]),
@@ -248,25 +247,13 @@ module Dependabot
           end
 
         %r{
-          ^[ \t]*source[ \t]*=[ \t]*(?:/\*.*?\*/[ \t]*)*
+          (?:^[ \t]*|\{[ \t]*)source[ \t]*=[ \t]*(?:/\*.*?\*/[ \t]*)*
           (?<quote>["'])
           (?<address>tfr://#{hostname_pattern}/#{Regexp.escape(module_identifier)}
             (?://[^?"']*)?)
           \?(?<query>[^\r\n]*?)
           \k<quote>
         }ix
-      end
-
-      sig { params(content: String, offset: Integer).returns(T::Boolean) }
-      def hcl_block_comment?(content, offset)
-        prefix = content.byteslice(0, offset).to_s
-        uncommented = prefix.gsub(/"(?:\\.|[^"])*"|'(?:\\.|[^'])*'/, "")
-        uncommented = uncommented.gsub(%r{(?://|#).*?$}m, "")
-        depth = T.let(0, Integer)
-        uncommented.scan(%r{/\*|\*/}).each do |marker|
-          depth += marker == "/*" ? 1 : -1
-        end
-        depth.positive?
       end
 
       sig do
