@@ -326,16 +326,74 @@ RSpec.describe Dependabot::Bun::FileParser do
             [{
               requirement: "1.0.1",
               file: "package.json",
-              groups: ["dependencies"],
+              groups: ["devDependencies"],
               source: nil,
               metadata: { catalog: "testing" }
             }]
           )
         end
 
-        it "treats catalog dependencies as production dependencies" do
-          expect(top_level_dependencies.map(&:name)).to contain_exactly("is-number", "etag")
-          expect(top_level_dependencies).to all(be_production)
+        it "classifies catalog dependencies from their workspace usage" do
+          is_number = top_level_dependencies.find { |dependency| dependency.name == "is-number" }
+          etag = top_level_dependencies.find { |dependency| dependency.name == "etag" }
+
+          expect(is_number).to be_production
+          expect(etag.requirements.first.groups).to eq(["devDependencies"])
+          expect(etag).not_to be_production
+        end
+      end
+
+      context "when a catalog entry is used in multiple workspace groups" do
+        let(:root_manifest) do
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: JSON.dump("workspaces" => { "catalog" => { "shared" => "1.0.0" } })
+          )
+        end
+        let(:development_manifest) do
+          Dependabot::DependencyFile.new(
+            name: "packages/development/package.json",
+            content: JSON.dump("devDependencies" => { "shared" => "catalog:" })
+          )
+        end
+        let(:production_manifest) do
+          Dependabot::DependencyFile.new(
+            name: "packages/production/package.json",
+            content: JSON.dump("dependencies" => { "shared" => "catalog:" })
+          )
+        end
+
+        def dependency_for(files)
+          described_class.new(
+            dependency_files: files,
+            source: source,
+            credentials: credentials
+          ).parse.find { |dependency| dependency.name == "shared" }
+        end
+
+        it "keeps production classification when the development manifest is visited first" do
+          dependency = dependency_for([root_manifest, development_manifest, production_manifest])
+
+          expect(dependency.requirements.first.groups).to eq(["dependencies"])
+          expect(dependency).to be_production
+        end
+
+        it "keeps production classification when the production manifest is visited first" do
+          dependency = dependency_for([root_manifest, production_manifest, development_manifest])
+
+          expect(dependency.requirements.first.groups).to eq(["dependencies"])
+          expect(dependency).to be_production
+        end
+
+        it "treats optionalDependencies as a production use" do
+          optional_manifest = Dependabot::DependencyFile.new(
+            name: "packages/optional/package.json",
+            content: JSON.dump("optionalDependencies" => { "shared" => "catalog:" })
+          )
+          dependency = dependency_for([root_manifest, development_manifest, optional_manifest])
+
+          expect(dependency.requirements.first.groups).to eq(["optionalDependencies"])
+          expect(dependency).to be_production
         end
       end
 

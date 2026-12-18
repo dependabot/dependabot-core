@@ -252,25 +252,164 @@ module Dependabot
       sig { returns(Dependabot::FileParsers::Base::DependencySet) }
       def workspace_catalog_dependencies
         dependency_set = DependencySet.new
-        workspace_config = YAML.safe_load(T.must(pnpm_workspace_yml&.content), aliases: true)
+        workspace_config = YAML.safe_load(pnpm_workspace_content_with_string_catalog_keys, aliases: true)
+        catalog_dependency_types = workspace_catalog_dependency_types
 
         workspace_config["catalog"]&.each do |name, version|
-          dep = build_dependency(
-            file: T.must(pnpm_workspace_yml), type: "dependencies", name: name, requirement: version
+          add_workspace_catalog_dependency(
+            dependency_set: dependency_set,
+            catalog: "default",
+            name: name,
+            version: version,
+            catalog_dependency_types: catalog_dependency_types
           )
-          dependency_set << dep if dep
         end
 
-        workspace_config["catalogs"]&.each do |_, group_depenencies|
-          group_depenencies.each do |name, version|
-            dep = build_dependency(
-              file: T.must(pnpm_workspace_yml), type: "dependencies", name: name, requirement: version
+        workspace_config["catalogs"]&.each do |catalog, group_dependencies|
+          group_dependencies.each do |name, version|
+            add_workspace_catalog_dependency(
+              dependency_set: dependency_set,
+              catalog: catalog.to_s,
+              name: name,
+              version: version,
+              catalog_dependency_types: catalog_dependency_types
             )
-            dependency_set << dep if dep
           end
         end
 
         dependency_set
+      end
+
+      sig { returns(String) }
+      def pnpm_workspace_content_with_string_catalog_keys
+        content = T.must(pnpm_workspace_yml&.content)
+        document = Psych.parse(content)
+        return content unless document&.root.is_a?(Psych::Nodes::Mapping)
+
+        anchors = pnpm_workspace_yaml_anchors(document)
+        catalogs = pnpm_catalogs_node(document.root)
+        return content unless catalogs
+
+        pnpm_catalog_name_nodes(catalogs, anchors).each do |catalog|
+          next unless catalog.is_a?(Psych::Nodes::Scalar)
+
+          catalog.plain = false
+          catalog.quoted = true
+          catalog.style = Psych::Nodes::Scalar::DOUBLE_QUOTED
+        end
+
+        stream = Psych::Nodes::Stream.new
+        stream.children << document
+        stream.to_yaml
+      end
+
+      sig do
+        params(document: Psych::Nodes::Document)
+          .returns(T::Hash[String, Psych::Nodes::Node])
+      end
+      def pnpm_workspace_yaml_anchors(document)
+        T.let({}, T::Hash[String, Psych::Nodes::Node]).tap do |anchors|
+          document.root.each do |node|
+            next unless node.is_a?(Psych::Nodes::Mapping) || node.is_a?(Psych::Nodes::Sequence)
+            next unless node.anchor
+
+            anchors[node.anchor] = node
+          end
+        end
+      end
+
+      sig { params(root: Psych::Nodes::Mapping).returns(T.nilable(Psych::Nodes::Node)) }
+      def pnpm_catalogs_node(root)
+        root.children.each_slice(2).filter_map do |key, value|
+          value if key.is_a?(Psych::Nodes::Scalar) && key.value == "catalogs"
+        end.first
+      end
+
+      sig do
+        params(
+          catalogs: Psych::Nodes::Node,
+          anchors: T::Hash[String, Psych::Nodes::Node]
+        ).returns(T::Array[Psych::Nodes::Node])
+      end
+      def pnpm_catalog_name_nodes(catalogs, anchors)
+        catalog_nodes = T.let([catalogs], T::Array[Psych::Nodes::Node])
+        catalog_keys = T.let([], T::Array[Psych::Nodes::Node])
+        visited_nodes = T.let({}.compare_by_identity, T::Hash[Psych::Nodes::Node, T::Boolean])
+        until catalog_nodes.empty?
+          node = T.must(catalog_nodes.pop)
+          next if visited_nodes[node]
+
+          visited_nodes[node] = true
+          append_pnpm_catalog_nodes(node, anchors, catalog_nodes, catalog_keys)
+        end
+
+        catalog_keys
+      end
+
+      sig do
+        params(
+          node: Psych::Nodes::Node,
+          anchors: T::Hash[String, Psych::Nodes::Node],
+          pending: T::Array[Psych::Nodes::Node],
+          catalog_keys: T::Array[Psych::Nodes::Node]
+        ).void
+      end
+      def append_pnpm_catalog_nodes(node, anchors, pending, catalog_keys)
+        case node
+        when Psych::Nodes::Alias
+          target = anchors[node.anchor]
+          pending << target if target
+        when Psych::Nodes::Mapping
+          node.children.each_slice(2) do |key, value|
+            if key.is_a?(Psych::Nodes::Scalar) && key.value == "<<"
+              pending << value
+            else
+              catalog_keys << key
+            end
+          end
+        when Psych::Nodes::Sequence
+          pending.concat(node.children)
+        end
+      end
+
+      sig do
+        params(
+          dependency_set: Dependabot::FileParsers::Base::DependencySet,
+          catalog: String,
+          name: String,
+          version: String,
+          catalog_dependency_types: T::Hash[String, T::Hash[String, String]]
+        ).void
+      end
+      def add_workspace_catalog_dependency(dependency_set:, catalog:, name:, version:, catalog_dependency_types:)
+        type = catalog_dependency_types.dig(catalog, name) || "dependencies"
+        dep = build_dependency(
+          file: T.must(pnpm_workspace_yml), type: type, name: name, requirement: version
+        )
+        dependency_set << dep if dep
+      end
+
+      sig { returns(T::Hash[String, T::Hash[String, String]]) }
+      def workspace_catalog_dependency_types
+        dependency_types = T.let({}, T::Hash[String, T::Hash[String, String]])
+
+        package_files.reject(&:support_file?).each do |file|
+          manifest = Dependabot::Package::NpmPackageJson.from_file(file)
+          next if manifest.flat?
+
+          manifest.each_dependency do |name, requirement, type|
+            next unless requirement.start_with?("catalog:")
+
+            catalog = requirement.delete_prefix("catalog:")
+            catalog = "default" if catalog.empty?
+            catalog_types = dependency_types[catalog] ||= {}
+            existing_type = catalog_types[name]
+            catalog_types[name] = type if existing_type.nil? ||
+                                          (existing_type == "devDependencies" && type != "devDependencies")
+          end
+        end
+
+        dependency_types
       end
 
       sig { returns(LockfileParser) }

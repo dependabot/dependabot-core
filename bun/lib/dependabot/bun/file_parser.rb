@@ -194,13 +194,13 @@ module Dependabot
         dependency_set = DependencySet.new
         document = package_json_document
         catalogs = [[DEFAULT_CATALOG, document.catalog], *document.catalogs.to_a]
+        catalog_dependency_types = workspace_catalog_dependency_types
 
         catalogs.each do |catalog_name, entries|
           entries.each do |name, requirement|
-            # Catalog entries are production dependencies, as pnpm catalogs are in npm_and_yarn.
             dep = build_dependency(
               file: package_json,
-              type: "dependencies",
+              type: catalog_dependency_types.dig(catalog_name, name) || "dependencies",
               name: name,
               requirement: requirement,
               catalog: catalog_name
@@ -210,6 +210,29 @@ module Dependabot
         end
 
         dependency_set
+      end
+
+      sig { returns(T::Hash[String, T::Hash[String, String]]) }
+      def workspace_catalog_dependency_types
+        dependency_types = T.let({}, T::Hash[String, T::Hash[String, String]])
+
+        package_files.reject(&:support_file?).each do |file|
+          manifest = Dependabot::Package::NpmPackageJson.from_file(file)
+          next if manifest.flat?
+
+          manifest.each_dependency do |name, requirement, type|
+            next unless requirement.start_with?("catalog:")
+
+            catalog = requirement.delete_prefix("catalog:")
+            catalog = DEFAULT_CATALOG if catalog.empty?
+            catalog_types = dependency_types[catalog] ||= {}
+            existing_type = catalog_types[name]
+            catalog_types[name] = type if existing_type.nil? ||
+                                          (existing_type == "devDependencies" && type != "devDependencies")
+          end
+        end
+
+        dependency_types
       end
 
       sig do

@@ -70,6 +70,43 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmWorkspaceUpdater do
       its(:content) { is_expected.to include "prettier: ^3.3.3" }
     end
 
+    context "when the dependency also has a manifest requirement with matching groups" do
+      let(:dependencies) do
+        [
+          Dependabot::Dependency.new(
+            name: "prettier",
+            version: "3.3.3",
+            package_manager: "npm_and_yarn",
+            requirements: [{
+              file: "pnpm-workspace.yaml",
+              requirement: "^3.3.3",
+              groups: ["devDependencies"],
+              source: nil
+            }],
+            previous_requirements: [
+              {
+                file: "package.json",
+                requirement: "^3.2.0",
+                groups: ["devDependencies"],
+                source: nil
+              },
+              {
+                file: "pnpm-workspace.yaml",
+                requirement: "^3.3.0",
+                groups: ["devDependencies"],
+                source: nil
+              }
+            ]
+          )
+        ]
+      end
+
+      it "uses the previous requirement from the pnpm workspace file" do
+        expect(updated_package_json.content).to include("prettier: ^3.3.3")
+        expect(updated_package_json.content).not_to include("prettier: ^3.3.0")
+      end
+    end
+
     context("with multiple dependencies") do
       let(:project_name) { "pnpm/catalog_multiple" }
       let(:dependencies) do

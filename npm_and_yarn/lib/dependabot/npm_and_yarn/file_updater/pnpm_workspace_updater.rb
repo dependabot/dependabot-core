@@ -117,7 +117,9 @@ module Dependabot
           ).returns(T.nilable(Dependabot::DependencyRequirement))
         end
         def old_requirement(dependency, new_requirement)
-          T.must(dependency.previous_requirements).find { |r| r.groups == new_requirement.groups }
+          T.must(dependency.previous_requirements).find do |r|
+            r.groups == new_requirement.groups && r.file == new_requirement.file
+          end
         end
       end
     end
