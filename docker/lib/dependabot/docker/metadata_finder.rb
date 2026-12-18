@@ -36,6 +36,7 @@ module Dependabot
         details = image_details(new_source)
         image_source = image_label(details, "org.opencontainers.image.source")
         return unless image_source
+        return unless image_source_matches_dependency_owner?(image_source, new_source)
 
         # If we have a tag, return the source directly without additional version metadata
         return Dependabot::Source.from_url(image_source) if new_source[:tag]
@@ -98,6 +99,20 @@ module Dependabot
       def image_label(details, label)
         value = image_labels(details)&.fetch(label, nil)
         value if value.is_a?(String)
+      end
+
+      sig { params(image_source: String, docker_source: DockerSource).returns(T::Boolean) }
+      def image_source_matches_dependency_owner?(image_source, docker_source)
+        return true unless docker_source[:registry] == "ghcr.io"
+
+        parsed_source = Dependabot::Source.from_url(image_source)
+        return true unless parsed_source&.provider == "github"
+
+        return true unless dependency.name.include?("/")
+
+        image_owner = T.must(dependency.name.split("/", 2).first)
+        label_owner = T.must(T.must(parsed_source).repo.split("/", 2).first)
+        image_owner.casecmp?(label_owner)
       end
 
       # Builds a Dependabot::Source object using the OCI image version label.

@@ -56,6 +56,38 @@ RSpec.describe Dependabot::Docker::MetadataFinder do
       end
     end
 
+    context "with a ghcr.io image whose OCI source annotation belongs to a different GitHub owner" do
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "open-policy-agent/regal",
+          version: "v0.0.1",
+          requirements: [{
+            file: "Dockerfile",
+            requirement: nil,
+            groups: [],
+            source: { registry: "ghcr.io", tag: "v0.0.1" }
+          }],
+          package_manager: "docker"
+        )
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command)
+          .and_return({
+            config: {
+              Labels: {
+                "org.opencontainers.image.source" => "https://github.com/chainguard-images/images"
+              }
+            }
+          }.to_json)
+      end
+
+      it "does not trust the inherited source annotation" do
+        expect(finder.source_url).to be_nil
+      end
+    end
+
     context "with a docker image with both tag and sha that has an OCI source annotation" do
       let(:dependency_with_tag_and_sha_source) do
         Dependabot::Dependency.new(
