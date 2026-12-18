@@ -447,18 +447,18 @@ module Dependabot
 
       private
 
-      # The name Corepack is asked to run. An unpinned pnpm with a lockfile older than the default pnpm reads runs
-      # as the pnpm major that wrote it, so the reported version matches the one that updates the lockfile.
+      # The name Corepack is asked to run: the pnpm major an older lockfile needs, or a version `engines.pnpm`
+      # accepts, so the reported version matches the one that updates the lockfile.
       sig { params(name: String).returns(String) }
       def runnable_package_manager_name(name)
         return name unless name == PNPMPackageManager::NAME
 
-        lockfile = @lockfiles[name.to_sym]
-        matching_major = Helpers.matching_pnpm_major(
-          lockfile_version: lockfile&.content && Helpers.pnpm_lockfile_version(lockfile),
+        version = Helpers.selected_pnpm_version(
+          lockfile: @lockfiles[name.to_sym],
+          engines_requirement: @engines&.fetch(name, nil),
           package_manager_pin: @manifest_package_manager
         )
-        matching_major ? "#{name}@#{matching_major}" : name
+        version ? "#{name}@#{version}" : name
       end
 
       sig { params(name: String).void }
