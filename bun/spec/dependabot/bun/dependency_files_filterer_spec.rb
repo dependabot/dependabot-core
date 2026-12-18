@@ -99,6 +99,24 @@ RSpec.describe Dependabot::Bun::DependencyFilesFilterer do
     end
   end
 
+  context "when a parent lockfile belongs to a different project" do
+    let(:requirement_file) { "package.json" }
+    let(:root_manifest) { Dependabot::DependencyFile.new(name: "package.json", directory: "/apps/api", content: "{}") }
+    let(:root_lockfile) do
+      Dependabot::DependencyFile.new(
+        name: "../../bun.lock",
+        directory: "/apps/api",
+        support_file: true,
+        content: JSON.dump("lockfileVersion" => 2, "workspaces" => { "apps/api-client" => {} })
+      )
+    end
+    let(:files) { [root_manifest, root_lockfile] }
+
+    it "does not update a lockfile that lists only a sibling workspace" do
+      expect(filterer.files_requiring_update).to eq([root_manifest])
+    end
+  end
+
   context "with a root shrinkwrap" do
     let(:root_lockfile) { Dependabot::DependencyFile.new(name: "npm-shrinkwrap.json", content: "{}") }
 
