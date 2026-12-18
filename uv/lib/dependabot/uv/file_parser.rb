@@ -201,12 +201,17 @@ module Dependabot
         dependency_set = DependencySet.new
 
         uv_lock_files.each do |file|
-          LockfileDocument.from_file(file).each_dependency do |package|
+          document = LockfileDocument.from_file(file)
+          development_names = document.development_dependency_names
+
+          document.each_dependency do |package|
+            name = normalised_name(package.name)
             dependency_set << Dependency.new(
-              name: normalised_name(package.name),
+              name: name,
               version: package.version,
               requirements: [], # Lock files don't contain requirements
-              package_manager: "uv"
+              package_manager: "uv",
+              subdependency_metadata: [{ production: !development_names.include?(name) }]
             )
           end
         rescue StandardError => e
