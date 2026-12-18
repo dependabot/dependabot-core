@@ -649,6 +649,51 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
     end
   end
 
+  describe "#updated_pyproject_content_for with an unchanged requirement in another group" do
+    subject(:updated) { updater.send(:updated_pyproject_content_for, pyproject_file) }
+
+    # The package is declared twice: unpinned in a dependency group (unchanged) and pinned in
+    # build-system.requires (updated). The build-backend value normalises to the package name, so
+    # rewriting the unchanged requirement used to overwrite it.
+    let(:pyproject_content) do
+      <<~TOML
+        [build-system]
+        build-backend = "scikit_build_core.build"
+        requires = ["scikit-build-core==1.1.2"]
+
+        [project]
+        name = "example"
+        version = "0.1.0"
+        dependencies = []
+
+        [dependency-groups]
+        build = ["scikit-build-core"]
+      TOML
+    end
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "scikit-build-core",
+        version: "1.2.0",
+        requirements: [
+          { file: "pyproject.toml", requirement: "*", groups: ["build"], source: nil },
+          { file: "pyproject.toml", requirement: "==1.2.0", groups: ["build-system.requires"], source: nil }
+        ],
+        previous_requirements: [
+          { file: "pyproject.toml", requirement: "*", groups: ["build"], source: nil },
+          { file: "pyproject.toml", requirement: "==1.1.2", groups: ["build-system.requires"], source: nil }
+        ],
+        previous_version: "1.1.2",
+        package_manager: "uv"
+      )
+    end
+
+    it "updates the changed requirement and leaves the build-backend alone" do
+      expect(updated).to include('build-backend = "scikit_build_core.build"')
+      expect(updated).to include('requires = ["scikit-build-core==1.2.0"]')
+      expect(updated).to include('build = ["scikit-build-core"]')
+    end
+  end
+
   describe "#raw_source_key" do
     let(:content) { fixture("pyproject_files", "uv_git_tag_sources.toml") }
 
