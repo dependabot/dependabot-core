@@ -701,6 +701,48 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
       end
     end
 
+    context "with a terragrunt registry source" do
+      let(:project_name) { "terragrunt_tfr_custom_host" }
+      let(:dependencies) do
+        [
+          Dependabot::Dependency.new(
+            name: "namespace/module/provider",
+            version: "1.1.0",
+            previous_version: "1.0.0",
+            requirements: [{
+              requirement: "1.1.0",
+              groups: [],
+              file: "terragrunt.hcl",
+              source: {
+                type: "registry",
+                registry_hostname: "registry.example.com",
+                module_identifier: "namespace/module/provider"
+              }
+            }],
+            previous_requirements: [{
+              requirement: "1.0.0",
+              groups: [],
+              file: "terragrunt.hcl",
+              source: {
+                type: "registry",
+                registry_hostname: "registry.example.com",
+                module_identifier: "namespace/module/provider"
+              }
+            }],
+            package_manager: "terraform"
+          )
+        ]
+      end
+
+      it "updates the version while preserving the tfr source" do
+        updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+        expect(updated_file.content).to include(
+          'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
+        )
+      end
+    end
+
     context "with a required provider" do
       let(:project_name) { "registry_provider" }
 

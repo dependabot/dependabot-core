@@ -12,6 +12,8 @@ require "dependabot/shared_helpers"
 
 module Dependabot
   module Terraform
+    # Keep Terragrunt registry version changes in the existing Terraform file-update flow.
+    # rubocop:disable Metrics/ClassLength
     class FileUpdater < Dependabot::FileUpdaters::Base
       extend T::Sig
 
@@ -142,6 +144,9 @@ module Dependabot
           .void
       end
       def update_registry_declaration(new_req, old_req, updated_content)
+        return update_terragrunt_registry_declaration(new_req, old_req, updated_content) if
+          new_req.source_string("type") == "registry" && terragrunt_file?(T.must(new_req.file))
+
         regex = if new_req.source_string("type") == "provider"
                   provider_declaration_regex(updated_content)
                 else
@@ -160,6 +165,35 @@ module Dependabot
           regex_match.sub(version_regex) do |req_line_match|
             req_line_match.sub!(old_requirement, new_requirement)
           end
+        end
+      end
+
+      sig do
+        params(
+          new_req: Dependabot::DependencyRequirement,
+          old_req: T.nilable(Dependabot::DependencyRequirement),
+          updated_content: String
+        ).void
+      end
+      def update_terragrunt_registry_declaration(new_req, old_req, updated_content)
+        old_req = T.must(old_req)
+        old_requirement = T.must(old_req.requirement_string)
+        hostname = T.must(old_req.source_string("registry_hostname"))
+        hostname_pattern =
+          if hostname == "registry.terraform.io"
+            "(?:#{Regexp.escape(hostname)}/|/)"
+          else
+            "#{Regexp.escape(hostname)}/"
+          end
+        source_pattern = %r{
+          (tfr://#{hostname_pattern}#{Regexp.escape(T.must(old_req.source_string('module_identifier')))}\?
+            (?:[^&"']*&)*version=)
+          #{Regexp.escape(old_requirement)}
+          ([&"'])
+        }ix
+
+        updated_content.sub!(source_pattern) do
+          "#{Regexp.last_match(1)}#{T.must(new_req.requirement_string)}#{Regexp.last_match(2)}"
         end
       end
 
@@ -477,6 +511,7 @@ module Dependabot
       end
     end
 
+    # rubocop:enable Metrics/ClassLength
     class FileUpdaterErrorHandler
       extend T::Sig
 

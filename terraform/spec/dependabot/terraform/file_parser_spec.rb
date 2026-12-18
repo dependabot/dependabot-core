@@ -903,6 +903,56 @@ RSpec.describe Dependabot::Terraform::FileParser do
           expect { dependencies }.to raise_error(TypeError, "Passed `nil` into T.must")
         end
       end
+
+      context "with a terragrunt registry source using a custom host" do
+        let(:files) { project_dependency_files("terragrunt_tfr_custom_host") }
+
+        it "parses the module dependency" do
+          expect(dependencies).to contain_exactly(
+            an_object_having_attributes(
+              name: "namespace/module/provider",
+              version: "1.0.0",
+              requirements: [
+                {
+                  requirement: "1.0.0",
+                  groups: [],
+                  file: "terragrunt.hcl",
+                  source: {
+                    type: "registry",
+                    registry_hostname: "registry.example.com",
+                    module_identifier: "namespace/module/provider"
+                  }
+                }
+              ]
+            )
+          )
+        end
+      end
+
+      context "with a terragrunt registry source using the default host" do
+        let(:files) { project_dependency_files("terragrunt_tfr_default_host") }
+
+        it "parses the module dependency" do
+          expect(dependencies).to contain_exactly(
+            an_object_having_attributes(
+              name: "namespace/module/provider",
+              version: "1.0.0",
+              requirements: [
+                {
+                  requirement: "1.0.0",
+                  groups: [],
+                  file: "terragrunt.hcl",
+                  source: {
+                    type: "registry",
+                    registry_hostname: "registry.terraform.io",
+                    module_identifier: "namespace/module/provider"
+                  }
+                }
+              ]
+            )
+          )
+        end
+      end
     end
 
     context "when dealing with terraform.lock.hcl files" do
