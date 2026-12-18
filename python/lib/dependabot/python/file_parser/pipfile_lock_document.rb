@@ -22,9 +22,14 @@ module Dependabot
 
         sig { params(file: Dependabot::DependencyFile).returns(PipfileLockDocument) }
         def self.from_file(file)
-          new(data: T.cast(JSON.parse(T.must(file.content)), Object), context: file.path)
+          from_json(T.must(file.content), context: file.path)
         rescue JSON::ParserError
           raise Dependabot::DependencyFileNotParseable, file.path
+        end
+
+        sig { params(content: String, context: String).returns(PipfileLockDocument) }
+        def self.from_json(content, context:)
+          new(data: T.cast(JSON.parse(content), Object), context: context)
         end
 
         sig { params(data: Object, context: String).void }
@@ -55,6 +60,22 @@ module Dependabot
           end
 
           PipfileDocument::Entry.new(name: name, value: value, context: "#{@context} #{group} entry").lookup_version
+        end
+
+        sig { params(group: String, name: String).returns(T::Boolean) }
+        def dependency?(group, name)
+          section(group)&.key?(name) || false
+        end
+
+        sig { params(group: String, name: String).returns(T.nilable(T::Array[String])) }
+        def extras_for(group, name)
+          entry = section(group)&.[](name)
+          return unless entry.is_a?(Hash)
+
+          extras = T.cast(entry["extras"], Object)
+          return if extras.nil?
+
+          PyprojectValueParser.string_array(extras, "#{@context} #{group} entry extras")
         end
 
         sig { params(group: String).returns(T::Array[String]) }
