@@ -274,6 +274,83 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
       end
     end
 
+    context "when the target version only resolves for some Python splits" do
+      let(:pyproject_content) { fixture("projects", "python_version_split", "pyproject.toml") }
+      let(:lockfile_content) { fixture("projects", "python_version_split", "uv.lock") }
+      let(:updated_lockfile_content) { fixture("projects", "python_version_split", "uv.lock.updated") }
+      let(:fallback_lockfile_content) { updated_lockfile_content }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "pytest-repeat",
+          version: "0.9.4",
+          requirements: [{
+            file: "pyproject.toml",
+            requirement: ">=0.9.3",
+            groups: ["dev"],
+            source: nil
+          }],
+          previous_requirements: [{
+            file: "pyproject.toml",
+            requirement: ">=0.9.3",
+            groups: ["dev"],
+            source: nil
+          }],
+          previous_version: "0.9.3",
+          package_manager: "uv"
+        )
+      end
+
+      let(:commands) { [] }
+
+      before do
+        allow(updater).to receive(:updated_pyproject_content).and_call_original
+        allow(updater).to receive(:updated_lockfile_content_for).and_call_original
+        allow(Dependabot::SharedHelpers).to receive(:with_git_configured).and_yield
+        allow(updater).to receive(:setup_python_environment)
+        allow(updater).to receive(:run_command) do |command, **_opts|
+          commands << command
+
+          if command.include?("pytest-repeat==0.9.4")
+            raise Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+              message: <<~ERROR,
+                Using CPython 3.12.3 interpreter at: /usr/bin/python3
+                error: No solution found when resolving dependencies for split (markers: python_full_version == '3.8.*')
+                  cause: Because the requested Python version (>=3.8, <3.13) does not satisfy Python>=3.9 and pytest-repeat==0.9.4 depends on Python>=3.9, we can conclude that pytest-repeat==0.9.4 cannot be used.
+              ERROR
+              error_context: {}
+            )
+          end
+
+          raise "Unexpected command: #{command}" unless command.include?("pytest-repeat<=0.9.4")
+
+          File.write("uv.lock", fallback_lockfile_content)
+          ""
+        end
+      end
+
+      it "keeps the compatible lower version for the older Python split" do
+        expect(updated_files.map(&:name)).to eq(["uv.lock"])
+        expect(updated_files.first.content).to include('name = "pytest-repeat"')
+        expect(updated_files.first.content).to include('version = "0.9.3"')
+        expect(updated_files.first.content).to include('version = "0.9.4"')
+        expect(commands).to include(
+          a_string_including("pytest-repeat==0.9.4"),
+          a_string_including("pytest-repeat<=0.9.4")
+        )
+      end
+
+      context "when the upper-bounded resolution cannot lock the target version" do
+        let(:fallback_lockfile_content) { lockfile_content }
+
+        it "raises UpdateNotPossible" do
+          expect { updated_files }.to raise_error(Dependabot::UpdateNotPossible) do |error|
+            expect(error.dependencies).to eq(["pytest-repeat"])
+          end
+        end
+      end
+    end
+
     context "with pyproject preparation" do
       before do
         pyproject_preparer = instance_double(Dependabot::Uv::FileUpdater::PyprojectPreparer)
