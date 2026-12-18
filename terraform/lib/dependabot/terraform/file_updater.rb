@@ -185,17 +185,18 @@ module Dependabot
         module_identifier = T.must(old_req.source_string("module_identifier"))
         source_pattern = terragrunt_registry_source_pattern(hostname, module_identifier)
         block_regex = git_declaration_regex(T.must(new_req.file))
-        matches = regexp_matches(updated_content, block_regex)
-
-        matches.reverse_each do |block_match|
-          update_terragrunt_source_matches(
-            updated_content,
-            block_match,
-            source_pattern,
-            old_requirement,
-            encoded_new_requirement
-          )
+        block_match = regexp_matches(updated_content, block_regex).find do |match|
+          T.must(match[0]).match?(source_pattern)
         end
+        return unless block_match
+
+        update_terragrunt_source_matches(
+          updated_content,
+          block_match,
+          source_pattern,
+          old_requirement,
+          encoded_new_requirement
+        )
       end
 
       sig do
@@ -216,20 +217,20 @@ module Dependabot
       )
         block = T.must(block_match[0])
         block_offset = block_match.begin(0)
+        source_match = regexp_matches(block, source_pattern).first
+        return unless source_match
 
-        regexp_matches(block, source_pattern).reverse_each do |source_match|
-          query_offset = block_offset + source_match.begin(:query)
+        query_offset = block_offset + source_match.begin(:query)
 
-          updated_query, changed = update_terragrunt_query(
-            T.must(source_match[:query]),
-            old_requirement,
-            encoded_new_requirement
-          )
-          next unless changed
+        updated_query, changed = update_terragrunt_query(
+          T.must(source_match[:query]),
+          old_requirement,
+          encoded_new_requirement
+        )
+        return unless changed
 
-          range = query_offset...(block_offset + source_match.end(:query))
-          updated_content[range] = updated_query
-        end
+        range = query_offset...(block_offset + source_match.end(:query))
+        updated_content[range] = updated_query
       end
 
       sig { params(content: String, pattern: Regexp).returns(T::Array[MatchData]) }
@@ -251,7 +252,7 @@ module Dependabot
           (?<quote>["'])
           (?<address>tfr://#{hostname_pattern}/#{Regexp.escape(module_identifier)}
             (?://[^?"']*)?)
-          \?(?<query>[^\r\n]*?)
+          \?(?<query>(?:\\.|(?!\k<quote>)[^\\\r\n])*)
           \k<quote>
         }ix
       end

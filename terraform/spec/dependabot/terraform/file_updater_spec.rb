@@ -844,6 +844,63 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         end
       end
 
+      context "with escaped quotes in the query" do
+        let(:project_name) { "terragrunt_tfr_escaped_quotes" }
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?foo=\\"bar\\"&version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates the version after the escaped quotes" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?foo=\\"bar\\"&version=1.1.0"'
+          )
+        end
+      end
+
+      context "with a later matching source outside the terraform block" do
+        let(:project_name) { "terragrunt_tfr_first_source_only" }
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform { source = "tfr:///namespace/module/provider?version=1.0.0" }
+
+                locals {
+                  source = "tfr:///namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.terraform.io" }
+
+        it "updates only the terraform source" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            'terraform { source = "tfr:///namespace/module/provider?version=1.1.0" }'
+          )
+          expect(updated_file.content).to include(
+            'source = "tfr:///namespace/module/provider?version=1.0.0"'
+          )
+        end
+      end
+
       context "with a single-line terraform block" do
         let(:repo_contents_path) { nil }
         let(:files) do
