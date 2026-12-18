@@ -18,7 +18,7 @@ module Dependabot
       class PackageDetailsFetcher
         extend T::Sig
 
-        CRATES_IO_API = "https://crates.io/api/v1/crates"
+        CRATES_IO_INDEX = "sparse+https://index.crates.io/"
         PACKAGE_TYPE = "gem"
         PACKAGE_LANGUAGE = "rust"
 
@@ -55,13 +55,10 @@ module Dependabot
         def fetch
           releases = T.cast(crates_listing.fetch("versions", []), T::Array[T::Hash[String, T.anything]])
           package_releases = releases.reject { |v| v["yanked"] }.map do |release|
-            created_at = T.cast(release["created_at"], T.nilable(String))
             package_release(
-              version: T.cast(release["num"], T.nilable(String)) || T.cast(release["vers"], String),
-              released_at: created_at ? Time.parse(created_at) : nil,
-              downloads: T.cast(release["downloads"], T.nilable(Integer)),
-              url: "#{CRATES_IO_API}/#{T.cast(release['dl_path'], T.nilable(String))}",
-              rust_version: T.cast(release["rust"], T.nilable(String))
+              version: release_version(release),
+              released_at: released_at(release),
+              rust_version: rust_version(release)
             )
           end
 
@@ -74,35 +71,46 @@ module Dependabot
           returns(T::Hash[String, T.anything])
         end
         def crates_listing
-          return @crates_listing unless @crates_listing.nil?
+          @crates_listing ||= T.let(fetch_listing(fetch_index), T.nilable(T::Hash[String, T.anything]))
+        end
 
-          index = fetch_index
-
-          hdrs = default_headers
-          hdrs.merge!(auth_headers) if index != CRATES_IO_API
+        sig { params(index: String).returns(T::Hash[String, T.anything]) }
+        def fetch_listing(index)
+          headers = default_headers
+          headers.merge!(auth_headers) unless default_registry?
 
           url = metadata_fetch_url(dependency, index)
-
           Dependabot.logger.info("Calling #{url} to fetch metadata for #{dependency.name} from #{index}")
 
-          response = RegistryClient.get(url: url, headers: hdrs)
+          response = RegistryClient.get(url: url, headers: headers)
           return {} if response.status == 404
 
-          RegistryResponse.raise_for_error_status!(response, index.delete_prefix("sparse+")) if index != CRATES_IO_API
+          raise_for_error_status!(response, index)
 
-          @crates_listing = T.let(
-            RegistryResponse.with_parse_error_context(response, url) { parse_response(response, index) },
-            T.nilable(T::Hash[String, T.anything])
-          )
-
+          listing = RegistryResponse.with_parse_error_context(response, url) { parse_response(response, index) }
           Dependabot.logger.info("Fetched metadata for #{dependency.name} from #{index} successfully")
 
-          T.must(@crates_listing)
+          listing
+        end
+
+        sig { params(response: Excon::Response, index: String).void }
+        def raise_for_error_status!(response, index)
+          unless default_registry?
+            return RegistryResponse.raise_for_error_status!(response, index.delete_prefix("sparse+"))
+          end
+          return if (200..299).cover?(response.status)
+
+          raise RegistryError.new(response.status, "crates.io index returned HTTP #{response.status}")
         end
 
         sig { returns(String) }
         def fetch_index
-          dependency.source_string("index") || CRATES_IO_API
+          dependency.source_string("index") || CRATES_IO_INDEX
+        end
+
+        sig { returns(T::Boolean) }
+        def default_registry?
+          dependency.source_string("index").nil?
         end
 
         sig { returns(T::Hash[String, String]) }
@@ -144,21 +152,38 @@ module Dependabot
 
         sig { params(dependency: Dependabot::Dependency, index: String).returns(String) }
         def metadata_fetch_url(dependency, index)
-          return "#{index}/#{dependency.name}" if index == CRATES_IO_API
-
           # Determine cargo's index file path for the dependency
           index = index.delete_prefix("sparse+")
-          name_length = dependency.name.length
+          dependency_name = dependency.name.downcase
+          name_length = dependency_name.length
           dependency_path = case name_length
                             when 1, 2
-                              "#{name_length}/#{dependency.name}"
+                              "#{name_length}/#{dependency_name}"
                             when 3
-                              "#{name_length}/#{dependency.name[0..1]}/#{dependency.name}"
+                              "3/#{dependency_name[0]}/#{dependency_name}"
                             else
-                              "#{dependency.name[0..1]}/#{dependency.name[2..3]}/#{dependency.name}"
+                              "#{dependency_name[0..1]}/#{dependency_name[2..3]}/#{dependency_name}"
                             end
 
           "#{index}#{'/' unless index.end_with?('/')}#{dependency_path}"
+        end
+
+        sig { params(release: T::Hash[String, T.anything]).returns(String) }
+        def release_version(release)
+          T.cast(release["num"], T.nilable(String)) || T.cast(release["vers"], String)
+        end
+
+        sig { params(release: T::Hash[String, T.anything]).returns(T.nilable(Time)) }
+        def released_at(release)
+          timestamp = T.cast(release["pubtime"], T.nilable(String)) ||
+                      T.cast(release["created_at"], T.nilable(String))
+
+          Time.parse(timestamp) if timestamp
+        end
+
+        sig { params(release: T::Hash[String, T.anything]).returns(T.nilable(String)) }
+        def rust_version(release)
+          T.cast(release["rust_version"] || release["rust"], T.nilable(String))
         end
 
         sig { returns(T::Boolean) }
@@ -185,20 +210,16 @@ module Dependabot
           params(
             version: String,
             released_at: T.nilable(Time),
-            downloads: T.nilable(Integer),
-            url: T.nilable(String),
             rust_version: T.nilable(String),
             yanked: T::Boolean
           ).returns(Dependabot::Package::PackageRelease)
         end
-        def package_release(version:, released_at:, downloads:, url:, rust_version:, yanked: false)
+        def package_release(version:, released_at:, rust_version:, yanked: false)
           Dependabot::Package::PackageRelease.new(
             version: Cargo::Version.new(version),
             released_at: released_at,
             yanked: yanked,
             yanked_reason: nil,
-            downloads: downloads,
-            url: url,
             package_type: PACKAGE_TYPE,
             language: Dependabot::Package::PackageLanguage.new(
               name: PACKAGE_LANGUAGE,

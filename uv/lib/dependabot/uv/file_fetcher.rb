@@ -285,17 +285,8 @@ module Dependabot
       def uv_sources_path_dependencies
         return [] unless pyproject
 
-        uv_sources = parsed_pyproject.dig("tool", "uv", "sources")
-        return [] unless uv_sources
-
-        uv_sources.filter_map do |name, source_config|
-          if source_config.is_a?(Hash) && source_config["path"]
-            {
-              name: name,
-              path: source_config["path"],
-              file: T.must(pyproject).name
-            }
-          end
+        parsed_pyproject.uv_dependency_paths.map do |name, path|
+          { name: name, path: path, file: T.must(pyproject).name }
         end
       end
 

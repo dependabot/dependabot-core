@@ -1,0 +1,9 @@
+custom = use_extension("@custom//:extensions.bzl", "custom")
+custom.configure(manifests = ["vendor"], resolved = "//vendor:settings.txt")
+custom.from_package(manifests = ["//vendor:settings.txt"])
+
+crate = use_extension("@rules_rust//rust:extensions.bzl", "crate")
+crate.from_cargo(manifests = ["//:vendor"])
+crate.from_specs(cargo_lockfile = "@local//:Cargo.lock")
+module(name = """example""", repo_name = '''local''')
+

@@ -367,6 +367,87 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       end
     end
 
+    context "when engines.pnpm does not accept the pnpm in the image" do
+      let(:lockfile_version) { "9.0" }
+      let(:manifest) { { "name" => "example", "engines" => { "pnpm" => "^9 || ^10" } } }
+
+      it "runs the highest supported pnpm the requirement accepts, through Corepack" do
+        described_class.run_pnpm_command("install", env: env)
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with("corepack pnpm@10 install", fingerprint: "corepack pnpm@10 install", env: env)
+      end
+
+      context "when the requirement is an exact version" do
+        let(:manifest) { { "name" => "example", "engines" => { "pnpm" => "12.3.4" } } }
+
+        it "runs that version, since no whole major satisfies it" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("corepack pnpm@12.3.4 install", fingerprint: "corepack pnpm@12.3.4 install", env: env)
+        end
+      end
+
+      context "when no supported pnpm satisfies the requirement" do
+        let(:manifest) { { "name" => "example", "engines" => { "pnpm" => ">=13" } } }
+
+        it "runs the default pnpm, which reports the unsupported engine" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("pnpm install", fingerprint: "pnpm install", env: env)
+        end
+      end
+
+      context "when packageManager pins pnpm" do
+        let(:manifest) do
+          { "name" => "example", "packageManager" => "pnpm@10.11.0", "engines" => { "pnpm" => "^9 || ^10" } }
+        end
+
+        it "leaves the pinned version to Corepack" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("pnpm install", fingerprint: "pnpm install", env: env)
+        end
+      end
+
+      context "when the lockfile needs an older pnpm" do
+        let(:lockfile_version) { "6.0" }
+
+        it "runs the pnpm that reads the lockfile, which pnpm reports as an unsupported engine" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("corepack pnpm@8 install", fingerprint: "corepack pnpm@8 install", env: env)
+        end
+      end
+    end
+
+    context "when engines.pnpm accepts the pnpm in the image" do
+      let(:lockfile_version) { "9.0" }
+      let(:manifest) { { "name" => "example", "engines" => { "pnpm" => ">=9" } } }
+
+      it "runs the default pnpm" do
+        described_class.run_pnpm_command("install", env: env)
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with("pnpm install", fingerprint: "pnpm install", env: env)
+      end
+
+      context "when the requirement cannot be parsed" do
+        let(:manifest) { { "name" => "example", "engines" => { "pnpm" => "use npm" } } }
+
+        it "runs the default pnpm" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("pnpm install", fingerprint: "pnpm install", env: env)
+        end
+      end
+    end
+
     context "when packageManager pins pnpm" do
       let(:manifest) { { "name" => "example", "packageManager" => "pnpm@8.15.9" } }
 
@@ -375,6 +456,100 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
 
         expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
           .with("pnpm install", fingerprint: "pnpm install", env: env)
+      end
+
+      context "with a replaces-base registry" do
+        let(:integrity_keys) do
+          JSON.generate("npm" => [{ "keyid" => "SHA256:test", "key" => "test-key" }] * 2)
+        end
+
+        before do
+          allow(ENV).to receive(:key?).and_call_original
+          allow(ENV).to receive(:key?).with("COREPACK_INTEGRITY_KEYS").and_return(false)
+          described_class.credentials = [
+            Dependabot::Credential.new(
+              "type" => "npm_registry",
+              "registry" => "registry.example.com",
+              "token" => "secret-token",
+              "replaces-base" => true
+            )
+          ]
+          stub_request(:get, %r{/-/npm/v1/keys\z})
+            .to_return(status: 200, body: JSON.generate("keys" => [{ "keyid" => "SHA256:test", "key" => "test-key" }]))
+          Dependabot::NpmAndYarn::RegistryHelper.instance_variable_set(:@integrity_keys_cache, {})
+        end
+
+        after do
+          described_class.credentials = []
+          Dependabot::NpmAndYarn::RegistryHelper.instance_variable_set(:@integrity_keys_cache, {})
+        end
+
+        # pnpm's launcher verifies the native binary it downloads against COREPACK_INTEGRITY_KEYS.
+        it "passes the registry's integrity keys to the pinned pnpm" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install",
+            fingerprint: "pnpm install",
+            env: env.merge("COREPACK_INTEGRITY_KEYS" => integrity_keys)
+          )
+        end
+
+        it "preserves process-level integrity keys" do
+          stub_const("ENV", ENV.to_hash.merge("COREPACK_INTEGRITY_KEYS" => "operator-provided-keys"))
+          expect(described_class).not_to receive(:build_corepack_env_variables)
+
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install",
+            fingerprint: "pnpm install",
+            env: env
+          )
+        end
+
+        it "does not build registry keys when the pnpm environment already defines integrity keys" do
+          pnpm_env = env.merge("COREPACK_INTEGRITY_KEYS" => "caller-provided-keys")
+          expect(described_class).not_to receive(:build_corepack_env_variables)
+
+          described_class.run_pnpm_command("install", env: pnpm_env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm install",
+            fingerprint: "pnpm install",
+            env: pnpm_env
+          )
+        end
+
+        it "passes the registry's integrity keys to the pinned pnpm version probe" do
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_return("8.15.9\n")
+
+          expect(described_class.pnpm_version!).to eq(Dependabot::NpmAndYarn::Version.new("8.15.9"))
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "pnpm -v",
+            fingerprint: "pnpm -v",
+            env: { "COREPACK_INTEGRITY_KEYS" => integrity_keys }
+          )
+        end
+      end
+
+      # The registry stays with pnpm's config, which the updater writes, and Corepack keeps its default.
+      context "when the committed .npmrc names a registry" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(name: "package.json", content: manifest_content),
+            Dependabot::DependencyFile.new(name: ".npmrc", content: "registry=https://npm.internal.example.com\n")
+          ]
+        end
+
+        before { described_class.credentials = [] }
+
+        it "does not pass that registry to pnpm or Corepack" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("pnpm install", fingerprint: "pnpm install", env: env)
+        end
       end
     end
 
@@ -456,7 +631,41 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "::npm_major_for_node" do
+    {
+      "18.17.1" => 10, "18.20.8" => 10, "20.10.0" => 10, "20.18.0" => 11, "22.8.0" => 10,
+      "22.12.0" => 11, "22.22.2" => 12, "24.14.0" => 11, "24.15.0" => 12, "26.0.0" => 12,
+      "18.16.0" => 9, "16.20.0" => 9, "14.17.0" => 9, "16.0.0" => 8, "14.16.0" => 8
+    }.each do |node, npm|
+      it "selects npm #{npm} for Node.js #{node}" do
+        expect(described_class.npm_major_for_node(12, node)).to eq(npm)
+      end
+    end
+
+    it "never selects a newer major than requested" do
+      expect(described_class.npm_major_for_node(11, "26.0.0")).to eq(11)
+    end
+
+    it "keeps the requested major when the Node.js version is unknown" do
+      expect(described_class.npm_major_for_node(12, nil)).to eq(12)
+    end
+
+    it "leaves majors older than npm 9 unchanged" do
+      expect(described_class.npm_major_for_node(8, "14.0.0")).to eq(8)
+    end
+  end
+
   describe "::npm_version_numeric" do
+    it "caps the lockfile's npm major by the given Node.js version" do
+      lockfile = Dependabot::DependencyFile.new(name: "package-lock.json", content: '{"lockfileVersion": 3}')
+      expect(described_class.npm_version_numeric(lockfile, node_version: "18.17.1")).to eq(10)
+    end
+
+    it "uses npm 11 for npm-shrinkwrap.json" do
+      lockfile = Dependabot::DependencyFile.new(name: "npm-shrinkwrap.json", content: '{"lockfileVersion": 3}')
+      expect(described_class.npm_version_numeric(lockfile)).to eq(11)
+    end
+
     context "with a package-lock.json" do
       it "returns 12 for lockfileVersion 3" do
         lockfile = Dependabot::DependencyFile.new(

@@ -63,10 +63,27 @@ module Dependabot
 
           Kernel.raise TypeError, "Expected auth_headers to be a Hash"
         end
+
+        sig { params(credential: T.any(Dependabot::Credential, T::Hash[String, Object])).returns(T::Boolean) }
+        def replaces_base?(credential)
+          if credential.is_a?(Dependabot::Credential)
+            credential.replaces_base?
+          else
+            credential["replaces-base"] == true
+          end
+        end
+
+        sig { params(credentials: T::Array[Dependabot::Credential]).returns(T::Boolean) }
+        def replaces_base_configured?(credentials)
+          credentials.any? do |credential|
+            credential["type"] == "maven_repository" && replaces_base?(credential)
+          end
+        end
       end
 
       module UnavailableRepositoryHelpers
         extend T::Sig
+        include RepositoryDetailsHelpers
 
         # A rate limit or server error means the repository could not be read, not
         # that it has no versions. Raises for the central repo; for other repos the
@@ -87,17 +104,40 @@ module Dependabot
           unavailable_urls << repository_url unless unavailable_urls.include?(repository_url)
         end
 
+        # A connection failure is treated like an unavailable response: it raises for the
+        # base repository and is otherwise recorded so we can raise if no versions were found.
+        sig do
+          params(error: StandardError, repository_url: String, credentials: T::Array[Dependabot::Credential]).void
+        end
+        def record_unreachable_repository(error, repository_url, credentials)
+          Kernel.raise error if central_repo_urls.include?(repository_url)
+          if base_repository_urls(credentials).include?(repository_url)
+            Kernel.raise PrivateSourceTimedOut, repository_url
+          end
+
+          unavailable_urls << repository_url unless unavailable_urls.include?(repository_url)
+        end
+
         # Maven Central, or the registry that replaces it.
         sig { params(credentials: T::Array[Dependabot::Credential]).returns(T::Array[String]) }
         def base_repository_urls(credentials)
           central_url = Gradle::FileParser::RepositoriesFinder::CENTRAL_REPO_URL.gsub(%r{^.*://}, "")
           urls = %w(http:// https://).map { |protocol| protocol + central_url }
           credentials.each do |cred|
-            next unless cred["type"] == "maven_repository" && cred.replaces_base? && cred["url"]
+            next unless cred["type"] == "maven_repository" && replaces_base?(cred) && cred["url"]
 
             urls << strip_trailing_slashes(T.must(cred["url"]))
           end
           urls
+        end
+
+        sig { returns(T::Array[String]) }
+        def central_repo_urls
+          central_url_without_protocol =
+            Gradle::FileParser::RepositoriesFinder::CENTRAL_REPO_URL
+            .gsub(%r{^.*://}, "")
+
+          %w(http:// https://).map { |protocol| protocol + central_url_without_protocol }
         end
 
         sig { params(url: String).returns(String) }
@@ -262,13 +302,7 @@ module Dependabot
         def repositories
           return @repositories if @repositories
 
-          details = if distribution?
-                      distribution_repository_details
-                    elsif plugin?
-                      plugin_repository_details + credentials_repository_details
-                    else
-                      dependency_repository_details + credentials_repository_details
-                    end
+          details = distribution? ? distribution_repository_details : repository_urls + credentials_repository_details
 
           @repositories =
             details.reject do |repo|
@@ -310,6 +344,7 @@ module Dependabot
           @google_version_details ||=
             begin
               response = Dependabot::RegistryClient.get(url: dependency_metadata_url)
+              check_unavailable_response(response, url, credentials)
               Nokogiri::XML(response.body)
             end
 
@@ -323,6 +358,9 @@ module Dependabot
                                  .map { |v| version_class.new(v) }
                                  .map { |version| { version: version, source_url: url } }
         rescue Nokogiri::XML::XPath::SyntaxError
+          nil
+        rescue Excon::Error::Socket, Excon::Error::Timeout, Excon::Error::TooManyRedirects => e
+          record_unreachable_repository(e, Gradle::FileParser::RepositoriesFinder::GOOGLE_MAVEN_REPO, credentials)
           nil
         end
 
@@ -342,10 +380,8 @@ module Dependabot
               Nokogiri::XML(response.body)
             rescue URI::InvalidURIError
               Nokogiri::XML("")
-            rescue Excon::Error::Socket, Excon::Error::Timeout,
-                   Excon::Error::TooManyRedirects
-              raise if central_repo_urls.include?(repository_details["url"])
-
+            rescue Excon::Error::Socket, Excon::Error::Timeout, Excon::Error::TooManyRedirects => e
+              record_unreachable_repository(e, string_key_value(repository_details, "url"), credentials)
               Nokogiri::XML("")
             end
         end
@@ -412,7 +448,9 @@ module Dependabot
                 dependency_files: dependency_files,
                 target_dependency_file: target_file,
                 credentials: credentials
-              ).repository_urls
+              ).repository_urls(
+                include_plugin_repositories: plugin? && replaces_base_configured?(credentials)
+              )
                                                     .map do |url|
                 { "url" => url, "auth_headers" => auth_headers(url) }
               end
@@ -421,6 +459,8 @@ module Dependabot
 
         sig { returns(T::Array[T::Hash[String, Object]]) }
         def plugin_repository_details
+          return dependency_repository_details if replaces_base_configured?(credentials)
+
           [{ "url" => Gradle::FileParser::RepositoriesFinder::GRADLE_PLUGINS_REPO, "auth_headers" => {} }] +
             dependency_repository_details
         end
@@ -503,15 +543,6 @@ module Dependabot
             forbidden_urls: T.must(forbidden_urls),
             pom_url_builder: ->(repository_url, version) { plugin_version_pom_url(repository_url, version) }
           )
-        end
-
-        sig { returns(T::Array[String]) }
-        def central_repo_urls
-          central_url_without_protocol =
-            Gradle::FileParser::RepositoriesFinder::CENTRAL_REPO_URL
-            .gsub(%r{^.*://}, "")
-
-          %w(http:// https://).map { |p| p + central_url_without_protocol }
         end
 
         sig { returns(T.class_of(Dependabot::Version)) }

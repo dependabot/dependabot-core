@@ -87,6 +87,7 @@ module Dependabot
             which\sis\slisted\sin\sbun\.lock\sbut\snot\son\sdisk
           /x
         WORKSPACE_NOT_FOUND = /error: Workspace not found "(?<path>[^"]+)"/
+        WORKSPACE_FILTER_UNMATCHED = /error: No workspace packages matched the filter "(?<path>[^"]+)"/
 
         sig { params(bun_lock: Dependabot::DependencyFile).returns(String) }
         def run_bun_update(bun_lock:)
@@ -94,7 +95,7 @@ module Dependabot
             File.write(".npmrc", npmrc_content(bun_lock))
 
             SharedHelpers.with_git_configured(credentials: credentials) do
-              run_bun_updater
+              run_bun_updater(bun_lock)
 
               write_final_package_json_files
 
@@ -105,9 +106,9 @@ module Dependabot
           end
         end
 
-        sig { void }
-        def run_bun_updater
-          dependency_updates_by_target.each do |workspace_name, deps|
+        sig { params(bun_lock: Dependabot::DependencyFile).void }
+        def run_bun_updater(bun_lock)
+          dependency_updates_by_target(bun_lock).each do |workspace_name, deps|
             dependency_updates = deps.map { |d| "#{d.name}@#{d.version}" }
 
             command = T.let(["install", *dependency_updates], T::Array[String])
@@ -143,39 +144,76 @@ module Dependabot
         # path) to the top level dependencies that need installing there. A
         # dependency declared in multiple manifests must be installed in each
         # one, since Bun merges same-name declarations into a single Dependency.
-        sig { returns(T::Hash[T.nilable(String), T::Array[Dependabot::Dependency]]) }
-        def dependency_updates_by_target
+        sig do
+          params(bun_lock: Dependabot::DependencyFile)
+            .returns(T::Hash[T.nilable(String), T::Array[Dependabot::Dependency]])
+        end
+        def dependency_updates_by_target(bun_lock)
           dependencies
             .select(&:top_level?)
-            .flat_map { |dependency| install_targets_for(dependency).map { |target| [target, dependency] } }
+            .flat_map { |dependency| install_targets_for(dependency, bun_lock).map { |target| [target, dependency] } }
             .group_by { |target, _dependency| target }
             .transform_values { |pairs| pairs.map { |_target, dependency| dependency } }
         end
 
-        # Returns every install target (nil for the repo root, or a workspace
-        # path) that declares +dependency+. Falls back to an unfiltered root
-        # install if it isn't declared anywhere.
-        sig { params(dependency: Dependabot::Dependency).returns(T::Array[T.nilable(String)]) }
-        def install_targets_for(dependency)
+        # Returns every install target (nil for the job's package.json, or a
+        # workspace path) that declares +dependency+. Falls back to an
+        # unfiltered install if it isn't declared anywhere.
+        sig do
+          params(dependency: Dependabot::Dependency, bun_lock: Dependabot::DependencyFile)
+            .returns(T::Array[T.nilable(String)])
+        end
+        def install_targets_for(dependency, bun_lock)
           root = root_package_json
 
-          workspace_targets = package_files.filter_map do |file|
-            next if file == root
-            next unless package_json_declares?(file, dependency)
+          declaring_files = package_files.select { |file| file != root && package_json_declares?(file, dependency) }
+          reachable, unreachable = declaring_files.partition { |file| within_lockfile_root?(file, bun_lock) }
+          workspace_targets = reachable.map { |file| workspace_filter(file) }.uniq
 
-            workspace_filter(file)
-          end.uniq
+          return [nil, *workspace_targets] if !root || package_json_declares?(root, dependency)
+          return workspace_targets if workspace_targets.any?
 
-          declared_at_root = !root || package_json_declares?(root, dependency)
-          return workspace_targets if !declared_at_root && workspace_targets.any?
+          # An unfiltered install would add the dependency to the job's
+          # package.json instead, and the final install would then drop it.
+          raise_unreachable_manifests(dependency, unreachable, bun_lock) if unreachable.any?
 
-          [nil, *workspace_targets]
+          [nil]
         end
 
-        # Path-based --filter target for the workspace at +file+ (e.g.
-        # "./packages/app"). Bun's --filter also accepts a package's declared
-        # "name", but names can contain glob metacharacters that would match
-        # unrelated workspaces, so a path is used instead.
+        # Bun only selects --filter targets among the workspaces of the
+        # lockfile's root, so a manifest outside the directory of +bun_lock+
+        # (e.g. a "file:../packages/a" dependency) can't be targeted. Both
+        # names are relative to the job directory, and the lockfile may be in
+        # a parent of it (e.g. "../bun.lock").
+        sig { params(file: Dependabot::DependencyFile, bun_lock: Dependabot::DependencyFile).returns(T::Boolean) }
+        def within_lockfile_root?(file, bun_lock)
+          lockfile_root = Pathname.new(File.dirname(bun_lock.name)).cleanpath
+          manifest_dir = Pathname.new(File.dirname(file.name)).cleanpath
+          relative = manifest_dir.relative_path_from(lockfile_root).to_s
+
+          relative != ".." && !relative.start_with?("../")
+        end
+
+        sig do
+          params(
+            dependency: Dependabot::Dependency,
+            files: T::Array[Dependabot::DependencyFile],
+            bun_lock: Dependabot::DependencyFile
+          ).returns(T.noreturn)
+        end
+        def raise_unreachable_manifests(dependency, files, bun_lock)
+          raise Dependabot::DependencyFileNotResolvable,
+                "#{dependency.name} is only declared in #{files.map(&:path).join(', ')}, which is outside the " \
+                "workspace root of #{bun_lock.path}. Bun can only update dependencies declared in the lockfile's " \
+                "workspaces."
+        end
+
+        # Path-based --filter target for the workspace at +file+, relative to
+        # the job directory bun runs in (e.g. "./packages/app", or
+        # "./../packages/app" for a parent lockfile). Bun's --filter also
+        # accepts a package's declared "name", but names can contain glob
+        # metacharacters that would match unrelated workspaces, so a path is
+        # used instead.
         sig { params(file: Dependabot::DependencyFile).returns(String) }
         def workspace_filter(file)
           unless Dependabot::Package::NpmPackageJson.from_file(file).name
@@ -270,6 +308,12 @@ module Dependabot
             raise Dependabot::DependencyFileNotResolvable,
                   "#{bun_lock.path} lists the workspace \"#{match[:name]}\" (#{match[:path]}), " \
                   "but it is not part of the repository. Every workspace in the lockfile must be present."
+          end
+
+          if (match = error_message.match(WORKSPACE_FILTER_UNMATCHED))
+            raise Dependabot::DependencyFileNotResolvable,
+                  "No workspace in #{bun_lock.path} matches \"#{match[:path]}\". " \
+                  "Every package.json being updated must be a workspace of the lockfile's root package.json."
           end
 
           return unless (match = error_message.match(WORKSPACE_NOT_FOUND))

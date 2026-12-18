@@ -8,6 +8,7 @@ require "spec_helper"
 require "dependabot/credential"
 require "dependabot/dependency"
 require "dependabot/npm_and_yarn/metadata_finder"
+require "dependabot/pull_request_creator/message_builder/metadata_presenter"
 require_common_spec "metadata_finders/shared_examples_for_metadata_finders"
 
 RSpec.describe Dependabot::NpmAndYarn::MetadataFinder do
@@ -1033,6 +1034,196 @@ RSpec.describe Dependabot::NpmAndYarn::MetadataFinder do
 
       it "uses replaces-base credentials, not source from lockfile" do
         expect(dependency_url).to eq("https://different.registry.com/etag")
+      end
+    end
+  end
+
+  context "when the npm registry names a GitHub repository" do
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: dependency_name,
+        version: "2.0.0",
+        previous_version: "1.0.0",
+        requirements: [
+          { file: "package.json", requirement: "^2.0", groups: [], source: requirement_source }
+        ],
+        previous_requirements: [
+          { file: "package.json", requirement: "^1.0", groups: [], source: requirement_source }
+        ],
+        package_manager: "npm_and_yarn"
+      )
+    end
+    let(:requirement_source) { nil }
+    let(:registry_repository_url) { "https://github.com/example-org/example-package" }
+    let(:repo_api_url) { "https://api.github.com/repos/example-org/example-package" }
+    let(:repository_is_private) { true }
+    let(:upgrade_guide_api_url) { "#{repo_api_url}/contents/UPGRADE.md?ref=main" }
+
+    before do
+      stub_request(:get, "https://registry.npmjs.org/etag/latest").to_return(
+        status: 200,
+        body: {
+          name: "etag",
+          version: "2.0.0",
+          repository: { type: "git", url: registry_repository_url }
+        }.to_json
+      )
+      stub_request(:get, repo_api_url).to_return(
+        status: 200,
+        body: { full_name: "example-org/example-package", private: repository_is_private }.to_json,
+        headers: { "Content-Type" => "application/json" }
+      )
+      stub_request(:get, "#{repo_api_url}/contents/").to_return(
+        status: 200,
+        body: [{
+          name: "UPGRADE.md",
+          path: "UPGRADE.md",
+          type: "file",
+          size: 30,
+          url: upgrade_guide_api_url,
+          html_url: "https://github.com/example-org/example-package/blob/main/UPGRADE.md",
+          download_url: "https://raw.githubusercontent.com/example-org/example-package/main/UPGRADE.md"
+        }].to_json,
+        headers: { "Content-Type" => "application/json" }
+      )
+      stub_request(:get, upgrade_guide_api_url).to_return(
+        status: 200,
+        body: { content: Base64.encode64("UPGRADE-GUIDE-MARKER") }.to_json,
+        headers: { "Content-Type" => "application/json" }
+      )
+    end
+
+    context "when the repository is private" do
+      it "doesn't read content from the repository" do
+        expect(finder.source_url).to eq("https://github.com/example-org/example-package")
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(finder.changelog_text).to be_nil
+        expect(finder.releases_text).to be_nil
+        expect(finder.commits).to eq([])
+        expect(WebMock).not_to have_requested(:get, %r{\A#{Regexp.escape(repo_api_url)}/})
+      end
+    end
+
+    context "when the repository is public" do
+      let(:repository_is_private) { false }
+
+      it "reads the upgrade guide" do
+        expect(finder.upgrade_guide_text).to eq("UPGRADE-GUIDE-MARKER")
+      end
+    end
+
+    context "when the repository's visibility can't be determined" do
+      before { stub_request(:get, repo_api_url).to_return(status: 404) }
+
+      it "doesn't read the upgrade guide" do
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(WebMock).not_to have_requested(:get, "#{repo_api_url}/contents/")
+      end
+    end
+
+    context "when the repository response isn't valid JSON" do
+      subject(:metadata) do
+        Dependabot::PullRequestCreator::MessageBuilder::MetadataPresenter.new(
+          dependency: dependency,
+          source: Dependabot::Source.new(provider: "github", repo: "example-org/app"),
+          metadata_finder: finder,
+          vulnerabilities_fixed: [{
+            "title" => "VULNERABILITY-TITLE-MARKER",
+            "description" => "VULNERABILITY-DESCRIPTION-MARKER",
+            "patched_versions" => ["2.0.0"],
+            "unaffected_versions" => [],
+            "affected_versions" => ["< 2.0.0"]
+          }],
+          github_redirection_service: "redirect.github.com"
+        ).to_s
+      end
+
+      before do
+        stub_request(:get, repo_api_url).to_return(
+          status: 200,
+          body: "{not json",
+          headers: { "Content-Type" => "application/json" }
+        )
+        stub_request(:get, "https://registry.npmjs.org/etag").to_return(
+          status: 200,
+          body: {
+            name: "etag",
+            time: { "1.0.0" => "2024-01-01T00:00:00.000Z", "2.0.0" => "2024-02-01T00:00:00.000Z" },
+            versions: {
+              "1.0.0" => { _npmUser: { name: "first-releaser" }, dist: { attestations: {} } },
+              "2.0.0" => { _npmUser: { name: "new-releaser" }, dist: {} }
+            }
+          }.to_json
+        )
+      end
+
+      it "keeps the rest of the metadata" do
+        expect(metadata).to include("VULNERABILITY-DESCRIPTION-MARKER")
+          .and include("Maintainer changes")
+          .and include("new-releaser")
+          .and include("Attestation changes")
+        expect(metadata).not_to include("UPGRADE-GUIDE-MARKER")
+        expect(WebMock).not_to have_requested(:get, %r{\A#{Regexp.escape(repo_api_url)}/})
+      end
+    end
+
+    context "when the dependency has an explicit registry source" do
+      let(:requirement_source) { { type: "registry", url: "https://registry.npmjs.org" } }
+
+      it "doesn't read the upgrade guide" do
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(WebMock).not_to have_requested(:get, "#{repo_api_url}/contents/")
+      end
+    end
+
+    context "when the dependency has a git source in the manifest" do
+      let(:requirement_source) do
+        {
+          type: "git",
+          url: "https://github.com/example-org/example-package",
+          branch: nil,
+          ref: "main"
+        }
+      end
+
+      it "reads the upgrade guide without checking visibility" do
+        expect(finder.upgrade_guide_text).to eq("UPGRADE-GUIDE-MARKER")
+        expect(WebMock).not_to have_requested(:get, repo_api_url)
+      end
+    end
+
+    context "when the registry names a repository outside github.com" do
+      let(:registry_repository_url) { "https://gitlab.com/example-org/example-package" }
+
+      it "doesn't read content from the repository" do
+        expect(finder.source_url).to eq(registry_repository_url)
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(finder.releases_text).to be_nil
+        expect(WebMock).not_to have_requested(:any, /gitlab\.com/)
+      end
+    end
+
+    context "when the registry's directory leaves the repository" do
+      let(:repository_is_private) { false }
+
+      before do
+        stub_request(:get, "https://registry.npmjs.org/etag/latest").to_return(
+          status: 200,
+          body: {
+            name: "etag",
+            version: "2.0.0",
+            repository: {
+              type: "git",
+              url: registry_repository_url,
+              directory: "../../../other-org/other-repo/contents"
+            }
+          }.to_json
+        )
+      end
+
+      it "doesn't read content from the repository" do
+        expect(finder.upgrade_guide_text).to be_nil
+        expect(WebMock).not_to have_requested(:get, %r{\Ahttps://api\.github\.com/repos/})
       end
     end
   end

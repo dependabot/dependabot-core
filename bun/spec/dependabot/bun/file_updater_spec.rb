@@ -296,6 +296,47 @@ RSpec.describe Dependabot::Bun::FileUpdater do
       end
     end
 
+    context "with a dependency only declared in a path dependency outside the lockfile's root" do
+      let(:project) { "bun/path_dependency_outside_lockfile_root" }
+      let(:files) do
+        remote_package_json = Dependabot::DependencyFile.new(
+          name: "../remote/package.json",
+          content: fixture("projects", project, "remote", "package.json"),
+          directory: "/app"
+        )
+        [*project_dependency_files(project, directory: "/app"), remote_package_json]
+      end
+      let(:repo_contents_path) { build_tmp_repo(project, path: "projects") }
+      let(:dependency_name) { "etag" }
+      let(:previous_version) { "1.0.1" }
+      let(:version) { "1.8.1" }
+      let(:previous_requirements) do
+        [{ file: "../remote/package.json", requirement: "^1.0.0", groups: ["dependencies"], source: nil }]
+      end
+      let(:requirements) { previous_requirements }
+
+      before { allow(Dependabot::Bun::Helpers).to receive(:run_bun_command).and_call_original }
+
+      it "raises a resolvability error instead of installing the dependency in the job's package.json" do
+        expect { updated_files }.to raise_error(
+          Dependabot::DependencyFileNotResolvable,
+          %r{etag is only declared in /remote/package\.json, which is outside the workspace root of /app/bun\.lock}
+        )
+        expect(Dependabot::Bun::Helpers).not_to have_received(:run_bun_command)
+      end
+
+      context "when the requirement changes" do
+        let(:requirements) do
+          [{ file: "../remote/package.json", requirement: "^1.8.1", groups: ["dependencies"], source: nil }]
+        end
+
+        it "raises a resolvability error" do
+          expect { updated_files }.to raise_error(Dependabot::DependencyFileNotResolvable)
+          expect(Dependabot::Bun::Helpers).not_to have_received(:run_bun_command)
+        end
+      end
+    end
+
     context "with dependencies only declared in two different nested workspace packages" do
       let(:files) { project_dependency_files("bun/multi_workspace_dependency_not_at_root") }
       let(:repo_contents_path) { build_tmp_repo("bun/multi_workspace_dependency_not_at_root", path: "projects") }

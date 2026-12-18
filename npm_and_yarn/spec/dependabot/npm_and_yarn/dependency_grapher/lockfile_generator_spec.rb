@@ -182,6 +182,21 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::LockfileGenerator do
             fingerprint: "install --lockfile-only --ignore-scripts"
           )
       end
+
+      it "initializes helpers with dependency files and credentials" do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command) do
+          expect(Dependabot::NpmAndYarn::Helpers.dependency_files).to eq(dependency_files)
+          expect(Dependabot::NpmAndYarn::Helpers.credentials).to eq(credentials)
+          ""
+        end
+
+        allow(File).to receive(:exist?).and_call_original
+        allow(File).to receive(:exist?).with("pnpm-lock.yaml").and_return(true)
+        allow(File).to receive(:read).and_call_original
+        allow(File).to receive(:read).with("pnpm-lock.yaml").and_return("")
+
+        generator.generate
+      end
     end
   end
 
