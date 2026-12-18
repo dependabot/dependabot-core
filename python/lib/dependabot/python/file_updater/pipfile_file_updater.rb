@@ -251,6 +251,11 @@ module Dependabot
         end
         def post_process_lockfile(updated_lockfile_content, metadata:)
           file = updated_file(file: T.must(lockfile), content: updated_lockfile_content)
+          metadata = parsed_lockfile.metadata_with_updated_sources(
+            metadata: metadata,
+            updated_lockfile: FileParser::PipfileLockDocument.from_file(file),
+            current_sources: FileParser::PipfileDocument.from_file(T.must(pipfile)).sources
+          )
           FileParser::PipfileLockDocument.from_file(file).restored_content(
             metadata: metadata,
             checksum: pipfile_hash_for(updated_pipfile_content.to_s)

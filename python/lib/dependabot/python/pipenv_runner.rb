@@ -3,8 +3,10 @@
 
 require "dependabot/shared_helpers"
 require "dependabot/python/file_parser"
+require "dependabot/python/name_normaliser"
 require "dependabot/python/subprocess_error_context"
 require "json"
+require "shellwords"
 require "sorbet-runtime"
 
 module Dependabot
@@ -47,10 +49,20 @@ module Dependabot
         extras_spec = extras_specification
         package_spec = "#{dependency_name}#{extras_spec}#{constraint}"
 
-        command = "pyenv exec pipenv upgrade --verbose #{package_spec}"
-        command << " --dev" if lockfile_section == "develop"
+        index = dependency_index
+        if index
+          command = ["pyenv", "exec", "pipenv", "upgrade", "--verbose", "--index", index, package_spec]
+          command << "--dev" if lockfile_section == "develop"
+        else
+          command = "pyenv exec pipenv upgrade --verbose #{package_spec}"
+          command << " --dev" if lockfile_section == "develop"
+        end
 
-        run(command, fingerprint: "pyenv exec pipenv upgrade --verbose <dependency_name><extras><constraint>")
+        fingerprint = +"pyenv exec pipenv upgrade --verbose"
+        fingerprint << " --index <index>" if index
+        fingerprint << " <dependency_name><extras><constraint>"
+
+        run(command, fingerprint: fingerprint)
       end
 
       sig { params(constraint: T.nilable(String)).returns(T.nilable(String)) }
@@ -74,7 +86,7 @@ module Dependabot
         end
       end
 
-      sig { params(command: String, fingerprint: T.nilable(String)).returns(String) }
+      sig { params(command: SharedHelpers::Command, fingerprint: T.nilable(String)).returns(String) }
       def run(command, fingerprint: nil)
         run_command(
           "pyenv local #{language_version_manager.python_major_minor}",
@@ -144,10 +156,95 @@ module Dependabot
         section_data = parsed_lockfile_section(parsed_lockfile, lockfile_section)
         return nil unless section_data
 
-        dependency_data = section_data[dependency_name]
+        dependency_data = lockfile_dependency_data(section_data)
         return nil unless dependency_data
 
         dependency_data["extras"]
+      end
+
+      sig { returns(T.nilable(String)) }
+      def dependency_index
+        entry = pipfile_dependency_entry
+        index = entry ? entry.index : dependency_lockfile_index
+        return unless index
+
+        document = pipfile_document
+        return unless document
+
+        source = document.sources.find { |item| item["name"] == index }
+        url = source&.[]("url")
+        url = nil unless url.is_a?(String)
+        pipfile = T.must(dependency_files&.find { |file| file.name == "Pipfile" }).dup
+        pipfile.content = document.with_sources(credentials)
+        prepared_document = FileParser::PipfileDocument.from_file(pipfile)
+        prepared_document.configured_source_name(name: index, url: url)
+      end
+
+      sig { returns(T.nilable(FileParser::PipfileDocument::Entry)) }
+      def pipfile_dependency_entry
+        group_keys = FileParser::PipfileFilesParser::DEPENDENCY_GROUP_KEYS
+                     .find { |keys| keys.fetch(:lockfile) == lockfile_section }
+        pipfile_group = group_keys&.fetch(:pipfile)
+        return unless pipfile_group
+
+        document = pipfile_document
+        return unless document
+
+        normalized_dependency_name = NameNormaliser.normalise(dependency_name)
+        document.entries(pipfile_group)
+                .find { |entry| NameNormaliser.normalise(entry.name) == normalized_dependency_name }
+      end
+
+      sig { returns(T.nilable(FileParser::PipfileDocument)) }
+      def pipfile_document
+        pipfile = dependency_files&.find { |file| file.name == "Pipfile" }
+        FileParser::PipfileDocument.from_file(pipfile) if pipfile
+      end
+
+      sig { returns(T.nilable(String)) }
+      def dependency_lockfile_index
+        lockfile_content = lockfile&.content
+        return unless lockfile_content
+
+        parsed_lockfile = JSON.parse(lockfile_content)
+        section_data = parsed_lockfile_section(parsed_lockfile, lockfile_section)
+        return unless section_data
+
+        dependency_data = lockfile_dependency_data(section_data)
+        return unless dependency_data
+
+        index = dependency_data["index"]
+        return unless index.is_a?(String)
+
+        document = pipfile_document
+        return unless document
+
+        document.configured_source_name(name: index, url: dependency_lockfile_source_url(parsed_lockfile, index))
+      end
+
+      sig do
+        params(parsed_lockfile: T::Hash[String, T.untyped], index: String)
+          .returns(T.nilable(String))
+      end
+      def dependency_lockfile_source_url(parsed_lockfile, index)
+        metadata = parsed_lockfile["_meta"]
+        return unless metadata.is_a?(Hash)
+
+        sources = metadata["sources"]
+        return unless sources.is_a?(Array)
+
+        source = sources.find { |entry| entry.is_a?(Hash) && entry["name"] == index }
+        url = source&.[]("url")
+        url if url.is_a?(String)
+      end
+
+      sig do
+        params(section_data: T::Hash[String, T.untyped])
+          .returns(T.nilable(T::Hash[String, T.untyped]))
+      end
+      def lockfile_dependency_data(section_data)
+        dependency_data = section_data[current_dependency.name] || section_data[dependency_name]
+        dependency_data if dependency_data.is_a?(Hash)
       end
 
       sig { params(updated_lockfile: T::Hash[String, T.untyped]).returns(T.nilable(String)) }
@@ -155,17 +252,18 @@ module Dependabot
         section_data = parsed_lockfile_section(updated_lockfile, lockfile_section)
         return nil unless section_data
 
-        section_data.dig(dependency_name, "version")
-                    &.gsub(/^==/, "")
+        lockfile_dependency_data(section_data)
+          &.dig("version")
+          &.gsub(/^==/, "")
       end
 
-      sig { params(command: String, fingerprint: T.nilable(String)).returns(String) }
+      sig { params(command: SharedHelpers::Command, fingerprint: T.nilable(String)).returns(String) }
       def run_command(command, fingerprint: nil)
         SharedHelpers.run_shell_command(command, env: pipenv_env_variables, fingerprint: fingerprint)
       rescue SharedHelpers::HelperSubprocessFailed => e
         SubprocessErrorContext.attach(
           e,
-          command: command,
+          command: command.is_a?(Array) ? Shellwords.join(command) : command,
           dependency_files: dependency_files || [lockfile].compact,
           credentials: credentials
         )
@@ -187,14 +285,16 @@ module Dependabot
         sections = Python::FileParser::DEPENDENCY_GROUP_KEYS.filter_map do |keys|
           section = keys.fetch(:lockfile)
           section_data = parsed_lockfile_section(parsed_lockfile, section)
-          next unless section_data
+          next unless section_data && lockfile_dependency_data(section_data)
 
-          section if section_data.key?(dependency_name)
+          section
         end
 
         original_version = current_dependency.previous_version || current_dependency.version
         sections.find do |section|
-          parsed_lockfile.dig(section, dependency_name, "version")&.gsub(/^===?/, "") == original_version
+          section_data = parsed_lockfile_section(parsed_lockfile, section)
+          version = section_data && lockfile_dependency_data(section_data)&.dig("version")
+          version&.gsub(/^===?/, "") == original_version
         end || sections.first
       end
 
