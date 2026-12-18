@@ -66,7 +66,13 @@ public class RunWorker
     internal async Task<Job> ResolveRootDirectoriesAsync(Job job, string repoRootPath)
     {
         var originalDirectories = job.GetAllDirectories(repoRootPath);
-        var rootDirectories = await EntryPointFinder.FindRootDirectoriesAsync(originalDirectories, repoRootPath, _logger);
+        var resolution = await EntryPointFinder.ResolveRootDirectoriesAsync(originalDirectories, repoRootPath, _logger);
+        var rootDirectories = resolution.RootDirectories;
+
+        // The map is kept even when the list of directories is unchanged, because a directory can still resolve to
+        // other roots as well as itself, for example when only some of its projects belong to another directory's
+        // solution.
+        job = job with { RootDirectoriesByOriginalDirectory = resolution.RootDirectoriesByJobDirectory };
         if (rootDirectories.SequenceEqual(originalDirectories))
         {
             return job;

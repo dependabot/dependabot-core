@@ -71,6 +71,39 @@ public class ModifiedFilesTrackerTests
     }
 
     [Fact]
+    public async Task AddExistingDiscoveredFilesChecksOnlyDiscoveredFiles()
+    {
+        using var tempDirectory = await TemporaryDirectory.CreateWithContentsAsync(
+            ("src/project.csproj", "project"),
+            ("src/Directory.Build.props", "props"),
+            ("src/packages.lock.json", "lock file created after the known files were collected"),
+            ("src/.config/dotnet-tools.json", "tool manifest"),
+            ("other/unrelated.csproj", "not part of this discovery")
+        );
+        var repoContentsPath = new DirectoryInfo(tempDirectory.DirectoryPath);
+        var discoveryResult = new WorkspaceDiscoveryResult()
+        {
+            Path = "/src",
+            Projects = [
+                new ProjectDiscoveryResult()
+                {
+                    FilePath = "project.csproj",
+                    Dependencies = [],
+                    ImportedFiles = ["Directory.Build.props", "missing.props"],
+                    AdditionalFiles = ["packages.lock.json", "readme.md"],
+                }
+            ],
+            DotNetToolsJson = new() { FilePath = ".config/dotnet-tools.json", Dependencies = [] },
+        };
+
+        var files = ModifiedFilesTracker.AddExistingDiscoveredFiles(repoContentsPath, discoveryResult, ["known/known.csproj"]);
+
+        Assert.Equal(
+            ["known/known.csproj", "src/.config/dotnet-tools.json", "src/Directory.Build.props", "src/packages.lock.json", "src/project.csproj"],
+            files.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
     public async Task ExistingLockFileIsTrackedAndReported()
     {
         // When a lock file IS checked in, it should be tracked and reported as modified after an update
