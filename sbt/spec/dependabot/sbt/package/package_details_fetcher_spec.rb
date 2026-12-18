@@ -237,4 +237,53 @@ RSpec.describe Dependabot::Sbt::Package::PackageDetailsFetcher do
       expect(versions).to include("2.10.0", "2.11.0", "2.12.0")
     end
   end
+
+  describe "sbt plugin artifact resolution" do
+    let(:dependency_name) { "org.scalameta:sbt-scalafmt" }
+    let(:dependency_version) { "2.5.0" }
+    let(:dependency_requirements) do
+      [{
+        file: "project/plugins.sbt",
+        requirement: "2.5.0",
+        groups: ["plugins"],
+        source: nil,
+        metadata: nil
+      }]
+    end
+    let(:dependency_files) { [build_sbt, build_properties] }
+    let(:sbt_version) { "1.10.7" }
+    let(:artifact_id) { "sbt-scalafmt_2.12_1.0" }
+    let(:build_properties) do
+      Dependabot::DependencyFile.new(
+        name: "project/build.properties",
+        content: "sbt.version=#{sbt_version}\n"
+      )
+    end
+
+    let(:maven_central_metadata_url) do
+      "https://repo.maven.apache.org/maven2/" \
+        "org/scalameta/#{artifact_id}/maven-metadata.xml"
+    end
+    let(:maven_central_base_url) do
+      "https://repo.maven.apache.org/maven2/" \
+        "org/scalameta/#{artifact_id}"
+    end
+
+    context "with sbt 1.x" do
+      it "queries the _2.12_1.0 plugin artifact" do
+        expect(fetcher.fetch.releases).not_to be_empty
+        expect(WebMock).to have_requested(:get, maven_central_metadata_url)
+      end
+    end
+
+    context "with sbt 2.x" do
+      let(:sbt_version) { "2.0.0" }
+      let(:artifact_id) { "sbt-scalafmt_sbt2_3" }
+
+      it "queries the _sbt2_3 plugin artifact" do
+        expect(fetcher.fetch.releases).not_to be_empty
+        expect(WebMock).to have_requested(:get, maven_central_metadata_url)
+      end
+    end
+  end
 end

@@ -102,8 +102,8 @@ module Dependabot
         end
 
         # Override to handle SBT plugin cross-versioning.
-        # SBT plugins are published with a double-suffix: artifact_scalaVersion_sbtVersion
-        # e.g., sbt-jmh_2.12_1.0 for SBT 1.x plugins.
+        # SBT plugins are published with a cross-version suffix:
+        # sbt-jmh_2.12_1.0 for SBT 1.x plugins, sbt-jmh_sbt2_3 for SBT 2.x plugins.
         sig { override.returns([String, String]) }
         def dependency_parts
           @dependency_parts = T.let(@dependency_parts, T.nilable([String, String]))
@@ -112,7 +112,7 @@ module Dependabot
           group_id, artifact_id = dependency.name.split(":")
           group_path = T.must(group_id).tr(".", "/")
 
-          artifact_id = "#{artifact_id}_#{plugin_scala_version}_#{sbt_binary_version}" if sbt_plugin?
+          artifact_id = "#{artifact_id}#{plugin_suffix}" if sbt_plugin?
 
           @dependency_parts = [group_path, T.must(artifact_id)]
         end
@@ -143,16 +143,11 @@ module Dependabot
           dependency.requirements.any? { |req| req.groups&.include?("plugins") }
         end
 
-        # SBT 1.x plugins use Scala 2.12; SBT 2.x plugins use Scala 3.
+        # SBT 1.x plugins are built with Scala 2.12 for SBT binary version 1.0 (_2.12_1.0).
+        # SBT 2.x plugins use the _sbt2_3 suffix (SBT 2, Scala 3), not _3_2.0.
         sig { returns(String) }
-        def plugin_scala_version
-          sbt_major_version >= 2 ? "3" : "2.12"
-        end
-
-        # SBT binary version for plugin cross-versioning: "1.0" for SBT 1.x, "2.0" for SBT 2.x.
-        sig { returns(String) }
-        def sbt_binary_version
-          "#{sbt_major_version}.0"
+        def plugin_suffix
+          sbt_major_version >= 2 ? "_sbt2_3" : "_2.12_1.0"
         end
 
         sig { returns(Integer) }
