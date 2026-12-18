@@ -1732,6 +1732,20 @@ RSpec.describe Dependabot::Python::FileParser do
         end
       end
 
+      context "when the exact constraint is not satisfied by the installed version" do
+        let(:pyproject_fixture) { "requires_poetry_exact.toml" }
+
+        it "reports the project requirement and installed version" do
+          ecosystem = parser.ecosystem
+
+          expect { ecosystem.raise_if_unsupported! }.to raise_error(Dependabot::ToolVersionNotSupported) do |error|
+            expect(error.tool_name).to eq("poetry")
+            expect(error.detected_version).to eq("= 2.1.1")
+            expect(error.supported_versions).to eq(ecosystem.package_manager.version.to_s)
+          end
+        end
+      end
+
       context "when the constraint has multiple parts" do
         let(:pyproject_fixture) { "requires_poetry_complex.toml" }
 
