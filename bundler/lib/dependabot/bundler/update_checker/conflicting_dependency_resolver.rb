@@ -16,7 +16,7 @@ module Dependabot
 
         include SharedBundlerHelpers
 
-        sig { override.returns(T::Hash[Symbol, T.untyped]) }
+        sig { override.returns(T::Hash[Symbol, T.anything]) }
         attr_reader :options
 
         sig { override.returns(T::Array[Dependabot::Credential]) }
@@ -33,7 +33,7 @@ module Dependabot
             dependency_files: T::Array[Dependabot::DependencyFile],
             repo_contents_path: T.nilable(String),
             credentials: T::Array[Dependabot::Credential],
-            options: T::Hash[Symbol, T.untyped]
+            options: T::Hash[Symbol, T.anything]
           )
             .void
         end
@@ -63,7 +63,7 @@ module Dependabot
         def conflicting_dependencies(dependency:, target_version:)
           return [] if lockfile.nil?
 
-          in_a_native_bundler_context(error_handling: false) do |tmp_dir|
+          result = in_a_native_bundler_context(error_handling: false) do |tmp_dir|
             NativeHelpers.run_bundler_subprocess(
               bundler_version: bundler_version,
               function: "conflicting_dependencies",
@@ -77,6 +77,7 @@ module Dependabot
               }
             )
           end
+          HelperRecords.conflicting_dependencies(result)
         end
 
         private
