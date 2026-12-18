@@ -228,7 +228,8 @@ module Dependabot
           # (likely it is no longer required)
           return !dependency.top_level? if existing_dep.nil?
 
-          existing_dep.version == dependency.version
+          existing_dep.version == dependency.version &&
+            !(dependency.previous_requirements && dependency.requirements_changed?)
         end
 
         # NOTE: Prevent changes to npm 6 lockfiles when the dependency has been
