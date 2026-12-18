@@ -132,6 +132,47 @@ RSpec.describe Dependabot::Docker::MetadataFinder do
       end
     end
 
+    context "with an OCI GHCR registry path and an owner-less image name" do
+      let(:image_source) { "https://github.com/chainguard-images/charts" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "regal",
+          version: "v0.0.1",
+          requirements: [{
+            file: "Chart.yaml",
+            requirement: nil,
+            groups: [],
+            source: { registry: "oci://ghcr.io/open-policy-agent/charts", tag: "v0.0.1" }
+          }],
+          package_manager: "docker"
+        )
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command)
+          .and_return({
+            config: {
+              Labels: {
+                "org.opencontainers.image.source" => image_source
+              }
+            }
+          }.to_json)
+      end
+
+      it "rejects a GitHub source annotation with a different owner" do
+        expect(finder.source_url).to be_nil
+      end
+
+      context "when the source owner matches the registry owner" do
+        let(:image_source) { "https://github.com/open-policy-agent/charts" }
+
+        it "finds the repository" do
+          expect(finder.source_url).to eq image_source
+        end
+      end
+    end
+
     context "with a docker image with both tag and sha that has an OCI source annotation" do
       let(:dependency_with_tag_and_sha_source) do
         Dependabot::Dependency.new(
