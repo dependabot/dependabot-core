@@ -367,6 +367,87 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       end
     end
 
+    context "when engines.pnpm does not accept the pnpm in the image" do
+      let(:lockfile_version) { "9.0" }
+      let(:manifest) { { "name" => "example", "engines" => { "pnpm" => "^9 || ^10" } } }
+
+      it "runs the highest supported pnpm the requirement accepts, through Corepack" do
+        described_class.run_pnpm_command("install", env: env)
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with("corepack pnpm@10 install", fingerprint: "corepack pnpm@10 install", env: env)
+      end
+
+      context "when the requirement is an exact version" do
+        let(:manifest) { { "name" => "example", "engines" => { "pnpm" => "12.3.4" } } }
+
+        it "runs that version, since no whole major satisfies it" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("corepack pnpm@12.3.4 install", fingerprint: "corepack pnpm@12.3.4 install", env: env)
+        end
+      end
+
+      context "when no supported pnpm satisfies the requirement" do
+        let(:manifest) { { "name" => "example", "engines" => { "pnpm" => ">=13" } } }
+
+        it "runs the default pnpm, which reports the unsupported engine" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("pnpm install", fingerprint: "pnpm install", env: env)
+        end
+      end
+
+      context "when packageManager pins pnpm" do
+        let(:manifest) do
+          { "name" => "example", "packageManager" => "pnpm@10.11.0", "engines" => { "pnpm" => "^9 || ^10" } }
+        end
+
+        it "leaves the pinned version to Corepack" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("pnpm install", fingerprint: "pnpm install", env: env)
+        end
+      end
+
+      context "when the lockfile needs an older pnpm" do
+        let(:lockfile_version) { "6.0" }
+
+        it "runs the pnpm that reads the lockfile, which pnpm reports as an unsupported engine" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("corepack pnpm@8 install", fingerprint: "corepack pnpm@8 install", env: env)
+        end
+      end
+    end
+
+    context "when engines.pnpm accepts the pnpm in the image" do
+      let(:lockfile_version) { "9.0" }
+      let(:manifest) { { "name" => "example", "engines" => { "pnpm" => ">=9" } } }
+
+      it "runs the default pnpm" do
+        described_class.run_pnpm_command("install", env: env)
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with("pnpm install", fingerprint: "pnpm install", env: env)
+      end
+
+      context "when the requirement cannot be parsed" do
+        let(:manifest) { { "name" => "example", "engines" => { "pnpm" => "use npm" } } }
+
+        it "runs the default pnpm" do
+          described_class.run_pnpm_command("install", env: env)
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+            .with("pnpm install", fingerprint: "pnpm install", env: env)
+        end
+      end
+    end
+
     context "when packageManager pins pnpm" do
       let(:manifest) { { "name" => "example", "packageManager" => "pnpm@8.15.9" } }
 
