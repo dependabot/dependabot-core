@@ -263,27 +263,43 @@ module Dependabot
       end
       def update_terragrunt_query(query, old_requirement, encoded_new_requirement)
         changed = T.let(false, T::Boolean)
-        updated_parts = query.split("&", -1).map do |part|
-          key, separator, encoded_value = part.partition("=")
-          next part unless separator == "="
+        updated_query = query.dup
 
+        regexp_matches(query, /(?:\A|&)(?<key>[^=&]*)=(?<value>[^&]*)/).reverse_each do |match|
           begin
-            next part unless URI.decode_www_form_component(key) == "version"
+            next unless URI.decode_www_form_component(T.must(match[:key])) == "version"
           rescue ArgumentError
-            next part
+            next
           end
 
           begin
-            next part unless URI.decode_www_form_component(encoded_value) == old_requirement
+            value = decode_terragrunt_query_value(T.must(match[:value]))
+            next unless URI.decode_www_form_component(value) == old_requirement
 
             changed = true
-            "#{key}=#{encoded_new_requirement}"
+            updated_query[match.begin(:value)...match.end(:value)] = encoded_new_requirement
           rescue ArgumentError
-            part
+            next
           end
         end
 
-        [updated_parts.join("&"), changed]
+        [updated_query, changed]
+      end
+
+      sig { params(value: String).returns(String) }
+      def decode_terragrunt_query_value(value)
+        value.gsub(/\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|["\\ntr])/) do
+          escape = T.must(Regexp.last_match(1))
+          case escape
+          when "n" then "\n"
+          when "r" then "\r"
+          when "t" then "\t"
+          when '"' then '"'
+          when "\\" then "\\"
+          else
+            escape.delete_prefix("u").delete_prefix("U").to_i(16).chr(Encoding::UTF_8)
+          end
+        end
       end
 
       sig { params(content: String, declaration_regex: Regexp).returns(T::Array[String]) }

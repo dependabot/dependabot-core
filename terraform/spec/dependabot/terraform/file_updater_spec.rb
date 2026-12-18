@@ -870,6 +870,32 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         end
       end
 
+      context "with an HCL-escaped version" do
+        let(:project_name) { "terragrunt_tfr_hcl_escaped_version" }
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=\\u0031.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates the version while replacing only the escaped value" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            "source = \"tfr://registry.example.com/namespace/module/provider?version=1.1.0\""
+          )
+        end
+      end
+
       context "with a later matching source outside the terraform block" do
         let(:project_name) { "terragrunt_tfr_first_source_only" }
         let(:repo_contents_path) { nil }
