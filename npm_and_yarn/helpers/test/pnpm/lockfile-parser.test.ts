@@ -127,6 +127,23 @@ describe("generates an updated pnpm lock for the original file", () => {
     ]);
   });
 
+  it("that contains a git dependency locked as type: git", async () => {
+    copyDependencies("git_dependency_private", tempDir);
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual([
+      {
+        name: "is-number",
+        version: "",
+        resolved:
+          "https://github.com/jonschlinkert/is-number.git#b0953635829711e7dceec0eaa92bc56521a546eb",
+        dev: false,
+        specifiers: [],
+        aliased: false,
+      },
+    ]);
+  });
+
   // Should have the version in the lock file.
   it("that contains dependencies with an empty version", async () => {
     copyDependencies("empty_version", tempDir);
