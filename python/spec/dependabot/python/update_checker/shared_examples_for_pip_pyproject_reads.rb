@@ -41,11 +41,27 @@ RSpec.shared_examples "a pip resolver reading pyproject constraints" do
     allow(Dependabot::Python::Package::PackageRegistryFinder).to receive(:new).and_return(registry_finder)
     stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
       .to_return(status: 200, body: { info: { requires_dist: ["django (<2)"] } }.to_json)
+    stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+      .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
   end
 
   it "uses string dependency and constraint entries to block incompatible updates" do
     expect(resolver.latest_resolvable_version).to be_nil
     expect(resolver.lowest_resolvable_security_fix_version).to be_nil
+  end
+
+  it "enforces a bare metadata specifier after extras and whitespace" do
+    stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
+      .to_return(status: 200, body: { info: { requires_dist: ["django[feature]  <2"] } }.to_json)
+
+    expect(resolver.latest_resolvable_version).to be_nil
+  end
+
+  it "does not interpret a direct reference as a version specifier" do
+    stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
+      .to_return(status: 200, body: { info: { requires_dist: ["django @ https://example.com/django.whl"] } }.to_json)
+
+    expect(resolver.latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
   end
 
   it "reuses the parsed document between public resolver calls" do

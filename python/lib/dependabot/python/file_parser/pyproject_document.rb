@@ -231,6 +231,13 @@ module Dependabot
         end
 
         sig { returns(T::Array[String]) }
+        def pip_dependency_entries
+          project = @data["project"]
+          optional = project.is_a?(Hash) ? T.cast(project["optional-dependencies"], Object) : nil
+          pip_dependencies + pip_group_entries(optional) + pip_group_entries(@data["dependency-groups"])
+        end
+
+        sig { returns(T::Array[String]) }
         def pip_constraint_paths
           tool = @data["tool"]
           return [] unless tool.is_a?(Hash)
@@ -355,6 +362,16 @@ module Dependabot
         end
 
         private
+
+        sig { params(groups: T.nilable(Object)).returns(T::Array[String]) }
+        def pip_group_entries(groups)
+          return [] unless groups.is_a?(Hash)
+
+          groups.values.flat_map do |value|
+            entries = T.cast(value, Object)
+            entries.is_a?(Array) ? entries.grep(String) : []
+          end
+        end
 
         sig { returns(T.nilable(PyprojectValueParser::ObjectHash)) }
         def uv_root
