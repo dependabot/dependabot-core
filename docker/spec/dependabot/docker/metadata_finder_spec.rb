@@ -56,16 +56,20 @@ RSpec.describe Dependabot::Docker::MetadataFinder do
       end
     end
 
-    context "with a ghcr.io image whose OCI source annotation belongs to a different GitHub owner" do
+    context "with an OCI source annotation and image registry" do
+      let(:image_registry) { "ghcr.io" }
+      let(:dependency_name) { "open-policy-agent/regal" }
+      let(:image_source) { "https://github.com/chainguard-images/images" }
+
       let(:dependency) do
         Dependabot::Dependency.new(
-          name: "open-policy-agent/regal",
+          name: dependency_name,
           version: "v0.0.1",
           requirements: [{
             file: "Dockerfile",
             requirement: nil,
             groups: [],
-            source: { registry: "ghcr.io", tag: "v0.0.1" }
+            source: { registry: image_registry, tag: "v0.0.1" }
           }],
           package_manager: "docker"
         )
@@ -77,14 +81,54 @@ RSpec.describe Dependabot::Docker::MetadataFinder do
           .and_return({
             config: {
               Labels: {
-                "org.opencontainers.image.source" => "https://github.com/chainguard-images/images"
+                "org.opencontainers.image.source" => image_source
               }
             }
           }.to_json)
       end
 
-      it "does not trust the inherited source annotation" do
+      it "rejects a GitHub source annotation with a different owner" do
         expect(finder.source_url).to be_nil
+      end
+
+      context "when the image owner matches but has different casing" do
+        let(:image_source) { "https://github.com/OPEN-POLICY-AGENT/regal" }
+
+        it "finds the repository" do
+          expect(finder.source_url).to eq image_source
+        end
+      end
+
+      context "when the registry is not GHCR" do
+        let(:image_registry) { "docker.io" }
+
+        it "keeps a GitHub source annotation with a different owner" do
+          expect(finder.source_url).to eq image_source
+        end
+      end
+
+      context "when the source annotation is not a GitHub URL" do
+        let(:image_source) { "https://gitlab.com/chainguard-images/images" }
+
+        it "keeps the source annotation" do
+          expect(finder.source_url).to eq image_source
+        end
+      end
+
+      context "when the registry is GHCR with port 443" do
+        let(:image_registry) { "ghcr.io:443" }
+
+        it "rejects a GitHub source annotation with a different owner" do
+          expect(finder.source_url).to be_nil
+        end
+
+        context "when the image owner matches" do
+          let(:image_source) { "https://github.com/open-policy-agent/regal" }
+
+          it "finds the repository" do
+            expect(finder.source_url).to eq image_source
+          end
+        end
       end
     end
 

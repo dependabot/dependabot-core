@@ -103,7 +103,7 @@ module Dependabot
 
       sig { params(image_source: String, docker_source: DockerSource).returns(T::Boolean) }
       def image_source_matches_dependency_owner?(image_source, docker_source)
-        return true unless docker_source[:registry] == "ghcr.io"
+        return true unless docker_source[:registry]&.match?(/\Aghcr\.io(?::443)?\z/i)
 
         parsed_source = Dependabot::Source.from_url(image_source)
         return true unless parsed_source&.provider == "github"
