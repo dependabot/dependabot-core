@@ -14,6 +14,11 @@ module Dependabot
 
       private
 
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        true
+      end
+
       sig { override.returns(T.nilable(Dependabot::Source)) }
       def look_up_source
         source_type = dependency.requirements.first&.source_string("type")
