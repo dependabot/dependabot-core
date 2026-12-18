@@ -163353,3 +163353,4 @@ bearer-agent 3.1.3 172fa5998008de952b6eafae25cda031
 pulp_rpm_client 3.5.0.dev01592220138 3312be17bab0028bbb27a7f57fab1030
 govuk_publishing_components 21.55.4 26b34112cfb080e62b58cc3ff1523bf8
 view_component_reflex 0.6.3 8451d518f50076727e0cbd329b079c51
+platform_native_gem 1.0.0,1.0.0-aarch64-linux-gnu,1.0.0-aarch64-linux-musl,1.0.0-arm64-darwin,1.0.0-x86_64-darwin,1.0.0-x86_64-linux-gnu,1.0.0-x86_64-linux-musl,1.1.0,1.1.0-aarch64-linux-gnu,1.1.0-aarch64-linux-musl,1.1.0-arm64-darwin,1.1.0-x86_64-darwin,1.1.0-x86_64-linux-gnu,1.1.0-x86_64-linux-musl 02a25f0bcace25c3a4f51489d205390c
