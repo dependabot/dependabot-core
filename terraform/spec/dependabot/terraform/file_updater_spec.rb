@@ -703,30 +703,38 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
 
     context "with a terragrunt registry source" do
       let(:project_name) { "terragrunt_tfr_custom_host" }
+      let(:registry_hostname) { "registry.example.com" }
+      let(:module_identifier) { "namespace/module/provider" }
+      let(:previous_version) { "1.0.0" }
+      let(:updated_version) { "1.1.0" }
+      let(:expected_source) do
+        "source = \"tfr://#{registry_hostname}/#{module_identifier}?version=#{updated_version}\""
+      end
+
       let(:dependencies) do
         [
           Dependabot::Dependency.new(
-            name: "namespace/module/provider",
-            version: "1.1.0",
-            previous_version: "1.0.0",
+            name: module_identifier,
+            version: updated_version,
+            previous_version: previous_version,
             requirements: [{
-              requirement: "1.1.0",
+              requirement: updated_version,
               groups: [],
               file: "terragrunt.hcl",
               source: {
                 type: "registry",
-                registry_hostname: "registry.example.com",
-                module_identifier: "namespace/module/provider"
+                registry_hostname: registry_hostname,
+                module_identifier: module_identifier
               }
             }],
             previous_requirements: [{
-              requirement: "1.0.0",
+              requirement: previous_version,
               groups: [],
               file: "terragrunt.hcl",
               source: {
                 type: "registry",
-                registry_hostname: "registry.example.com",
-                module_identifier: "namespace/module/provider"
+                registry_hostname: registry_hostname,
+                module_identifier: module_identifier
               }
             }],
             package_manager: "terraform"
@@ -734,12 +742,67 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         ]
       end
 
-      it "updates the version while preserving the tfr source" do
-        updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+      shared_examples "updates the Terragrunt registry source" do
+        it "updates the version while preserving the source form" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
 
-        expect(updated_file.content).to include(
-          'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
-        )
+          expect(updated_file.content).to include(expected_source)
+        end
+      end
+
+      it_behaves_like "updates the Terragrunt registry source"
+
+      context "with the implicit default registry host" do
+        let(:project_name) { "terragrunt_tfr_default_host_update" }
+        let(:registry_hostname) { "registry.terraform.io" }
+        let(:expected_source) do
+          "source = \"tfr:///#{module_identifier}?version=#{updated_version}\""
+        end
+
+        it_behaves_like "updates the Terragrunt registry source"
+      end
+
+      context "with the explicit default registry host" do
+        let(:project_name) { "terragrunt_tfr_explicit_default_host" }
+        let(:registry_hostname) { "registry.terraform.io" }
+        let(:expected_source) do
+          "source = \"tfr://#{registry_hostname}/#{module_identifier}?version=#{updated_version}\""
+        end
+
+        it_behaves_like "updates the Terragrunt registry source"
+      end
+
+      context "with a submodule path" do
+        let(:project_name) { "terragrunt_tfr_subdir" }
+        let(:expected_source) do
+          "source = \"tfr://#{registry_hostname}/#{module_identifier}//modules/x?version=#{updated_version}\""
+        end
+
+        it_behaves_like "updates the Terragrunt registry source"
+      end
+
+      context "with a URL-encoded version" do
+        let(:project_name) { "terragrunt_tfr_encoded" }
+        let(:previous_version) { "1.0.0+build" }
+        let(:updated_version) { "1.1.0+build" }
+        let(:expected_source) do
+          "source = \"tfr://#{registry_hostname}/#{module_identifier}?version=1.1.0%2Bbuild\""
+        end
+
+        it_behaves_like "updates the Terragrunt registry source"
+      end
+
+      context "with a commented-out source before the active source" do
+        let(:project_name) { "terragrunt_tfr_commented" }
+
+        it "only updates the active source" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            "# source = \"tfr://#{registry_hostname}/#{module_identifier}?version=#{previous_version}\""
+          )
+          expect(updated_file.content).to include(expected_source)
+        end
       end
     end
 

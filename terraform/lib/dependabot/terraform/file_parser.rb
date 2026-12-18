@@ -88,6 +88,8 @@ module Dependabot
       def parse_terragrunt_files(dependency_set)
         terragrunt_files.each do |file|
           parsed_file(file).terragrunt_sources.each do |raw_source|
+            next if raw_source.start_with?("tfr://") && ModuleSource.interpolation?(raw_source)
+
             source = source_from(raw_source, terragrunt: true)
             next unless source
 

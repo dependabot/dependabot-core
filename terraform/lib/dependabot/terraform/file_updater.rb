@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require "uri"
 
 require "dependabot/file_updaters"
 require "dependabot/file_updaters/base"
@@ -178,22 +179,35 @@ module Dependabot
       def update_terragrunt_registry_declaration(new_req, old_req, updated_content)
         old_req = T.must(old_req)
         old_requirement = T.must(old_req.requirement_string)
+        new_requirement = T.must(new_req.requirement_string)
         hostname = T.must(old_req.source_string("registry_hostname"))
         hostname_pattern =
           if hostname == "registry.terraform.io"
-            "(?:#{Regexp.escape(hostname)}/|/)"
+            "(?:#{Regexp.escape(hostname)})?"
           else
-            "#{Regexp.escape(hostname)}/"
+            Regexp.escape(hostname)
           end
         source_pattern = %r{
-          (tfr://#{hostname_pattern}#{Regexp.escape(T.must(old_req.source_string('module_identifier')))}\?
-            (?:[^&"']*&)*version=)
-          #{Regexp.escape(old_requirement)}
-          ([&"'])
+          ^(?<prefix>[ \t]*(?:terraform[ \t]*\{[ \t]*)?source[ \t]*=[ \t]*)
+          (?<quote>["'])
+          (?<address>tfr://#{hostname_pattern}/#{Regexp.escape(T.must(old_req.source_string('module_identifier')))}
+            (?://[^?"']*)?)
+          \?(?<query>[^"']*)
+          \k<quote>
         }ix
 
-        updated_content.sub!(source_pattern) do
-          "#{Regexp.last_match(1)}#{T.must(new_req.requirement_string)}#{Regexp.last_match(2)}"
+        encoded_old_requirement = URI.encode_www_form_component(old_requirement)
+        encoded_new_requirement = URI.encode_www_form_component(new_requirement)
+        version_pattern = /(^|&)version=#{Regexp.escape(encoded_old_requirement)}(?=&|\z)/i
+
+        updated_content.sub!(source_pattern) do |assignment|
+          match = T.must(source_pattern.match(assignment))
+          query = match[:query]
+          updated_query = T.must(query).sub(version_pattern) do
+            "#{Regexp.last_match(1)}version=#{encoded_new_requirement}"
+          end
+
+          "#{match[:prefix]}#{match[:quote]}#{match[:address]}?#{updated_query}#{match[:quote]}"
         end
       end
 
