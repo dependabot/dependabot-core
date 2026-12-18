@@ -33,6 +33,14 @@ RSpec.describe Dependabot::NpmAndYarn::MetadataFinder do
     expect(finder.source_url).to eq("https://github.com/org/demo")
   end
 
+  it "finds a newer repository despite a malformed older release" do
+    stub_request(:get, "https://registry.npmjs.org/demo/latest").to_return(status: 500)
+    stub_request(:get, "https://registry.npmjs.org/demo")
+      .to_return(body: '{"versions":{"1.0.0":"unavailable","2.0.0":{"repository":"org/demo"}}}')
+
+    expect(finder.source_url).to eq("https://github.com/org/demo")
+  end
+
   it "uses one listing for notices without reading unrelated scripts or links" do
     stub_request(:get, "https://registry.npmjs.org/demo").to_return(body: <<~JSON)
       {

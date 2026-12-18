@@ -59,7 +59,7 @@ module Dependabot
         return [] unless entries
 
         entries.filter_map do |version, details|
-          raise TypeError, "versions.#{version} must be an object" unless details.is_a?(Hash)
+          next unless details.is_a?(Hash)
           next if T.cast(details["deprecated"], Object)
 
           [version, NpmRegistryMetadata.new(details)]
