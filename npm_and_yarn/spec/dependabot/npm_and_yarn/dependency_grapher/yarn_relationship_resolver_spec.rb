@@ -112,4 +112,29 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::YarnRelationshipResolv
       expect(relationships).to eq("parent-@1.0.0" => %w(child-@1.2.3 pkg.@2.0.0))
     end
   end
+
+  context "with optionalDependencies" do
+    let(:result) do
+      {
+        "parent@^1" => {
+          "version" => "1.0.0",
+          "dependencies" => { "exact" => "^1" },
+          "optionalDependencies" => { "opt-child" => "^2", "missing-opt" => "^1" }
+        },
+        "opt-only@^1" => {
+          "version" => "1.0.0",
+          "optionalDependencies" => { "opt-child" => "^2" }
+        },
+        "exact@^1" => { "version" => "1.1.0" },
+        "opt-child@^2" => { "version" => "2.0.0" }
+      }
+    end
+
+    it "includes installed optionalDependencies and skips uninstalled ones" do
+      expect(relationships).to eq(
+        "parent@1.0.0" => %w(exact@1.1.0 opt-child@2.0.0),
+        "opt-only@1.0.0" => %w(opt-child@2.0.0)
+      )
+    end
+  end
 end

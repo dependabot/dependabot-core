@@ -31,9 +31,9 @@ module Dependabot
 
             # Keys are "/name@version" (v6) or "name@version" (v9)
             name_version = key.sub(%r{^/}, "")
-            children = details.fetch("dependencies", {})
+            children = children_for(details, entries)
 
-            next if children.nil? || children.empty?
+            next if children.empty?
 
             # Strip any pnpm suffix metadata (e.g., parenthesized peer dep info)
             name_version = name_version.sub(/\(.*\)$/, "")
@@ -41,15 +41,56 @@ module Dependabot
             # pnpm dependencies are already resolved: {"name": "version"}
             # Strip any peer metadata suffixes like "7.49.0(react@18.2.0)"
             resolved_children = children.filter_map do |child_name, child_version|
-              clean_version = child_version.to_s.sub(/\(.*\)$/, "")
-              next if clean_version.empty?
-
-              "#{child_name}@#{clean_version}"
+              resolve_child(child_name, child_version, entries)
             end
 
             rels[name_version] ||= []
             rels[name_version].concat(resolved_children).uniq!
           end
+        end
+
+        private
+
+        sig do
+          params(child_name: Object, child_version: Object, entries: T::Hash[Object, Object])
+            .returns(T.nilable(String))
+        end
+        def resolve_child(child_name, child_version, entries)
+          raw_version = child_version.to_s
+          clean_version = raw_version.sub(/\(.*\)$/, "")
+          return nil if clean_version.empty?
+
+          return clean_version.sub(%r{^/}, "") if entries.key?(raw_version)
+
+          "#{child_name}@#{clean_version}"
+        end
+
+        sig do
+          params(details: T::Hash[Object, Object], entries: T::Hash[Object, Object])
+            .returns(T::Hash[Object, Object])
+        end
+        def children_for(details, entries)
+          deps = details["dependencies"]
+          merged = deps.is_a?(Hash) ? deps.dup : {}
+
+          optional = details["optionalDependencies"]
+          return merged unless optional.is_a?(Hash)
+
+          optional.each do |child_name, child_version|
+            merged[child_name] = child_version if entry_present?(child_name, child_version, entries)
+          end
+          merged
+        end
+
+        sig do
+          params(child_name: Object, child_version: Object, entries: T::Hash[Object, Object])
+            .returns(T::Boolean)
+        end
+        def entry_present?(child_name, child_version, entries)
+          raw = child_version.to_s
+          entries.key?("#{child_name}@#{raw}") ||
+            entries.key?("/#{child_name}@#{raw}") ||
+            entries.key?(raw)
         end
       end
     end

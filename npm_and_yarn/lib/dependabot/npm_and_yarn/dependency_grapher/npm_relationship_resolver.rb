@@ -53,7 +53,9 @@ module Dependabot
 
             version = T.must(details.version)
             package_name = details.name || path.split("node_modules/").last.to_s
-            rels["#{package_name}@#{version}"] = resolved
+            key = "#{package_name}@#{version}"
+            rels[key] ||= []
+            T.must(rels[key]).concat(resolved).uniq!
           end
         end
 
