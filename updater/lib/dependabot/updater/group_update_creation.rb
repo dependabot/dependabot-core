@@ -5,6 +5,7 @@ require "sorbet-runtime"
 
 require "dependabot/dependency_change_builder"
 require "dependabot/updater/dependency_group_change_batch"
+require "dependabot/updater/group_dependency_selector"
 require "dependabot/updater/semver_grouping_rules"
 require "dependabot/workspace"
 require "dependabot/updater/security_update_helpers"
@@ -171,7 +172,7 @@ module Dependabot
           original_dependency = original_dependencies.find { |d| d.name == dependency.name }
           updated_dependency = deduce_updated_dependency(dependency, original_dependency)
           unless updated_dependency.nil?
-            group_changes.add_updated_dependency(updated_dependency)
+            add_deduced_update(group_changes, updated_dependency)
             next
           end
 
@@ -548,9 +549,13 @@ module Dependabot
           return []
         end
 
-        checker.updated_dependencies(
+        updates = checker.updated_dependencies(
           requirements_to_unlock: requirements_to_unlock
         )
+        return updates if allowed_companion_updates?(updates, group)
+
+        note_security_update_not_possible(dependency, checker, group)
+        []
       rescue Dependabot::InconsistentRegistryResponse => e
         dependency_snapshot.add_handled_dependencies(dependency.name)
         error_handler.log_dependency_error(
@@ -620,8 +625,49 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: job.experiments
+          options: checker_options
         )
+      end
+
+      # A checker can propose an update to another dependency together with this one, marking it with
+      # `companion_update` metadata. It looks up that dependency's ignore conditions and advisories with this policy.
+      sig { returns(T::Hash[Symbol, Object]) }
+      def checker_options
+        job.experiments.merge(
+          companion_update_policy: ->(dep) { companion_update_policy(T.cast(dep, Dependabot::Dependency)) }
+        )
+      end
+
+      sig { params(dependency: Dependabot::Dependency).returns([T::Array[String], T::Array[SecurityAdvisory]]) }
+      def companion_update_policy(dependency)
+        [job.ignore_conditions_for(dependency), job.security_advisories_for(dependency)]
+      end
+
+      sig do
+        params(group_changes: DependencyGroupChangeBatch, updated: Dependabot::Dependency).void
+      end
+      def add_deduced_update(group_changes, updated)
+        already_updated = group_changes.updated_dependencies.any? do |dep|
+          dep.name == updated.name && dep.version == updated.version
+        end
+        return if already_updated
+
+        group_changes.add_updated_dependency(updated)
+      end
+
+      # Companion updates (see checker_options) are kept only when each update is allowed in this group on its own:
+      # assigned to it, allowed by the job's config, and within the group's update types.
+      sig { params(updates: T::Array[Dependabot::Dependency], group: Dependabot::DependencyGroup).returns(T::Boolean) }
+      def allowed_companion_updates?(updates, group)
+        return true unless updates.any? { |dep| dep.metadata_boolean(:companion_update) }
+
+        selector = GroupDependencySelector.new(group: group, dependency_snapshot: dependency_snapshot)
+        semver = SemverGroupingRules.new(job: job)
+        updates.all? do |dep|
+          assigned = job.security_updates_only? || group.dependencies.any? { |member| member.name == dep.name }
+          assigned && selector.includes_update?(dep, job) &&
+            semver.allows_version?(group, dep.previous_version, dep.version)
+        end
       end
 
       sig { params(dependency: Dependabot::Dependency).void }
