@@ -184,26 +184,58 @@ module Dependabot
         encoded_new_requirement = URI.encode_www_form_component(new_requirement)
         module_identifier = T.must(old_req.source_string("module_identifier"))
         source_pattern = terragrunt_registry_source_pattern(hostname, module_identifier)
-        masked_content = mask_hcl_block_comments(updated_content)
-        matches = T.let(
-          masked_content.to_enum(:scan, source_pattern).map { T.cast(Regexp.last_match, MatchData) },
-          T::Array[MatchData]
-        )
+        block_regex = git_declaration_regex(T.must(new_req.file))
+        matches = regexp_matches(updated_content, block_regex)
 
-        matches.reverse_each do |match|
+        matches.reverse_each do |block_match|
+          update_terragrunt_source_matches(
+            updated_content,
+            block_match,
+            source_pattern,
+            old_requirement,
+            encoded_new_requirement
+          )
+        end
+      end
+
+      sig do
+        params(
+          updated_content: String,
+          block_match: MatchData,
+          source_pattern: Regexp,
+          old_requirement: String,
+          encoded_new_requirement: String
+        ).void
+      end
+      def update_terragrunt_source_matches(
+        updated_content,
+        block_match,
+        source_pattern,
+        old_requirement,
+        encoded_new_requirement
+      )
+        block = T.must(block_match[0])
+        block_offset = block_match.begin(0)
+
+        regexp_matches(block, source_pattern).reverse_each do |source_match|
+          query_offset = block_offset + source_match.begin(:query)
+          next if hcl_block_comment?(updated_content, query_offset)
+
           updated_query, changed = update_terragrunt_query(
-            T.must(match[:query]),
+            T.must(source_match[:query]),
             old_requirement,
             encoded_new_requirement
           )
           next unless changed
 
-          updated_assignment =
-            "#{match[:prefix]}#{match[:quote]}#{match[:address]}?" \
-            "#{updated_query}#{match[:quote]}"
-          range = match.begin(0)...match.end(0)
-          updated_content[range] = updated_assignment
+          range = query_offset...(block_offset + source_match.end(:query))
+          updated_content[range] = updated_query
         end
+      end
+
+      sig { params(content: String, pattern: Regexp).returns(T::Array[MatchData]) }
+      def regexp_matches(content, pattern)
+        T.let(content.to_enum(:scan, pattern).map { T.cast(Regexp.last_match, MatchData) }, T::Array[MatchData])
       end
 
       sig { params(hostname: String, module_identifier: String).returns(Regexp) }
@@ -216,18 +248,25 @@ module Dependabot
           end
 
         %r{
-          ^(?<prefix>[ \t]*(?:terraform[ \t]*\{[ \t]*)?source[ \t]*=[ \t]*)
+          ^[ \t]*source[ \t]*=[ \t]*(?:/\*.*?\*/[ \t]*)*
           (?<quote>["'])
           (?<address>tfr://#{hostname_pattern}/#{Regexp.escape(module_identifier)}
             (?://[^?"']*)?)
-          \?(?<query>[^"']*)
+          \?(?<query>[^\r\n]*?)
           \k<quote>
         }ix
       end
 
-      sig { params(content: String).returns(String) }
-      def mask_hcl_block_comments(content)
-        content.gsub(%r{/\*.*?\*/}m) { |comment| comment.gsub(/[^\n]/, " ") }
+      sig { params(content: String, offset: Integer).returns(T::Boolean) }
+      def hcl_block_comment?(content, offset)
+        prefix = content.byteslice(0, offset).to_s
+        uncommented = prefix.gsub(/"(?:\\.|[^"])*"|'(?:\\.|[^'])*'/, "")
+        uncommented = uncommented.gsub(%r{(?://|#).*?$}m, "")
+        depth = T.let(0, Integer)
+        uncommented.scan(%r{/\*|\*/}).each do |marker|
+          depth += marker == "/*" ? 1 : -1
+        end
+        depth.positive?
       end
 
       sig do
@@ -238,7 +277,13 @@ module Dependabot
         changed = T.let(false, T::Boolean)
         updated_parts = query.split("&", -1).map do |part|
           key, separator, encoded_value = part.partition("=")
-          next part unless separator == "=" && key == "version"
+          next part unless separator == "="
+
+          begin
+            next part unless URI.decode_www_form_component(key) == "version"
+          rescue ArgumentError
+            next part
+          end
 
           begin
             next part unless URI.decode_www_form_component(encoded_value) == old_requirement

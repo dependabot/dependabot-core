@@ -792,6 +792,148 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         it_behaves_like "updates the Terragrunt registry source"
       end
 
+      context "with encoded version key" do
+        let(:project_name) { "terragrunt_tfr_encoded_key" }
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?%76ersion=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates the decoded version key without changing its spelling" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            "source = \"tfr://registry.example.com/namespace/module/provider?%76ersion=1.1.0\""
+          )
+        end
+      end
+
+      context "with matching quotes" do
+        let(:project_name) { "terragrunt_tfr_matching_quotes" }
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0&foo=it's"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "allows the other quote in the query" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            "source = \"tfr://registry.example.com/namespace/module/provider?version=1.1.0&foo=it's\""
+          )
+        end
+      end
+
+      context "with source assignments outside the terraform block" do
+        let(:project_name) { "terragrunt_tfr_source_scope" }
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                locals {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=9.9.9"
+                }
+
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "does not update locals" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            "source = \"tfr://registry.example.com/namespace/module/provider?version=9.9.9\""
+          )
+          expect(updated_file.content).to include(
+            "source = \"tfr://registry.example.com/namespace/module/provider?version=1.1.0\""
+          )
+        end
+      end
+
+      context "with a comment between the assignment and source" do
+        let(:project_name) { "terragrunt_tfr_assignment_comment" }
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  source = /* keep this comment */ "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "preserves the comment and replaces only the query" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            "source = /* keep this comment */ \"tfr://registry.example.com/namespace/module/provider?version=1.1.0\""
+          )
+        end
+      end
+
+      context "with a comment marker in a string before the terraform block" do
+        let(:project_name) { "terragrunt_tfr_comment_marker" }
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                locals {
+                  marker = "/* not a comment */"
+                }
+
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "does not corrupt the string or active source" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include('marker = "/* not a comment */"')
+          expect(updated_file.content).to include(
+            "source = \"tfr://registry.example.com/namespace/module/provider?version=1.1.0\""
+          )
+        end
+      end
+
       context "with a commented-out source before the active source" do
         let(:project_name) { "terragrunt_tfr_commented" }
 

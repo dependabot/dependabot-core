@@ -977,6 +977,22 @@ RSpec.describe Dependabot::Terraform::FileParser do
           expect(dependencies.first.requirements.first.requirement).to eq("1.0.0")
         end
       end
+
+      context "with a URL-encoded terragrunt registry version key" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "tfr:///namespace/module/provider?%76ersion=1.0.0" }'
+            )
+          ]
+        end
+
+        it "decodes the version key" do
+          expect(dependencies.map(&:version)).to eq(["1.0.0"])
+          expect(dependencies.first.requirements.first.requirement).to eq("1.0.0")
+        end
+      end
     end
 
     context "when dealing with terraform.lock.hcl files" do
