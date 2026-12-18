@@ -21,14 +21,17 @@ RSpec.describe Dependabot::Bundler::UpdateChecker::ConflictingDependencyResolver
   end
 
   describe "#inaccessible_git_dependencies" do
-    it "does not include malformed URI text in the error" do
-      allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess)
-        .and_return([{ "uri" => "org/demo", "auth_uri" => "not a valid URI" }])
+    it "parses all URIs before making requests and omits malformed URI text from the error" do
+      url = "https://example.org/demo"
+      stub_request(:get, url).to_return(status: 200)
+      records = [{ "uri" => "org/demo", "auth_uri" => url }, { "uri" => "org/other", "auth_uri" => "not a valid URI" }]
+      allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess).and_return(records)
 
       expect { resolver.inaccessible_git_dependencies }
         .to raise_error(URI::InvalidURIError, "Invalid git_specs auth_uri") do |error|
           expect(error.cause).to be_nil
         end
+      expect(WebMock).not_to have_requested(:get, url)
     end
 
     it "checks all records before requesting any Git URL" do
@@ -51,7 +54,8 @@ RSpec.describe Dependabot::Bundler::UpdateChecker::ConflictingDependencyResolver
         Dependabot::SharedHelpers::HelperSubprocessFailed, "git_specs result[0].auth_uri must be a string"
       ) do |error|
         expect(error.error_class).to eq("TypeError")
-        expect(error.error_context).to eq(function: "git_specs")
+        expect(error.sentry_context[:fingerprint]).to eq(["git_specs"])
+        expect(error.error_context).to eq(function: "git_specs", fingerprint: "git_specs")
         expect(error.cause).to be_nil
       end
     end

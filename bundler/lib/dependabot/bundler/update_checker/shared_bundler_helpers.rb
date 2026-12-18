@@ -270,18 +270,22 @@ module Dependabot
                 credentials: credentials
               }
             )
-            HelperRecords.git_specs(result).reject do |spec|
-              uri = URI.parse(spec.fetch("auth_uri"))
-              next false unless uri.scheme&.match?(/https?/o)
-
-              Dependabot::RegistryClient.get(
-                url: uri.to_s,
-                headers: { "Accept-Encoding" => "gzip" }
-              ).status == 200
+            specs_with_uris = HelperRecords.git_specs(result).map do |spec|
+              [spec, URI.parse(spec.fetch("auth_uri"))]
             rescue URI::InvalidURIError
               raise URI::InvalidURIError.new("Invalid git_specs auth_uri"), cause: nil
+            end
+
+            specs_with_uris.filter_map do |spec, uri|
+              next spec unless uri.scheme&.match?(/https?/o)
+
+              response = Dependabot::RegistryClient.get(
+                url: uri.to_s,
+                headers: { "Accept-Encoding" => "gzip" }
+              )
+              spec unless response.status == 200
             rescue Excon::Error::Socket, Excon::Error::Timeout
-              false
+              spec
             end
           end
         end

@@ -36,7 +36,7 @@ module Dependabot
           raise InvalidResult.new(
             message: "git_specs result#{message}",
             error_class: "TypeError",
-            error_context: { function: "git_specs" }
+            error_context: { function: "git_specs", fingerprint: "git_specs" }
           ),
                 cause: nil
         end
