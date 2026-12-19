@@ -20,6 +20,63 @@ RSpec.describe Dependabot::Bundler::UpdateChecker::ConflictingDependencyResolver
     )
   end
 
+  describe "#conflicting_dependencies" do
+    sig { returns(Dependabot::Dependency) }
+    let(:target) do
+      Dependabot::Dependency.new(name: "demo", version: "1.0", requirements: [], package_manager: "bundler")
+    end
+
+    sig { returns(T::Hash[String, String]) }
+    def conflict
+      { "name" => "parent", "version" => "1.0", "requirement" => "< 2", "explanation" => "parent requires demo < 2" }
+    end
+
+    it "rejects a malformed record instead of returning a partial list" do
+      allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess).and_return([conflict, false])
+
+      expect { resolver.conflicting_dependencies(dependency: target, target_version: "2.0") }.to raise_error(
+        Dependabot::SharedHelpers::HelperSubprocessFailed, "conflicting_dependencies result[1] must be an object"
+      )
+    end
+
+    it "requires the explanation returned by Bundler" do
+      allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess)
+        .and_return([conflict.except("explanation")])
+
+      expect { resolver.conflicting_dependencies(dependency: target, target_version: "2.0") }.to raise_error(
+        Dependabot::SharedHelpers::HelperSubprocessFailed,
+        "conflicting_dependencies result[0].explanation must be a string"
+      )
+    end
+
+    it "reports an invalid version without including the value" do
+      allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess)
+        .and_return([conflict.merge("version" => 42)])
+
+      expect { resolver.conflicting_dependencies(dependency: target, target_version: "2.0") }.to raise_error(
+        Dependabot::SharedHelpers::HelperSubprocessFailed, "conflicting_dependencies result[0].version must be a string"
+      ) do |error|
+        expect(error.sentry_context[:fingerprint]).to eq(["conflicting_dependencies"])
+        expect(error.error_context).to eq(function: "conflicting_dependencies", fingerprint: "conflicting_dependencies")
+      end
+    end
+
+    it "keeps each explanation in order, including duplicates" do
+      records = [conflict, conflict.merge("explanation" => "another parent requires demo < 2"), conflict]
+      allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess).and_return(records)
+
+      expect(resolver.conflicting_dependencies(dependency: target, target_version: "2.0")).to eq(records)
+    end
+
+    it "skips the helper when there is no lockfile" do
+      unlocked = described_class.new(dependency_files: [], repo_contents_path: nil, credentials: [], options: {})
+      allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess)
+
+      expect(unlocked.conflicting_dependencies(dependency: target, target_version: "2.0")).to be_empty
+      expect(Dependabot::Bundler::NativeHelpers).not_to have_received(:run_bundler_subprocess)
+    end
+  end
+
   describe "#inaccessible_git_dependencies" do
     it "parses all URIs before making requests and omits malformed URI text from the error" do
       url = "https://example.org/demo"
