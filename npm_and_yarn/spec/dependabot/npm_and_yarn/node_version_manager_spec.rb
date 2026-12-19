@@ -236,6 +236,16 @@ RSpec.describe Dependabot::NpmAndYarn::NodeVersionManager do
         .to eq("/home/dependabot/.nvm/versions/node/v20.19.5/bin")
     end
 
+    it "rejects version files containing invalid UTF-8" do
+      file = Dependabot::DependencyFile.new(name: "package.json", content: "{}")
+      [".nvmrc", ".node-version"].each do |name|
+        version_file = Dependabot::DependencyFile.new(name: name, content: "v20\xFF")
+
+        expect { described_class.requirements_from_file(file, version_file: version_file) }
+          .to raise_error(Dependabot::MisconfiguredTooling, /#{Regexp.escape(name)} is not valid UTF-8/)
+      end
+    end
+
     it "preserves .nvmrc comparators while ignoring metadata and comments" do
       file = Dependabot::DependencyFile.new(name: "package.json", content: "{}")
       [">=20", "<=22.x", "=20.19.5", ">=20 <=20.x"].each do |range|
