@@ -202,6 +202,29 @@ RSpec.describe Dependabot::NpmAndYarn::NodeVersionManager do
       .to raise_error(Dependabot::MisconfiguredTooling, %r{lts/unknown})
   end
 
+  it "keeps the default runtime when the release list cannot be downloaded" do
+    allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+      ["bash", "/opt/node-version-manager", "list"], fingerprint: "nvm ls-remote"
+    ).and_raise(
+      Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "N/A", error_context: {})
+    )
+    expect(Dependabot.logger).to receive(:warn).with(%r{Could not list Node.js releases.*N/A})
+
+    expect(described_class.new(["20.x"]).bin_directory).to be_nil
+  end
+
+  it "keeps the default runtime when an alias cannot be looked up" do
+    allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+      ["bash", "/opt/node-version-manager", "resolve", "lts/iron"],
+      fingerprint: "nvm version-remote <alias>"
+    ).and_raise(
+      Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "Connection reset", error_context: {})
+    )
+    expect(Dependabot.logger).to receive(:warn).with(/Could not list Node.js releases.*Connection reset/)
+
+    expect(described_class.new(["lts/iron"]).bin_directory).to be_nil
+  end
+
   it "rejects unexpected installation output instead of selecting the working directory" do
     allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
       ["bash", "/opt/node-version-manager", "install", "20.19.5"],
