@@ -26,8 +26,24 @@ RSpec.shared_context "with stubbed message builder collaborators" do
       [dep.name, metadata_finder_double(dependency: dep, **attributes)]
     end
   end
+  let(:github_repo_info) do
+    {
+      allow_squash_merge: true,
+      allow_merge_commit: true,
+      allow_rebase_merge: true,
+      squash_merge_commit_message: "COMMIT_MESSAGES"
+    }
+  end
+  let(:github_client) do
+    instance_double(Octokit::Client, repository: github_repo_info)
+  end
 
   before do
+    allow(Dependabot::Clients::GithubWithRetries)
+      .to receive(:for_source)
+      .with(source: source, credentials: credentials)
+      .and_return(github_client)
+
     allow(Dependabot::PullRequestCreator::PrNamePrefixer)
       .to receive(:new)
       .with(
@@ -2992,6 +3008,231 @@ RSpec.describe Dependabot::PullRequestCreator::MessageBuilder do
         markdown = Dependabot::Notice.markdown_from_description(notices.first)
         expect(pr_message).to start_with(markdown)
         expect(pr_message.scan(markdown).count).to eq(1)
+      end
+    end
+
+    context "with pull_request_description options" do
+      let(:builder) do
+        described_class.new(
+          source: source,
+          dependencies: dependencies,
+          files: files,
+          credentials: credentials,
+          pr_message_header: pr_message_header,
+          pr_message_footer: pr_message_footer,
+          commit_message_options: commit_message_options,
+          vulnerabilities_fixed: vulnerabilities_fixed,
+          github_redirection_service: github_redirection_service,
+          dependency_group: dependency_group,
+          ignore_conditions: ignore_conditions,
+          notices: notices,
+          pull_request_description: pull_request_description
+        )
+      end
+
+      context "when configured to 'short'" do
+        let(:pull_request_description) { "short" }
+
+        it "uses short description (links) in pr_message without querying GitHub" do
+          expect(pr_message).to include("- [Changelog]")
+          expect(pr_message).not_to include("business's changelog")
+          expect(pr_message).not_to include("<details>")
+          expect(Dependabot::Clients::GithubWithRetries).not_to have_received(:for_source)
+        end
+
+        context "with ignore conditions" do
+          let(:ignore_conditions) do
+            [
+              {
+                "dependency-name" => "business",
+                "version-requirement" => ">= 1.5.a, < 2",
+                "source" => "@dependabot ignore minor version"
+              }
+            ]
+          end
+
+          it "omits the collapsible ignore conditions table" do
+            expect(pr_message).to include("- [Changelog]")
+            expect(pr_message).not_to include("<details>")
+            expect(pr_message).not_to include("Most Recent Ignore Conditions")
+          end
+        end
+      end
+
+      context "when configured to 'full'" do
+        let(:pull_request_description) { "full" }
+
+        it "uses full description in pr_message without querying GitHub" do
+          expect(pr_message).to include("business's changelog")
+          expect(Dependabot::Clients::GithubWithRetries).not_to have_received(:for_source)
+        end
+      end
+
+      context "when configured to an invalid value" do
+        let(:pull_request_description) { "garbage" }
+
+        it "raises an ArgumentError" do
+          expect { builder }.to raise_error(ArgumentError, /invalid pull_request_description/)
+        end
+      end
+
+      context "when configured to 'auto'" do
+        let(:pull_request_description) { "auto" }
+        let(:watched_repo_url) { "https://api.github.com/repos/#{source.repo}" }
+        let(:json_header) { { "Content-Type" => "application/json" } }
+
+        before do
+          allow(Dependabot::Clients::GithubWithRetries)
+            .to receive(:for_source)
+            .with(source: source, credentials: credentials)
+            .and_call_original
+        end
+
+        context "when the repo strictly enforces squash merge with PR_BODY commit message" do
+          let!(:repo_stub) do
+            stub_request(:get, watched_repo_url)
+              .to_return(
+                status: 200,
+                body: {
+                  allow_squash_merge: true,
+                  allow_merge_commit: false,
+                  allow_rebase_merge: false,
+                  squash_merge_commit_message: "PR_BODY"
+                }.to_json,
+                headers: json_header
+              )
+          end
+
+          it "automatically uses short description and caches the API response" do
+            expect(pr_message).to include("- [Changelog]")
+            expect(pr_message).not_to include("business's changelog")
+            expect(builder.pr_message).to eq(pr_message)
+            expect(repo_stub).to have_been_requested.once
+          end
+        end
+
+        context "when the repo strictly enforces squash merge with COMMIT_MESSAGES" do
+          let!(:repo_stub) do
+            stub_request(:get, watched_repo_url)
+              .to_return(
+                status: 200,
+                body: {
+                  allow_squash_merge: true,
+                  allow_merge_commit: false,
+                  allow_rebase_merge: false,
+                  squash_merge_commit_message: "COMMIT_MESSAGES"
+                }.to_json,
+                headers: json_header
+              )
+          end
+
+          it "defaults to full description" do
+            expect(pr_message).to include("business's changelog")
+            expect(repo_stub).to have_been_requested.once
+          end
+        end
+
+        context "when the repo strictly enforces squash merge with BLANK commit message" do
+          let!(:repo_stub) do
+            stub_request(:get, watched_repo_url)
+              .to_return(
+                status: 200,
+                body: {
+                  allow_squash_merge: true,
+                  allow_merge_commit: false,
+                  allow_rebase_merge: false,
+                  squash_merge_commit_message: "BLANK"
+                }.to_json,
+                headers: json_header
+              )
+          end
+
+          it "defaults to full description" do
+            expect(pr_message).to include("business's changelog")
+            expect(repo_stub).to have_been_requested.once
+          end
+        end
+
+        context "when the repo allows merge commits" do
+          let!(:repo_stub) do
+            stub_request(:get, watched_repo_url)
+              .to_return(
+                status: 200,
+                body: {
+                  allow_squash_merge: true,
+                  allow_merge_commit: true,
+                  allow_rebase_merge: false,
+                  squash_merge_commit_message: "PR_BODY"
+                }.to_json,
+                headers: json_header
+              )
+          end
+
+          it "defaults to full description" do
+            expect(pr_message).to include("business's changelog")
+            expect(repo_stub).to have_been_requested.once
+          end
+        end
+
+        context "when the repo allows rebase merges" do
+          let!(:repo_stub) do
+            stub_request(:get, watched_repo_url)
+              .to_return(
+                status: 200,
+                body: {
+                  allow_squash_merge: true,
+                  allow_merge_commit: false,
+                  allow_rebase_merge: true,
+                  squash_merge_commit_message: "PR_BODY"
+                }.to_json,
+                headers: json_header
+              )
+          end
+
+          it "defaults to full description" do
+            expect(pr_message).to include("business's changelog")
+            expect(repo_stub).to have_been_requested.once
+          end
+        end
+
+        context "when the repo response omits merge settings" do
+          let!(:repo_stub) do
+            stub_request(:get, watched_repo_url)
+              .to_return(
+                status: 200,
+                body: { allow_squash_merge: true }.to_json,
+                headers: json_header
+              )
+          end
+
+          it "defaults to full description" do
+            expect(pr_message).to include("business's changelog")
+            expect(repo_stub).to have_been_requested.once
+          end
+        end
+
+        context "when the GitHub API request fails" do
+          let!(:repo_stub) do
+            stub_request(:get, watched_repo_url)
+              .to_return(status: 404, body: { message: "Not Found" }.to_json, headers: json_header)
+          end
+
+          it "falls back to full description" do
+            expect(pr_message).to include("business's changelog")
+            expect(repo_stub).to have_been_requested.once
+          end
+        end
+
+        context "when the source is not GitHub" do
+          let(:source) do
+            Dependabot::Source.new(provider: "gitlab", repo: "gocardless/bump")
+          end
+
+          it "defaults to full description without querying GitHub" do
+            expect(pr_message).to include("business's changelog")
+            expect(Dependabot::Clients::GithubWithRetries).not_to have_received(:for_source)
+          end
+        end
       end
     end
   end
