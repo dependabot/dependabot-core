@@ -134,4 +134,65 @@ describe("generates an updated pnpm lock for the original file", () => {
 
     expect(result.length).toEqual(9);
   });
+
+  // v13 is tab-indented JSON with no snapshots section; exact specifiers stand alone,
+  // and a tarball package's name is left to its dependency path.
+  it("that is written in the v13 lockfile format", async () => {
+    copyDependencies("lockfile_v13", tempDir);
+    const result = await parseLockfile(tempDir);
+
+    expect(result).toEqual([
+      {
+        name: "debug",
+        version: "4.3.4",
+        resolved: undefined,
+        dev: false,
+        specifiers: ["4.3.4"],
+        aliased: false,
+      },
+      {
+        name: "etag",
+        version: "1.8.0",
+        resolved: undefined,
+        dev: false,
+        specifiers: ["^1.0.0"],
+        aliased: false,
+      },
+      {
+        name: "fresh",
+        version: "0.5.2",
+        resolved: "https://registry.npmjs.org/fresh/-/fresh-0.5.2.tgz",
+        dev: false,
+        specifiers: [],
+        aliased: false,
+      },
+      {
+        name: "ms",
+        version: "2.1.2",
+        resolved: undefined,
+        dev: false,
+        specifiers: [],
+        aliased: false,
+      },
+    ]);
+  });
+
+  // pnpm writes v13 tab-indented, but any JSON layout must reach the v13 reader
+  it.each([
+    ["on one line", (content: string) => content.replace(/\n\s*/g, "")],
+    [
+      "with a space before each colon",
+      (content: string) => content.replace(/":/g, '" :'),
+    ],
+  ])("that is a v13 lockfile written %s", async (_description, transform) => {
+    copyDependencies("lockfile_v13", tempDir, transform);
+    const result = await parseLockfile(tempDir);
+
+    expect(result.map(({ name, version }) => `${name}@${version}`)).toEqual([
+      "debug@4.3.4",
+      "etag@1.8.0",
+      "fresh@0.5.2",
+      "ms@2.1.2",
+    ]);
+  });
 });

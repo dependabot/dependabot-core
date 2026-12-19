@@ -1,0 +1,23 @@
+{
+	"lockfileVersion": "13.0",
+
+	"settings": {
+		"autoInstallPeers": true,
+		"excludeLinksFromLockfile": false,
+	},
+
+	"projects": {
+		".": {
+			"dependencies": {
+				"etag": "1.7.0",
+			},
+		},
+	},
+
+	"packages": {
+		"etag@1.7.0": {
+			"integrity": "sha512-Mbv5pNpLNPrm1b4rzZlZlfTRpdDr31oiD43N362sIyvSWVNu5Du33EcJGzvEV4YdYLuENB1HzND907cQkFmXNw==",
+			"engines": {"node": ">= 0.6"},
+		},
+	},
+}
