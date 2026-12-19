@@ -2,9 +2,14 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require "toml-rb"
 
 require "dependabot/dependency_file"
+require "dependabot/shared_helpers"
+require "dependabot/python/file_parser/pep_dependency"
 require "dependabot/python/file_parser/pyproject_document"
+require "dependabot/uv/native_helpers"
+require "dependabot/uv/name_normaliser"
 
 module Dependabot
   module Uv
@@ -18,6 +23,9 @@ module Dependabot
       # the feature off without a word.
       HEADER = /^[ \t]*\[tool\.uv\.sources\][ \t]*(?:\#[^\r\n]*)?\r?$/
       NEXT_TABLE = /^[ \t]*\[/
+      # Keys that limit a source to some environments, extras or dependency groups.
+      SELECTOR_KEYS = %w(marker extra group).freeze
+      Cache = T.type_alias { T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]] }
 
       # What the rewrite anchors on: the key verbatim at the start of its line, and the tag it is
       # expected to carry. Both sides use this, so what the parser accepts is exactly what can be
@@ -46,6 +54,312 @@ module Dependabot
         writable(T.must(file.content), document.uv_git_tag_sources)
       rescue Dependabot::DependencyFileNotParseable
         {}
+      end
+
+      # The names whose source leaves nothing for the parser to update: git and url sources it can't
+      # resolve, and packages built from a workspace. A member also takes the workspace sources of
+      # the root manifest for any name it doesn't source itself.
+      sig do
+        params(
+          file: Dependabot::DependencyFile,
+          sources: T::Hash[String, Object],
+          root: T.nilable(Dependabot::DependencyFile),
+          root_sources: T.nilable(T::Hash[String, Object])
+        ).returns(T::Array[String])
+      end
+      def self.skipped_names(file, sources:, root: nil, root_sources: nil)
+        names = Dependabot::Python::FileParser::PyprojectDocument.from_file(file).unresolvable_uv_source_names
+        names += workspace_names(sources)
+        return names if root.nil? || root.name == file.name
+
+        own_keys = sources.keys.map { |name| NameNormaliser.normalise(name) }
+        root_sources = T.must(root_sources)
+        names + workspace_names(root_sources).reject { |name| own_keys.include?(NameNormaliser.normalise(name)) }
+      end
+
+      sig do
+        params(
+          file: Dependabot::DependencyFile,
+          dependency: Dependabot::Python::FileParser::PepDependency,
+          skipped_names: T::Array[String],
+          root: T.nilable(Dependabot::DependencyFile),
+          sources: T::Hash[String, Object],
+          root_sources: T.nilable(T::Hash[String, Object])
+        ).returns(T::Boolean)
+      end
+      def self.skip_requirement?(file, dependency, skipped_names, root, sources:, root_sources: nil)
+        normalised_name = NameNormaliser.normalise(dependency.name)
+        return true if skipped_names.include?(normalised_name)
+
+        source = source_for(sources, normalised_name)
+        source ||= source_for(T.must(root_sources), normalised_name) if root && root.name != file.name
+        return false unless source
+
+        workspace_only_source_for?(source, dependency)
+      end
+
+      sig do
+        params(
+          file: Dependabot::DependencyFile,
+          dependencies: T::Array[Dependabot::Python::FileParser::PepDependency],
+          root: T.nilable(Dependabot::DependencyFile),
+          source_tables: T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]]
+        ).returns(T::Array[Dependabot::Python::FileParser::PepDependency])
+      end
+      def self.filter_requirements(file, dependencies, root:, source_tables:)
+        sources = cached_sources(file, source_tables)
+        root_sources = root && cached_sources(root, source_tables)
+        unresolved_names = skipped_names(
+          file,
+          sources: sources,
+          root: root,
+          root_sources: root_sources
+        )
+        skipped = unresolved_names.map { |name| NameNormaliser.normalise(name) }
+
+        dependencies.reject do |dependency|
+          skip_requirement?(
+            file,
+            dependency,
+            skipped,
+            root,
+            sources: sources,
+            root_sources: root_sources
+          )
+        end
+      end
+
+      sig do
+        params(
+          manifest_files: T::Array[Dependabot::DependencyFile],
+          dependency_name: String,
+          source_path: T.nilable(String),
+          lockfile: Dependabot::DependencyFile,
+          sources_by_file: T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]]
+        ).returns(T::Boolean)
+      end
+      def self.workspace_checkout?(manifest_files, dependency_name, source_path, lockfile, sources_by_file)
+        normalised_name = NameNormaliser.normalise(dependency_name)
+        sources_for_name = manifest_files.filter_map do |file|
+          file_sources = sources_by_file[file]
+          source_for(file_sources, normalised_name) if file_sources
+        end
+        return false unless sources_for_name.any? do |source|
+          source_entries(source).any? { |entry| workspace_source?(entry["workspace"]) }
+        end
+        return true unless source_path
+
+        manifest_files.none? do |file|
+          file_sources = sources_by_file[file]
+          config = source_for(file_sources, normalised_name) if file_sources
+          path_source_matches?(file, config, source_path, lockfile)
+        end
+      end
+
+      sig do
+        params(sources: T::Hash[String, Object], name: String).returns(T.nilable(Object))
+      end
+      def self.source_for(sources, name)
+        sources.find { |source_name, _value| NameNormaliser.normalise(source_name) == name }&.last
+      end
+
+      sig do
+        params(source: Object, dependency: Dependabot::Python::FileParser::PepDependency)
+          .returns(T::Boolean)
+      end
+      def self.workspace_only_source_for?(source, dependency)
+        entries = T.let(source.is_a?(Array) ? source : [source], T::Array[Object])
+        matching_entries = entries.filter_map do |raw_entry|
+          next unless raw_entry.is_a?(Hash)
+
+          entry = T.let(raw_entry, T::Hash[String, Object])
+          next unless source_entry_matches_requirement?(entry, dependency)
+
+          entry
+        end
+        matching_entries.any? && matching_entries.all? { |entry| workspace_source?(entry["workspace"]) }
+      end
+
+      sig do
+        params(
+          entry: T::Hash[String, Object],
+          dependency: Dependabot::Python::FileParser::PepDependency
+        ).returns(T::Boolean)
+      end
+      def self.source_entry_matches_requirement?(entry, dependency)
+        return false if entry.key?("group") && !selector_matches?(entry["group"], dependency.dependency_group)
+        return false if entry.key?("extra") && !selector_matches?(entry["extra"], dependency.optional_dependency_group)
+
+        source_marker = entry["marker"]
+        requirement_marker = dependency.markers
+        return true unless entry.key?("marker")
+        return false unless source_marker.is_a?(String) && requirement_marker
+
+        marker_implies?(requirement_marker, source_marker)
+      end
+
+      sig { params(requirement_marker: String, source_marker: String).returns(T::Boolean) }
+      def self.marker_implies?(requirement_marker, source_marker)
+        return true if requirement_marker == source_marker
+        return false if [requirement_marker, source_marker].any? { |marker| marker.match?(/\bor\b|[()]/) }
+        return false if [requirement_marker, source_marker].any? do |marker|
+          marker.scan(/"[^"]*"/).any? { |value| value.is_a?(String) && value.match?(/\s+and\s+/) }
+        end
+
+        requirement_clauses = requirement_marker.split(/\s+and\s+/)
+        source_marker.split(/\s+and\s+/).all? { |clause| requirement_clauses.include?(clause) }
+      end
+
+      sig { params(source_selector: Object, requirement_group: T.nilable(String)).returns(T::Boolean) }
+      def self.selector_matches?(source_selector, requirement_group)
+        return false unless source_selector.is_a?(String) && requirement_group
+
+        NameNormaliser.normalise(source_selector) == NameNormaliser.normalise(requirement_group)
+      end
+
+      # The names sourced only from a workspace, either this one (`workspace = true`) or another one
+      # given by path. uv builds those from a checkout, never from an index. Where an index is also
+      # named, or every workspace entry is limited to a marker, extra or group, uv resolves from an
+      # index elsewhere, so there is still a release to update to and the name is left alone.
+      sig { params(sources: T::Hash[String, Object]).returns(T::Array[String]) }
+      def self.workspace_names(sources)
+        sources.filter_map do |name, config|
+          # uv accepts either a single source or a list of them, each with its own markers.
+          entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
+          hashes = entries.grep(Hash)
+          next unless hashes.length == entries.length
+          next unless hashes.all? { |entry| workspace_source?(T.cast(entry["workspace"], Object)) }
+
+          name if hashes.any? { |entry| SELECTOR_KEYS.none? { |key| entry.key?(key) } }
+        end
+      end
+
+      # The workspace-sourced names of a manifest the parser may not otherwise read, so one TomlRB
+      # rejects yields nothing rather than failing the job.
+      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
+      def self.workspace_names_for(file)
+        workspace_names(sources(file))
+      rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
+        []
+      end
+
+      # The names a manifest sources by path, under any marker. A checkout locked under one of these
+      # may be that path dependency, so it is still reported.
+      sig { params(file: Dependabot::DependencyFile).returns(T::Array[String]) }
+      def self.path_names_for(file)
+        sources(file).filter_map do |name, config|
+          entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
+          name if entries.any? { |entry| entry.is_a?(Hash) && entry.key?("path") }
+        end
+      rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
+        []
+      end
+
+      sig { params(value: Object).returns(T::Boolean) }
+      def self.workspace_source?(value)
+        value == true || (value.is_a?(String) && !value.empty?)
+      end
+
+      sig { params(config: Object).returns(T::Array[T::Hash[String, Object]]) }
+      def self.source_entries(config)
+        entries = T.let(config.is_a?(Array) ? config : [config], T::Array[Object])
+        entries.grep(Hash)
+      end
+
+      sig do
+        params(
+          file: Dependabot::DependencyFile,
+          config: T.nilable(Object),
+          source_path: String,
+          lockfile: Dependabot::DependencyFile
+        ).returns(T::Boolean)
+      end
+      def self.path_source_matches?(file, config, source_path, lockfile)
+        return false unless config
+
+        source_entries(config).any? do |entry|
+          path = entry["path"]
+          path.is_a?(String) &&
+            File.expand_path(path, File.dirname(file.name)) ==
+              File.expand_path(source_path, File.dirname(lockfile.name))
+        end
+      end
+
+      private_class_method(
+        :source_for,
+        :workspace_only_source_for?,
+        :source_entry_matches_requirement?,
+        :selector_matches?,
+        :source_entries,
+        :path_source_matches?
+      )
+
+      # The manifest's [tool.uv.sources] table, keyed by name as written.
+      sig do
+        params(
+          file: Dependabot::DependencyFile,
+          source_tables: T::Hash[Dependabot::DependencyFile, T::Hash[String, Object]]
+        ).returns(T::Hash[String, Object])
+      end
+      def self.cached_sources(file, source_tables)
+        source_tables[file] ||= sources(file)
+      end
+
+      sig { params(file: Dependabot::DependencyFile).returns(T::Hash[String, Object]) }
+      def self.sources(file)
+        table = T.let(T.cast(TomlRB.parse(T.must(file.content)), Object), Object)
+        %w(tool uv sources).each do |key|
+          return {} unless table.is_a?(Hash)
+
+          table = T.cast(table[key], Object)
+        end
+        return {} unless table.is_a?(Hash)
+
+        result = T.let({}, T::Hash[String, Object])
+        table.each do |raw_name, config|
+          name = T.cast(raw_name, Object)
+          result[name] = T.cast(config, Object) if name.is_a?(String)
+        end
+        canonicalize_source_markers(result)
+      end
+
+      sig { params(sources: T::Hash[String, Object]).returns(T::Hash[String, Object]) }
+      def self.canonicalize_source_markers(sources)
+        entries = sources.values.flat_map { |config| source_entries(config) }
+        markers = entries.filter_map do |entry|
+          marker = entry["marker"]
+          marker if marker.is_a?(String)
+        end
+        return sources if markers.empty?
+
+        normalized_markers = normalize_markers(markers)
+        marker_index = 0
+        entries.each do |entry|
+          next unless entry["marker"].is_a?(String)
+
+          entry["marker"] = T.must(normalized_markers[marker_index])
+          marker_index += 1
+        end
+        sources
+      end
+
+      sig { params(markers: T::Array[String]).returns(T::Array[String]) }
+      def self.normalize_markers(markers)
+        result = SharedHelpers.run_helper_subprocess(
+          command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
+          function: "normalize_markers",
+          args: [markers]
+        )
+        unless valid_marker_result?(result, markers.length)
+          raise TypeError, "Normalized uv source markers must be strings"
+        end
+
+        T.cast(result, T::Array[String])
+      end
+
+      sig { params(result: Object, marker_count: Integer).returns(T::Boolean) }
+      def self.valid_marker_result?(result, marker_count)
+        result.is_a?(Array) && result.length == marker_count && result.all?(String)
       end
 
       # The entries of `sources` this file can rewrite. Reporting a moved ref for one it cannot reach
