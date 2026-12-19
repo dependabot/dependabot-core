@@ -34,6 +34,7 @@ module Dependabot
         # See https://packaging.python.org/en/latest/tutorials/packaging-projects/#configuring-metadata
         PYTHON_PACKAGE_NAME_REGEX = /[A-Za-z0-9_\-]+/
         RESOLUTION_IMPOSSIBLE_ERROR = "ResolutionImpossible"
+        NO_STABLE_CONFIGURATION_ERROR = "No stable configuration of concrete packages could be found"
         ERROR_REGEX = /(?<=ERROR\:\W).*$/
 
         sig { returns(Dependabot::Dependency) }
@@ -167,7 +168,7 @@ module Dependabot
         # rubocop:disable Metrics/PerceivedComplexity
         sig { params(message: String).returns(T.nilable(String)) }
         def handle_pip_compile_errors(message) # rubocop:disable Metrics/MethodLength
-          if message.include?(RESOLUTION_IMPOSSIBLE_ERROR)
+          if message.include?(RESOLUTION_IMPOSSIBLE_ERROR) || message.include?(NO_STABLE_CONFIGURATION_ERROR)
             check_original_requirements_resolvable
             # If the original requirements are resolvable but we get an
             # incompatibility error after unlocking then it's likely to be
