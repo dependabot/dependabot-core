@@ -29,9 +29,41 @@ module Dependabot
           end
         end
 
+        # TomlRB.dump falls back to Ruby's Hash#inspect for inline tables inside
+        # arrays that also hold other types (e.g. Poetry's `include`), so those
+        # arrays are rendered as inline TOML here instead.
+        class InlineArray
+          extend T::Sig
+
+          sig { params(values: T::Array[Object]).void }
+          def initialize(values)
+            @values = values
+          end
+
+          sig { returns(String) }
+          def inspect
+            render(@values)
+          end
+
+          private
+
+          sig { params(value: Object).returns(String) }
+          def render(value)
+            case value
+            when Hash
+              pairs = value.map { |key, entry| "#{render(key.to_s)} = #{render(entry)}" }
+              "{#{pairs.join(', ')}}"
+            when Array
+              "[#{value.map { |entry| render(entry) }.join(', ')}]"
+            else
+              T.cast(TomlRB.dump({ "v" => value }), String).delete_prefix("v = ").chomp
+            end
+          end
+        end
+
         sig { returns(String) }
         def to_toml
-          T.cast(TomlRB.dump(@data), String)
+          T.cast(TomlRB.dump(wrap_mixed_arrays(@data)), String)
         end
 
         sig { returns(T::Array[AuthSource]) }
@@ -98,6 +130,22 @@ module Dependabot
         end
 
         private
+
+        sig { params(value: Object).returns(Object) }
+        def wrap_mixed_arrays(value)
+          case value
+          when Hash
+            value.transform_values { |entry| wrap_mixed_arrays(entry) }
+          when Array
+            if value.any?(Hash) && !value.all?(Hash)
+              InlineArray.new(value)
+            else
+              value.map { |entry| wrap_mixed_arrays(entry) }
+            end
+          else
+            value
+          end
+        end
 
         sig do
           params(
