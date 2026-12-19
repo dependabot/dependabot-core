@@ -6,18 +6,19 @@ require "sorbet-runtime"
 require "toml-rb"
 
 require "dependabot/errors"
+require "dependabot/python/interpreter_requirements"
 require "dependabot/shared_helpers"
 require "dependabot/uv/file_parser"
 require "dependabot/uv/requirements_file_matcher"
-require "dependabot/uv/requirement"
 
 module Dependabot
   module Uv
     class FileParser
       class PythonRequirementParser
         extend T::Sig
+        include Dependabot::Python::InterpreterRequirements
 
-        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        sig { override.returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :dependency_files
 
         sig { params(dependency_files: T::Array[Dependabot::DependencyFile]).void }
@@ -25,7 +26,7 @@ module Dependabot
           @dependency_files = dependency_files
         end
 
-        sig { returns(T::Array[String]) }
+        sig { override.returns(T::Array[String]) }
         def user_specified_requirements
           python_version = python_version_file_version
           numeric_python_version = python_version if python_version&.match?(/\A\d+(?:\.\d+)*\z/)
@@ -37,19 +38,6 @@ module Dependabot
             runtime_file_python_version,
             (python_version unless numeric_python_version)
           ].compact
-        end
-
-        # TODO: Add better Python version detection using dependency versions
-        # (e.g., Django 2.x implies Python 3)
-        sig { returns(T::Array[String]) }
-        def imputed_requirements
-          requirement_files.flat_map do |file|
-            T.must(file.content).lines
-             .select { |l| l.include?(";") && l.include?("python") }
-             .filter_map { |l| l.match(/python_version(?<req>.*?["'].*?['"])/) }
-             .map { |re| T.must(re.named_captures.fetch("req")).gsub(/['"]/, "") }
-             .select { |r| valid_requirement?(r) }
-          end
         end
 
         private
@@ -147,19 +135,6 @@ module Dependabot
           )
         end
 
-        sig { returns(T.class_of(Dependabot::Uv::Requirement)) }
-        def requirement_class
-          Dependabot::Uv::Requirement
-        end
-
-        sig { params(req_string: String).returns(T::Boolean) }
-        def valid_requirement?(req_string)
-          requirement_class.new(req_string)
-          true
-        rescue Gem::Requirement::BadRequirementError
-          false
-        end
-
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def pyproject
           dependency_files.find { |f| f.name == "pyproject.toml" }
@@ -173,11 +148,6 @@ module Dependabot
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def runtime_file
           dependency_files.find { |f| f.name.end_with?("runtime.txt") }
-        end
-
-        sig { returns(T::Array[Dependabot::DependencyFile]) }
-        def requirement_files
-          dependency_files.select { |f| f.name.end_with?(".txt") }
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
