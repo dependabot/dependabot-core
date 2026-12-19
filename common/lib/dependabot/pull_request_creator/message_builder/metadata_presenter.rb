@@ -26,6 +26,12 @@ module Dependabot
         sig { returns(T.nilable(String)) }
         attr_reader :github_redirection_service
 
+        # Default number of lines kept from release notes, changelogs, and upgrade guides
+        DEFAULT_LINE_LIMIT = 50
+
+        sig { returns(Integer) }
+        attr_reader :line_limit
+
         def_delegators :metadata_finder,
                        :attestation_changes,
                        :changelog_url,
@@ -46,7 +52,8 @@ module Dependabot
             source: Dependabot::Source,
             metadata_finder: Dependabot::MetadataFinders::Base,
             vulnerabilities_fixed: T.nilable(T::Array[T::Hash[String, String]]),
-            github_redirection_service: T.nilable(String)
+            github_redirection_service: T.nilable(String),
+            line_limit: Integer
           )
             .void
         end
@@ -55,13 +62,15 @@ module Dependabot
           source:,
           metadata_finder:,
           vulnerabilities_fixed:,
-          github_redirection_service:
+          github_redirection_service:,
+          line_limit: DEFAULT_LINE_LIMIT
         )
           @dependency = dependency
           @source = source
           @metadata_finder = metadata_finder
           @vulnerabilities_fixed = vulnerabilities_fixed
           @github_redirection_service = github_redirection_service
+          @line_limit = line_limit
         end
 
         sig { returns(String) }
@@ -291,7 +300,7 @@ module Dependabot
         end
 
         sig { params(text: String, limit: Integer).returns(String) }
-        def quote_and_truncate(text, limit: 50)
+        def quote_and_truncate(text, limit: line_limit)
           lines = text.split("\n")
           lines.first(limit).tap do |limited_lines|
             limited_lines.map! { |line| "> #{line}\n" }

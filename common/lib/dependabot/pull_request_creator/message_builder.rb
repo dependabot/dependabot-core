@@ -71,6 +71,10 @@ module Dependabot
 
       TRUNCATED_MSG = "...\n\n_Description has been truncated_"
 
+      # Line limits for release notes, changelogs, and upgrade guides, tried in order until the PR message fits
+      # within pr_message_max_length. If none fits, truncate_pr_message cuts the message at the maximum length.
+      METADATA_LINE_LIMITS = [50, 20, 10, 5, 0].freeze
+
       sig do
         params(
           source: Dependabot::Source,
@@ -139,12 +143,11 @@ module Dependabot
 
       sig { returns(String) }
       def pr_message
-        msg = "#{pr_notices}" \
-              "#{suffixed_pr_message_header}" \
-              "#{commit_message_intro}" \
-              "#{metadata_cascades}" \
-              "#{ignore_conditions_table}" \
-              "#{prefixed_pr_message_footer}"
+        msg = T.let("", String)
+        METADATA_LINE_LIMITS.each do |line_limit|
+          msg = build_pr_message(line_limit: line_limit)
+          break unless pr_message_too_long?(msg)
+        end
 
         truncate_pr_message(msg)
       rescue StandardError => e
@@ -161,6 +164,25 @@ module Dependabot
 
         message = unique_messages.join("\n\n")
         message.empty? ? nil : message
+      end
+
+      sig { params(line_limit: Integer).returns(String) }
+      def build_pr_message(line_limit:)
+        "#{pr_notices}" \
+          "#{suffixed_pr_message_header}" \
+          "#{commit_message_intro}" \
+          "#{metadata_cascades(line_limit: line_limit)}" \
+          "#{ignore_conditions_table}" \
+          "#{prefixed_pr_message_footer}"
+      end
+
+      # Whether the message exceeds pr_message_max_length, measured in pr_message_encoding when it's set
+      sig { params(msg: String).returns(T::Boolean) }
+      def pr_message_too_long?(msg)
+        return false if pr_message_max_length.nil?
+
+        msg = msg.dup.force_encoding(T.must(pr_message_encoding)) unless pr_message_encoding.nil?
+        msg.length > T.must(pr_message_max_length)
       end
 
       # Truncate PR message as determined by the pr_message_max_length and pr_message_encoding instance variables
@@ -775,9 +797,11 @@ module Dependabot
         "| #{row.join(' | ')} |"
       end
 
-      sig { returns(String) }
-      def metadata_cascades # rubocop:disable Metrics/PerceivedComplexity
-        return metadata_cascades_for_dep(T.must(dependencies.first)) if dependencies.one? && !dependency_group
+      sig { params(line_limit: Integer).returns(String) }
+      def metadata_cascades(line_limit: MetadataPresenter::DEFAULT_LINE_LIMIT) # rubocop:disable Metrics/PerceivedComplexity
+        if dependencies.one? && !dependency_group
+          return metadata_cascades_for_dep(T.must(dependencies.first), line_limit: line_limit)
+        end
 
         dependencies.map do |dep|
           msg = if dep.removed?
@@ -794,12 +818,12 @@ module Dependabot
             msg += " **This update includes security fixes.**"
           end
 
-          msg + metadata_cascades_for_dep(dep)
+          msg + metadata_cascades_for_dep(dep, line_limit: line_limit)
         end.join
       end
 
-      sig { params(dependency: Dependabot::Dependency).returns(String) }
-      def metadata_cascades_for_dep(dependency)
+      sig { params(dependency: Dependabot::Dependency, line_limit: Integer).returns(String) }
+      def metadata_cascades_for_dep(dependency, line_limit: MetadataPresenter::DEFAULT_LINE_LIMIT)
         return "" if dependency.removed?
 
         MetadataPresenter.new(
@@ -807,7 +831,8 @@ module Dependabot
           source: source,
           metadata_finder: metadata_finder(dependency),
           vulnerabilities_fixed: vulnerabilities_fixed[dependency.name],
-          github_redirection_service: github_redirection_service
+          github_redirection_service: github_redirection_service,
+          line_limit: line_limit
         ).to_s
       rescue StandardError => e
         suppress_error("metadata cascades for #{dependency.name}", e)

@@ -2996,6 +2996,87 @@ RSpec.describe Dependabot::PullRequestCreator::MessageBuilder do
     end
   end
 
+  describe "#pr_message when the release notes exceed pr_message_max_length" do
+    subject(:pr_message) { builder.pr_message }
+
+    let(:release_notes) { (1..100).map { |i| "- Release note line #{i}" }.join("\n") }
+    let(:metadata_finder_attributes) do
+      dependencies.to_h do |dep|
+        [
+          dep.name,
+          {
+            releases_url: "https://github.com/gocardless/#{dep.name}/releases",
+            releases_text: release_notes
+          }
+        ]
+      end
+    end
+
+    context "when shorter release notes fit" do
+      before do
+        builder.pr_message_max_length = builder.build_pr_message(line_limit: 20).length
+      end
+
+      it "keeps fewer release note lines instead of cutting off the description" do
+        expect(builder.build_pr_message(line_limit: 50).length).to be > builder.pr_message_max_length
+        expect(pr_message).to eq(builder.build_pr_message(line_limit: 20))
+        expect(pr_message).to include("Release note line 20")
+        expect(pr_message).not_to include("Release note line 21")
+        expect(pr_message).not_to include("_Description has been truncated_")
+      end
+    end
+
+    context "when the message includes several dependencies" do
+      let(:dependencies) { [dependency, other_dependency] }
+      let(:other_dependency) do
+        Dependabot::Dependency.new(
+          name: "statesman",
+          version: "1.6.0",
+          previous_version: "1.5.0",
+          package_manager: "dummy",
+          requirements:
+            [{ file: "Gemfile", requirement: "~> 1.6.0", groups: [], source: nil }],
+          previous_requirements:
+            [{ file: "Gemfile", requirement: "~> 1.5.0", groups: [], source: nil }]
+        )
+      end
+
+      before do
+        builder.pr_message_max_length = builder.build_pr_message(line_limit: 10).length
+      end
+
+      it "keeps release notes for every dependency" do
+        expect(pr_message).to eq(builder.build_pr_message(line_limit: 10))
+        expect(pr_message).to include("Updates `business`", "Updates `statesman`")
+        expect(pr_message.scan("Release note line 10").length).to eq(2)
+        expect(pr_message).not_to include("Release note line 11")
+      end
+    end
+
+    context "when even the shortest release notes don't fit" do
+      before { builder.pr_message_max_length = 100 }
+
+      it "truncates the description" do
+        expect(pr_message).not_to include("Release note line 1")
+        expect(pr_message).to end_with("_Description has been truncated_")
+      end
+    end
+
+    context "when the length is measured in another encoding" do
+      before do
+        builder.pr_message_encoding = Encoding::UTF_16
+        builder.pr_message_max_length =
+          builder.build_pr_message(line_limit: 20).dup.force_encoding(Encoding::UTF_16).length
+      end
+
+      it "measures the length in that encoding" do
+        expect(pr_message).to include("Release note line 20")
+        expect(pr_message).not_to include("Release note line 21")
+        expect(pr_message).not_to include("_Description has been truncated_")
+      end
+    end
+  end
+
   describe "#commit_message", :vcr do
     subject(:commit_message) { builder.commit_message }
 
