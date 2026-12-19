@@ -140,17 +140,18 @@ module Dependabot
           )
         end
 
-        sig { override.returns(T.nilable(String)) }
-        def cooldown_source_url
-          @git_helper.git_commit_checker.dependency_source_details&.url
-        end
-
-        sig { override.returns(T::Array[Dependabot::Credential]) }
-        def cooldown_credentials
-          @credentials
+        # Reuses the GitCommitChecker's lookup so GitHub Releases are fetched once.
+        sig { override.returns(Dependabot::GithubReleasesLookup) }
+        def github_releases_lookup
+          @git_helper.git_commit_checker.github_releases_lookup
         end
 
         private
+
+        sig { returns(T.nilable(String)) }
+        def source_url
+          @git_helper.git_commit_checker.dependency_source_details&.url
+        end
 
         sig { returns(T.nilable(Dependabot::GithubActions::Package::PackageDetailsFetcher)) }
         def package_details_fetcher
@@ -327,7 +328,7 @@ module Dependabot
         def resolve_commit_metadata_details
           # First, try GitHub Release published_at via Octokit
           tag_name = latest_version_tag&.tag
-          normalized_tag = tag_name ? normalize_tag_name(tag_name) : nil
+          normalized_tag = tag_name ? Dependabot::GitCommitChecker.normalize_tag_name(tag_name) : nil
           if normalized_tag
             release_date = github_release_published_at(normalized_tag)
             if release_date
@@ -346,7 +347,7 @@ module Dependabot
 
         sig { params(tag_name: T.nilable(String)).returns(T.nilable(String)) }
         def fetch_date_from_git(tag_name)
-          url = cooldown_source_url
+          url = source_url
           source = T.must(Source.from_url(url))
 
           SharedHelpers.in_a_temporary_directory(File.dirname(source.repo)) do |temp_dir|

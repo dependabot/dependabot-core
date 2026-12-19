@@ -773,4 +773,18 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker::LatestVersionFinder do
       end
     end
   end
+
+  describe "#github_releases_lookup" do
+    it "shares one GitHub releases fetch with the finder's GitCommitChecker" do
+      mock_client = instance_double(Octokit::Client, releases: [])
+      allow(Dependabot::Clients::GithubWithRetries).to receive(:for_source).and_return(mock_client)
+      git_commit_checker = finder.instance_variable_get(:@git_helper).git_commit_checker
+
+      finder.github_release_published_at("v1.0.0")
+      git_commit_checker.github_releases_lookup.releases
+
+      expect(finder.github_releases_lookup).to be(git_commit_checker.github_releases_lookup)
+      expect(Dependabot::Clients::GithubWithRetries).to have_received(:for_source).once
+    end
+  end
 end
