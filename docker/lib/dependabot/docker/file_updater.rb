@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require "dependabot/file_fetchers"
 require "dependabot/file_fetchers/base"
+require "dependabot/docker/global_arg_expansion"
 require "dependabot/shared/shared_file_updater"
 
 module Dependabot
@@ -27,6 +28,14 @@ module Dependabot
       sig { override.returns(Regexp) }
       def container_image_regex
         %r{^#{FROM_REGEX}\s+(docker\.io/)?}o
+      end
+
+      private
+
+      sig { override.params(file: Dependabot::DependencyFile, content: String).returns(String) }
+      def updated_image_declarations(file, content)
+        expansion = GlobalArgExpansion.new(content)
+        expansion.write_back(super(file, expansion.content))
       end
     end
   end
