@@ -79,6 +79,7 @@ module Dependabot
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_resolvable_version
         return if path_dependency?
+        return if !git_dependency? && !git_subdependency? && latest_version.nil?
 
         @latest_resolvable_version = T.let(
           @latest_resolvable_version ||
