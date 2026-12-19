@@ -1430,4 +1430,23 @@ RSpec.describe Dependabot::Docker::FileParser do
       end
     end
   end
+
+  describe "Kamal YAML parse" do
+    subject(:dependencies) { kamal_parser.parse }
+
+    let(:kamal_parser) { described_class.new(dependency_files: kamal_files, source: source) }
+    let(:kamal_files) do
+      %w(deploy.yml deploy.production.yml).map do |name|
+        Dependabot::DependencyFile.new(name: name, content: fixture("kamal", "yaml", name))
+      end
+    end
+
+    it "parses the accessory images and skips the untagged service image" do
+      expect(dependencies.map { |d| [d.name, d.version, d.requirements.first&.fetch(:file)] }).to contain_exactly(
+        ["postgres", "17.2", "deploy.yml"],
+        ["valkey-io/valkey", "8.0.1", "deploy.yml"],
+        ["cloudflare/cloudflared", "2024.12.2", "deploy.production.yml"]
+      )
+    end
+  end
 end
