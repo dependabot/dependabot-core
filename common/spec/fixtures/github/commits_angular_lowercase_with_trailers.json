@@ -1,0 +1,29 @@
+[
+  {
+    "sha": "8f1c2a7d9e0b4c3f5a6d7e8f9a0b1c2d3e4f5a6b",
+    "commit": {
+      "author": { "name": "Jane Doe", "email": "jane@example.com", "date": "2026-12-01T10:00:00Z" },
+      "committer": { "name": "Jane Doe", "email": "jane@example.com", "date": "2026-12-01T10:00:00Z" },
+      "message": "fix(api): retry the token refresh once\n\nThe first refresh can race the expiry.\n\nCo-authored-by: Sam Roe <sam@example.com>"
+    },
+    "author": { "login": "janedoe", "type": "User" }
+  },
+  {
+    "sha": "7e0b1f6c8d9a3b2e4f5c6d7e8f9a0b1c2d3e4f5a",
+    "commit": {
+      "author": { "name": "Sam Roe", "email": "sam@example.com", "date": "2026-11-30T10:00:00Z" },
+      "committer": { "name": "Sam Roe", "email": "sam@example.com", "date": "2026-11-30T10:00:00Z" },
+      "message": "feat(ui): add a retry button to the error banner\n\nSigned-off-by: Sam Roe <sam@example.com>"
+    },
+    "author": { "login": "samroe", "type": "User" }
+  },
+  {
+    "sha": "6d9a0e5b7c8f2a1d3e4b5c6d7e8f9a0b1c2d3e4f",
+    "commit": {
+      "author": { "name": "Jane Doe", "email": "jane@example.com", "date": "2026-11-29T10:00:00Z" },
+      "committer": { "name": "Jane Doe", "email": "jane@example.com", "date": "2026-11-29T10:00:00Z" },
+      "message": "chore(ci): cache the bundle between jobs\n\nReviewed-by: Sam Roe <sam@example.com>"
+    },
+    "author": { "login": "janedoe", "type": "User" }
+  }
+]
