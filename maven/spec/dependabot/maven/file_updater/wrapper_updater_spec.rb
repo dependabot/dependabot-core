@@ -369,21 +369,171 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
       context "when the version resolved from a private registry" do
         let(:resolved_source_url) { "https://repo.example.test/maven/releases" }
 
-        it "routes the native helper through the resolved registry base" do
+        let(:buildfile) do
+          make_file(
+            "pom.xml",
+            <<~XML
+              <project xmlns="http://maven.apache.org/POM/4.0.0">
+                <repositories>
+                  <repository>
+                    <id>project-dependencies</id>
+                    <url>file:///project/artifacts</url>
+                  </repository>
+                </repositories>
+                <pluginRepositories>
+                  <pluginRepository>
+                    <id>central</id>
+                    <url>file:///project/plugins</url>
+                  </pluginRepository>
+                </pluginRepositories>
+              </project>
+            XML
+          )
+        end
+        let(:dependency_files) { super() + [buildfile] }
+
+        context "with a Maven-compatible named entity in the POM" do
+          let(:buildfile) do
+            make_file(
+              "pom.xml",
+              <<~XML
+                <project xmlns="http://maven.apache.org/POM/4.0.0">
+                  <name>Project&nbsp;Name</name>
+                </project>
+              XML
+            )
+          end
+
+          it "runs wrapper generation without parsing or rewriting the project POM" do
+            expect(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper)
+            updater.update_files(buildfile)
+          end
+        end
+
+        it "passes the resolved registry to Maven without rewriting project repositories" do
+          captured_pom = nil
+          received = {}
+          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do |**kwargs|
+            received = kwargs
+            captured_pom = File.read("pom.xml")
+          end
+
+          updated_files = updater.update_files(buildfile)
+
+          expect(received[:registry_base]).to eq("https://repo.example.test/maven/releases")
+          expect(captured_pom).to eq(buildfile.content)
+          expect(updated_files.map(&:name)).not_to include("pom.xml")
+        end
+
+        context "with a registry replacing Central" do
+          let(:credentials) do
+            [Dependabot::Credential.new(
+              "type" => "maven_repository",
+              "url" => "https://replacement.example.test/maven/",
+              "replaces-base" => true
+            )]
+          end
+
+          context "when the project has a local repository with the central ID" do
+            let(:buildfile) do
+              make_file(
+                "pom.xml",
+                <<~XML
+                  <project xmlns="http://maven.apache.org/POM/4.0.0">
+                    <repositories>
+                      <repository><id>central</id><url>file:///project/artifacts</url></repository>
+                    </repositories>
+                    <pluginRepositories>
+                      <pluginRepository><id>central</id><url>file:///project/plugins</url></pluginRepository>
+                    </pluginRepositories>
+                  </project>
+                XML
+              )
+            end
+            let(:dependency_files) { super() + [buildfile] }
+
+            it "does not mirror the local central repositories" do
+              settings_xml = nil
+              allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper).and_call_original
+              allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |cmd, **_kwargs|
+                settings_xml = File.read(cmd[cmd.index("-s") + 1])
+                ""
+              end
+
+              updater.update_files(buildfile)
+
+              settings = Nokogiri::XML(settings_xml)
+              expect(settings.at_xpath("/settings/mirrors/mirror/mirrorOf").text)
+                .to eq("external:*,!dependabot-registry-1")
+              expect(buildfile.content).to include("<url>file:///project/artifacts</url>")
+              expect(buildfile.content).to include("<url>file:///project/plugins</url>")
+            end
+          end
+
+          it "passes the replacement separately from the resolved registry" do
+            received = {}
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+            updater.update_files(buildfile)
+
+            expect(received[:replacement_registry]).to eq("https://replacement.example.test/maven")
+            expect(received[:registry_base]).to eq("https://repo.example.test/maven/releases")
+          end
+        end
+
+        context "with a registry that does not replace Central" do
+          let(:credentials) do
+            [Dependabot::Credential.new(
+              "type" => "maven_repository",
+              "url" => "https://replacement.example.test/maven/",
+              "replaces-base" => false
+            )]
+          end
+
+          it "does not pass a replacement registry" do
+            received = {}
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+            updater.update_files(buildfile)
+
+            expect(received[:replacement_registry]).to be_nil
+          end
+        end
+
+        context "when a core extension is present in the dependency files" do
+          let(:extensions_file) do
+            make_file(
+              ".mvn/extensions.xml",
+              "<extensions><extension><groupId>private</groupId></extension></extensions>"
+            )
+          end
+          let(:dependency_files) { super() + [buildfile, extensions_file] }
+
+          it "preserves core extensions for Maven startup" do
+            extension_present_during_invocation = nil
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do
+              extension_present_during_invocation = File.exist?(".mvn/extensions.xml")
+            end
+            updater.update_files(buildfile)
+
+            expect(extension_present_during_invocation).to be(true)
+          end
+        end
+
+        it "does not set MVNW_REPOURL" do
           received = {}
           allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
           updater.update_files(buildfile)
 
-          expect(received[:registry_base]).to eq("https://repo.example.test/maven/releases")
           expect(received[:env]).not_to have_key("MVNW_REPOURL")
         end
 
         context "when the resolved base has a trailing slash" do
           let(:resolved_source_url) { "https://repo.example.test/maven/releases/" }
 
-          it "strips it so Maven builds a canonical base path without redirects" do
+          it "strips it before passing the registry to Maven" do
             received = {}
-            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do |**kwargs|
+              received = kwargs
+            end
             updater.update_files(buildfile)
 
             expect(received[:registry_base]).to eq("https://repo.example.test/maven/releases")
@@ -393,10 +543,13 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
 
       context "when the version resolved from Maven Central" do
         let(:resolved_source_url) { "https://repo.maven.apache.org/maven2" }
+        let(:dependency_files) { super() + [buildfile] }
 
-        it "passes the resolved registry base through unchanged" do
+        it "passes the resolved registry to Maven" do
           received = {}
-          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do |**kwargs|
+            received = kwargs
+          end
           updater.update_files(buildfile)
 
           expect(received[:registry_base]).to eq("https://repo.maven.apache.org/maven2")
@@ -404,9 +557,32 @@ RSpec.describe Dependabot::Maven::FileUpdater::WrapperUpdater do
       end
 
       context "without a resolved registry source_url" do
-        it "passes no registry base, leaving the Central default in place" do
+        let(:dependency_files) { super() + [buildfile] }
+
+        context "with a registry replacing Central" do
+          let(:credentials) do
+            [Dependabot::Credential.new(
+              "type" => "maven_repository",
+              "url" => "https://replacement.example.test/maven/",
+              "replaces-base" => true
+            )]
+          end
+
+          it "passes the replacement registry even without a resolved source" do
+            received = {}
+            allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+            updater.update_files(buildfile)
+
+            expect(received[:registry_base]).to be_nil
+            expect(received[:replacement_registry]).to eq("https://replacement.example.test/maven")
+          end
+        end
+
+        it "does not pass a resolved registry base" do
           received = {}
-          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) { |**kwargs| received = kwargs }
+          allow(Dependabot::Maven::NativeHelpers).to receive(:run_mvnw_wrapper) do |**kwargs|
+            received = kwargs
+          end
           updater.update_files(buildfile)
 
           expect(received[:registry_base]).to be_nil
