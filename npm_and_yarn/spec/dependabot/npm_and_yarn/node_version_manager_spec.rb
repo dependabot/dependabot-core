@@ -177,6 +177,20 @@ RSpec.describe Dependabot::NpmAndYarn::NodeVersionManager do
       .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, /Download failed/)
   end
 
+  it "keeps the default runtime when the release list cannot be downloaded" do
+    allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+      ["bash", "/opt/node-version-manager", "list"],
+      fingerprint: "nvm ls-remote"
+    ).and_raise(Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: "N/A", error_context: {}))
+    allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+      .and_return({ "invalidRequirement" => nil, "version" => nil })
+    allow(Dependabot.logger).to receive(:warn)
+
+    expect(described_class.new(["20.x"]).bin_directory).to be_nil
+    expect(Dependabot.logger).to have_received(:warn)
+      .with(%r{Could not list Node.js releases to satisfy 20.x: N/A})
+  end
+
   it "does not select a runtime satisfying only one of engines and devEngines" do
     expect { described_class.new(["18.x", "20.x"]).bin_directory }
       .to raise_error(Dependabot::ToolVersionNotSupported, /18.x AND 20.x/)
