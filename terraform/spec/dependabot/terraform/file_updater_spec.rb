@@ -1006,6 +1006,148 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           )
         end
       end
+
+      context "with a commented-out terraform block before the live block" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                # terraform { source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0" }
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates the live source without changing the commented-out block" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            '# terraform { source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0" }'
+          )
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
+          )
+        end
+      end
+
+      context "with a heredoc containing a terraform block before the live block" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                locals {
+                  example = <<-CONFIG
+                terraform { source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0" }
+                CONFIG
+                }
+
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates the live source without changing the heredoc" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            'terraform { source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0" }'
+          )
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
+          )
+        end
+      end
+
+      context "with a multiline block comment between the assignment and source" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  source = /* keep this
+                              comment */
+                    "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "preserves the comment and updates the source" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include("source = /* keep this")
+          expect(updated_file.content).to include("comment */")
+          expect(updated_file.content).to include(
+            '"tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
+          )
+        end
+      end
+
+      context "with an HCL-escaped query separator" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0\\u0026region=us"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "replaces only the version and preserves the escaped separator" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0\\u0026region=us"'
+          )
+        end
+      end
+
+      context "with an HCL-escaped version key" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?\\u0076ersion=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates the value for the decoded version key" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?\\u0076ersion=1.1.0"'
+          )
+        end
+      end
     end
 
     context "with a required provider" do
