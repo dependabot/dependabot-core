@@ -22,19 +22,22 @@ module Dependabot
             dependency: Dependabot::Dependency,
             credentials: T::Array[Dependabot::Credential],
             original_dependency_files: T::Array[Dependabot::DependencyFile],
-            prepared_dependency_files: T::Array[Dependabot::DependencyFile]
+            prepared_dependency_files: T::Array[Dependabot::DependencyFile],
+            transitive_requirement: T.nilable(String)
           ).void
         end
         def initialize(
           dependency:,
           credentials:,
           original_dependency_files:,
-          prepared_dependency_files:
+          prepared_dependency_files:,
+          transitive_requirement: nil
         )
           @dependency = dependency
           @original_dependency_files = original_dependency_files
           @prepared_dependency_files = prepared_dependency_files
           @credentials = credentials
+          @transitive_requirement = transitive_requirement
           @latest_resolvable_version = T.let(nil, T.nilable(T.any(Dependabot::Version, String, T::Boolean)))
         end
 
@@ -56,6 +59,9 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :prepared_dependency_files
+
+        sig { returns(T.nilable(String)) }
+        attr_reader :transitive_requirement
 
         sig { returns(T.nilable(T.any(Dependabot::Version, String, T::Boolean))) }
         def fetch_latest_resolvable_version
@@ -84,7 +90,12 @@ module Dependabot
               env: mix_env,
               command: "mix run #{elixir_helper_path}",
               function: "get_latest_resolvable_version",
-              args: [Dir.pwd, dependency.name, CredentialHelpers.hex_credentials(credentials)],
+              args: [
+                Dir.pwd,
+                dependency.name,
+                CredentialHelpers.hex_credentials(credentials),
+                transitive_requirement
+              ],
               stderr_to_stdout: true
             ),
             String

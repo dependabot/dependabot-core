@@ -44,7 +44,12 @@ module Dependabot
                   env: mix_env,
                   command: "mix run #{elixir_helper_path}",
                   function: "get_updated_lockfile",
-                  args: [Dir.pwd, dependency.name, CredentialHelpers.hex_credentials(credentials)]
+                  args: [
+                    Dir.pwd,
+                    dependency.name,
+                    CredentialHelpers.hex_credentials(credentials),
+                    transitive_requirement
+                  ]
                 )
               end
             end
@@ -72,6 +77,16 @@ module Dependabot
         def dependency
           # For now, we'll only ever be updating a single dep for Elixir
           T.must(dependencies.first)
+        end
+
+        # Transitive dependencies don't have a requirement in a mixfile that can
+        # be locked to the target version, so it's passed to the helper instead
+        sig { returns(T.nilable(String)) }
+        def transitive_requirement
+          return if dependency.requirements.any?
+          return unless Hex::Version.correct?(dependency.version)
+
+          "== #{dependency.version}"
         end
 
         sig { params(content: String).returns(String) }

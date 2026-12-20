@@ -55,17 +55,20 @@ defmodule DependencyHelper do
 
   defp run(%{
          "function" => "get_latest_resolvable_version",
-         "args" => [dir, dependency_name, credentials]
+         "args" => [dir, dependency_name, credentials, transitive_requirement]
        }) do
     set_credentials(credentials)
 
-    run_script("check_update.exs", dir, [dependency_name])
+    run_script("check_update.exs", dir, [dependency_name | List.wrap(transitive_requirement)])
   end
 
-  defp run(%{"function" => "get_updated_lockfile", "args" => [dir, dependency_name, credentials]}) do
+  defp run(%{
+         "function" => "get_updated_lockfile",
+         "args" => [dir, dependency_name, credentials, transitive_requirement]
+       }) do
     set_credentials(credentials)
 
-    run_script("do_update.exs", dir, [dependency_name])
+    run_script("do_update.exs", dir, [dependency_name | List.wrap(transitive_requirement)])
   end
 
   defp run_script(script, dir, args \\ []) do

@@ -3,17 +3,14 @@
 :logger.add_handler(:to_stderr, :logger_std_h, %{config: %{type: :standard_error}})
 
 defmodule UpdateChecker do
-  def run(dependency_name) do
+  def run(dependency_name, transitive_requirement) do
     # This is necessary because we can't specify :extra_applications to have :hex in other mixfiles.
     Mix.ensure_application!(:hex)
 
-    # Mix only knows about transitive dependencies once their parents are
-    # fetched, so only name declared ones. Removing a dependency from the
-    # lock is enough for Hex to unlock it.
-    names = if declared?(dependency_name), do: [dependency_name], else: []
+    if transitive_requirement, do: declare(dependency_name, transitive_requirement)
 
     # Update the lockfile in a session that we can time out
-    task = Task.async(fn -> do_resolution(dependency_name, names) end)
+    task = Task.async(fn -> do_resolution(dependency_name) end)
 
     case Task.yield(task, 30000) || Task.shutdown(task) do
       {:ok, {:ok, :resolution_successful}} ->
@@ -40,13 +37,13 @@ defmodule UpdateChecker do
     end
   end
 
-  defp do_resolution(dependency_name, names) do
+  defp do_resolution(dependency_name) do
     # Fetch dependencies that needs updating
     {dependency_lock, rest_lock} =
       Map.split(Mix.Dep.Lock.read(), [String.to_atom(dependency_name)])
 
     try do
-      Mix.Dep.Fetcher.by_name(names, dependency_lock, rest_lock, [])
+      Mix.Dep.Fetcher.by_name([dependency_name], dependency_lock, rest_lock, [])
 
       {:ok, :resolution_successful}
     rescue
@@ -54,18 +51,22 @@ defmodule UpdateChecker do
     end
   end
 
-  defp declared?(dependency_name) do
-    Enum.any?(Mix.Dep.Converger.converge(), &(Atom.to_string(&1.app) == dependency_name))
-  rescue
-    # Leave it to the resolution to report the error
-    _error -> true
+  # Mix only knows about transitive dependencies once their parents are fetched,
+  # and they have no requirement in a mixfile to limit the version. Declare them
+  # in the loaded project, so Hex applies the requirement when resolving.
+  defp declare(dependency_name, requirement) do
+    app = String.to_atom(dependency_name)
+    %{name: package, repo: repo} = Hex.Utils.lock(Mix.Dep.Lock.read()[app])
+    deps = Mix.Project.config()[:deps] || []
+
+    Mix.ProjectStack.merge_config(deps: deps ++ [{app, requirement, hex: package, repo: repo}])
   end
 end
 
-[dependency_name] = System.argv()
+[dependency_name | transitive_requirement] = System.argv()
 
 result =
-  case UpdateChecker.run(dependency_name) do
+  case UpdateChecker.run(dependency_name, List.first(transitive_requirement)) do
     {:ok, version} ->
       {:ok, version}
 

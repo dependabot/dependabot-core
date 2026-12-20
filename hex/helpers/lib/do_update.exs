@@ -5,20 +5,24 @@
 # This is necessary because we can't specify :extra_applications to have :hex in other mixfiles.
 Mix.ensure_application!(:hex)
 
-dependency =
-  System.argv()
-  |> List.first()
-  |> String.to_atom()
+[dependency_name | transitive_requirement] = System.argv()
+dependency = String.to_atom(dependency_name)
 
 # Mix only knows about transitive dependencies once their parents are fetched,
-# so only name declared ones. Removing a dependency from the lock is enough
-# for Hex to unlock it.
-declared? = Enum.any?(Mix.Dep.Converger.converge(), &(&1.app == dependency))
-names = if declared?, do: [dependency], else: []
+# and they have no requirement in a mixfile to limit the version. Declare them
+# in the loaded project, so Hex applies the requirement when resolving.
+with [requirement] <- transitive_requirement do
+  %{name: package, repo: repo} = Hex.Utils.lock(Mix.Dep.Lock.read()[dependency])
+  deps = Mix.Project.config()[:deps] || []
+
+  Mix.ProjectStack.merge_config(
+    deps: deps ++ [{dependency, requirement, hex: package, repo: repo}]
+  )
+end
 
 # Fetch dependencies that needs updating
 {dependency_lock, rest_lock} = Map.split(Mix.Dep.Lock.read(), [dependency])
-Mix.Dep.Fetcher.by_name(names, dependency_lock, rest_lock, [])
+Mix.Dep.Fetcher.by_name([dependency], dependency_lock, rest_lock, [])
 
 args = [
   "deps.get",
