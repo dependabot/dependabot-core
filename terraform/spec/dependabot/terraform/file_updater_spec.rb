@@ -1014,6 +1014,35 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         end
       end
 
+      context "with a source-like value in a quoted terraform attribute" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  required_version = "{ source = \\"tfr://registry.example.com/namespace/module/provider?version=9.9.9\\" }"
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates only the source attribute" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            'required_version = "{ source = \\"tfr://registry.example.com/namespace/module/provider?version=9.9.9\\" }"'
+          )
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
+          )
+        end
+      end
+
       context "with a comment between the assignment and source" do
         let(:project_name) { "terragrunt_tfr_assignment_comment" }
         let(:repo_contents_path) { nil }

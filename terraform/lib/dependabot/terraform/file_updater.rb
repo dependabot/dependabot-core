@@ -208,7 +208,7 @@ module Dependabot
           code_block = T.must(code_content[range])
           structural_block = T.must(structural_content[range])
           source_match = regexp_matches(code_block, source_pattern).find do |match|
-            direct_terraform_attribute?(structural_block, match.begin(:address))
+            direct_terraform_attribute?(structural_block, match.begin(:source))
           end
           return [range, source_match] if source_match
         end
@@ -218,6 +218,8 @@ module Dependabot
 
       sig { params(structural_block: String, source_offset: Integer).returns(T::Boolean) }
       def direct_terraform_attribute?(structural_block, source_offset)
+        return false unless T.must(structural_block[source_offset]) == "s"
+
         preceding_content = T.must(structural_block[0...source_offset])
         preceding_content.count("{") - preceding_content.count("}") == 1
       end
@@ -513,7 +515,7 @@ module Dependabot
           end
 
         %r{
-            (?:^[ \t]*|\{[ \t]*)source[\t\r\n ]*=[\t\r\n ]*
+            (?:^[ \t]*|\{[ \t]*)(?<source>source)[\t\r\n ]*=[\t\r\n ]*
           (?<quote>["'])
           (?<address>tfr://#{hostname_pattern}/#{Regexp.escape(module_identifier)}
             (?://[^?"']*)?)
