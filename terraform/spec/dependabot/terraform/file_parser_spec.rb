@@ -934,7 +934,11 @@ RSpec.describe Dependabot::Terraform::FileParser do
           [
             Dependabot::DependencyFile.new(
               name: "terragrunt.hcl",
-              content: 'terraform { source = "tfr://http-registry.example.com/namespace/module/provider?version=1.0.0" }'
+              content: <<~HCL
+                terraform {
+                  source = "tfr://http-registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
             )
           ]
         end
