@@ -208,7 +208,7 @@ module Dependabot
           code_block = T.must(code_content[range])
           structural_block = T.must(structural_content[range])
           source_match = regexp_matches(code_block, source_pattern).find do |match|
-            direct_terraform_attribute?(structural_block, match.begin(0))
+            direct_terraform_attribute?(structural_block, match.begin(:address))
           end
           return [range, source_match] if source_match
         end
