@@ -485,8 +485,8 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
                 Dependabot::GitTagWithDetail.new(tag: "v1.1.0", release_date: "2019-07-20T00:00:00+00:00")
               ],
               local_tags_for_allowed_versions: [
-                { tag: "v1.0.1", version: Dependabot::GithubActions::Version.new("1.0.1") },
-                { tag: "v1.1.0", version: Dependabot::GithubActions::Version.new("1.1.0") }
+                Dependabot::GitTagDetails.new(tag: "v1.0.1", version: Dependabot::GithubActions::Version.new("1.0.1")),
+                Dependabot::GitTagDetails.new(tag: "v1.1.0", version: Dependabot::GithubActions::Version.new("1.1.0"))
               ]
             )
             instance
@@ -631,7 +631,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         allow(Dir).to receive(:chdir).and_yield
 
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-          .with(%r{git clone --no-recurse-submodules https://github\.com/actions/setup-node},
+          .with(%r{git clone --no-checkout --filter=tree:0 --no-recurse-submodules https://github\.com/actions/setup-node},
                 any_args)
           .and_return("")
       end
@@ -833,7 +833,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
     context "when latest version tag exists and current SHA is not tag-resolvable" do
       let(:latest_version_tag) do
-        { tag: "v2.7.0", commit_sha: "ee0669bd1cc54295c223e0bb666b733df41de1c5" }
+        Dependabot::GitTagDetails.new(tag: "v2.7.0", commit_sha: "ee0669bd1cc54295c223e0bb666b733df41de1c5")
       end
       let(:latest_release_version) { "cooldown-filtered-sha" }
 
@@ -919,7 +919,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         allow(Dir).to receive(:chdir).and_yield
 
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-          .with(%r{git clone --no-recurse-submodules https://github\.com/actions/setup-node},
+          .with(%r{git clone --no-checkout --filter=tree:0 --no-recurse-submodules https://github\.com/actions/setup-node},
                 any_args)
           .and_return("")
 
@@ -953,7 +953,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         allow(Dir).to receive(:chdir).and_yield
 
         allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
-          .with(%r{git clone --no-recurse-submodules https://github\.com/actions/setup-node},
+          .with(%r{git clone --no-checkout --filter=tree:0 --no-recurse-submodules https://github\.com/actions/setup-node},
                 any_args)
           .and_return("")
 
@@ -979,7 +979,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         allow(checker.send(:latest_version_finder)).to receive(:latest_release_version).and_return(nil)
 
         allow(Dependabot::CommandHelpers).to receive(:capture3_with_timeout)
-          .with(array_including(%r{\Agit clone --no-recurse-submodules https://github\.com/actions/setup-node }),
+          .with(array_including(%r{\Agit clone .*https://github\.com/actions/setup-node }),
                 any_args)
           .and_return(
             [
@@ -1469,7 +1469,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         finder = checker.send(:latest_version_finder)
         allow(finder).to receive(:select_version_tags_in_cooldown_period) do |tags_with_dates|
           tags_with_dates.filter_map do |tag|
-            tag_name = tag.is_a?(Hash) ? tag.fetch(:tag) : tag.tag
+            tag_name = tag.tag
             tag_name if tag_name.start_with?("v3")
           end
         end
@@ -1503,7 +1503,7 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
         finder = checker.send(:latest_version_finder)
         allow(finder).to receive(:select_version_tags_in_cooldown_period) do |tags_with_dates|
           tags_with_dates.filter_map do |tag|
-            tag_name = tag.is_a?(Hash) ? tag.fetch(:tag) : tag.tag
+            tag_name = tag.tag
             tag_name if tag_name.start_with?("v3")
           end
         end
@@ -1612,6 +1612,87 @@ RSpec.describe Dependabot::GithubActions::UpdateChecker do
 
       it "updates all source refs to the target ref" do
         expect(updated_requirements).to eq(expected_requirements)
+      end
+    end
+
+    context "when the selected release is older than a floating version ref" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+      let(:ignored_versions) { [">= 3"] }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "2.7.0",
+          package_manager: "github_actions",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "actions/checkout@v3" },
+            source: {
+              type: "git",
+              url: "https://github.com/actions/checkout",
+              ref: "v3",
+              branch: nil
+            }
+          }, {
+            requirement: nil,
+            groups: [],
+            file: ".github/workflows/workflow.yml",
+            metadata: { declaration_string: "actions/checkout@ee0669bd1cc54295c223e0bb666b733df41de1c5" },
+            source: {
+              type: "git",
+              url: "https://github.com/actions/checkout",
+              ref: "ee0669bd1cc54295c223e0bb666b733df41de1c5",
+              branch: nil
+            }
+          }]
+        )
+      end
+
+      it "keeps the floating ref instead of downgrading it" do
+        expect(updated_requirements.first.dig(:source, :ref)).to eq("v3")
+      end
+    end
+
+    context "with mixed-precision refs where the selected floating tag is newer" do
+      let(:dependency_name) { "actions/checkout" }
+      let(:upload_pack_fixture) { "checkout" }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "2",
+          package_manager: "github_actions",
+          requirements: %w(v2 v3.4.0).map do |ref|
+            {
+              requirement: nil,
+              groups: [],
+              file: ".github/workflows/workflow.yml",
+              metadata: { declaration_string: "actions/checkout@#{ref}" },
+              source: {
+                type: "git",
+                url: "https://github.com/actions/checkout",
+                ref: ref,
+                branch: nil
+              }
+            }
+          end
+        )
+      end
+
+      it "upgrades the more precise ref to the floating tag" do
+        expect(updated_requirements.map { |req| req.dig(:source, :ref) }).to eq(%w(v3 v3))
+      end
+
+      context "when pinning to SHA" do
+        let(:options) { { github_actions_pin_to_sha: true } }
+
+        it "pins the more precise ref to the floating tag's commit" do
+          expect(updated_requirements.last.dig(:source, :ref))
+            .to eq("8e5e7e5ab8b370d6c329ec480221332ada57f0ab")
+        end
       end
     end
 

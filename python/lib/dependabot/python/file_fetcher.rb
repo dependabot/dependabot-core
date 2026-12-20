@@ -211,18 +211,9 @@ module Dependabot
       def poetry_path_dependencies
         return [] unless pyproject
 
-        paths = []
-        Dependabot::Python::FileParser::PyprojectFilesParser::POETRY_DEPENDENCY_TYPES.each do |dep_type|
-          next unless parsed_pyproject.dig("tool", "poetry", dep_type)
-
-          parsed_pyproject.dig("tool", "poetry", dep_type).each do |_, req|
-            next unless req.is_a?(Hash) && req["path"]
-
-            paths << req["path"]
-          end
+        FileParser::PyprojectFilesParser::POETRY_DEPENDENCY_TYPES.flat_map do |dep_type|
+          parsed_pyproject.poetry_dependency_paths(dep_type)
         end
-
-        paths
       end
 
       sig { returns(Dependabot::Python::PipCompileFileMatcher) }

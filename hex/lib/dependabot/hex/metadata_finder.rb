@@ -1,23 +1,17 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "excon"
 require "dependabot/metadata_finders"
 require "dependabot/metadata_finders/base"
 require "dependabot/registry_client"
+require "dependabot/hex/package/registry_document"
 require "sorbet-runtime"
 
 module Dependabot
   module Hex
     class MetadataFinder < Dependabot::MetadataFinders::Base
       extend T::Sig
-
-      SOURCE_KEYS = %w(
-        GitHub Github github
-        GitLab Gitlab gitlab
-        BitBucket Bitbucket bitbucket
-        Source source
-      ).freeze
 
       private
 
@@ -37,27 +31,21 @@ module Dependabot
 
       sig { returns(T.nilable(Dependabot::Source)) }
       def find_source_from_hex_listing
-        potential_source_urls =
-          SOURCE_KEYS
-          .filter_map { |key| T.must(hex_listing).dig("meta", "links", key) }
+        response = Dependabot::RegistryClient.get(
+          url: "https://hex.pm/api/packages/#{dependency.metadata[:hex_package] || dependency.name}"
+        )
+        document = Package::RegistryDocument.from_json(response.body, package_name: dependency.name)
+        document.each_source_url do |url|
+          source = Source.from_url(url)
+          return source if source
+        end
 
-        source_url = potential_source_urls.find { |url| Source.from_url(url) }
-        Source.from_url(source_url)
+        nil
       end
 
       sig { returns(T.nilable(Dependabot::Source)) }
       def find_source_from_git_url
         Source.from_url(dependency.source_string("url", allowed_types: ["git"]))
-      end
-
-      sig { returns(T.nilable(T::Hash[String, T.untyped])) }
-      def hex_listing
-        return @hex_listing unless @hex_listing.nil?
-
-        response = Dependabot::RegistryClient.get(
-          url: "https://hex.pm/api/packages/#{dependency.metadata[:hex_package] || dependency.name}"
-        )
-        @hex_listing = T.let(JSON.parse(response.body), T.nilable(T::Hash[String, T.untyped]))
       end
     end
   end

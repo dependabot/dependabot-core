@@ -418,7 +418,7 @@ module Dependabot
     def allowed_versions(local_tags, filter_by_prefix: true)
       tags =
         local_tags
-        .select { |t| version_tag?(t.name) && (filter_by_prefix ? matches_existing_prefix?(t.name) : true) }
+        .select { |t| parsable_version_tag?(t.name) && (filter_by_prefix ? matches_existing_prefix?(t.name) : true) }
       filtered = tags
                  .reject { |t| tag_included_in_ignore_requirements?(t) }
       if @raise_on_ignored && filter_lower_versions(filtered).empty? && filter_lower_versions(tags).any?
@@ -594,6 +594,14 @@ module Dependabot
       tag.match?(VERSION_REGEX)
     end
 
+    # A tag can match VERSION_REGEX and still be rejected by the ecosystem's version class
+    # (e.g. `v1.2.2-python38` is not a valid PEP 440 version). Parsing such a tag raises,
+    # which would abort the update for the whole dependency, so treat it as a non-version tag.
+    sig { params(tag: String).returns(T::Boolean) }
+    def parsable_version_tag?(tag)
+      version_tag?(tag) && version_class.correct?(scan_version(tag))
+    end
+
     sig { params(tag: String).returns(T::Boolean) }
     def matches_existing_prefix?(tag)
       return true unless ref_or_branch
@@ -648,22 +656,23 @@ module Dependabot
 
     sig { returns(T.nilable(String)) }
     def listing_source_url
-      @listing_source_url ||= T.let(
-        begin
-          # Remove the git source, so the metadata finder looks on the
-          # registry
-          candidate_dep = Dependency.new(
-            name: dependency.name,
-            version: dependency.version,
-            requirements: [],
-            package_manager: dependency.package_manager
-          )
+      # Use defined? rather than ||= so a nil result (package not on the
+      # registry) is cached too; this is called once per tag.
+      return @listing_source_url if defined?(@listing_source_url)
 
-          MetadataFinders
-            .for_package_manager(dependency.package_manager)
-            .new(dependency: candidate_dep, credentials: credentials)
-            .source_url
-        end,
+      # Remove the git source, so the metadata finder looks on the registry
+      candidate_dep = Dependency.new(
+        name: dependency.name,
+        version: dependency.version,
+        requirements: [],
+        package_manager: dependency.package_manager
+      )
+
+      @listing_source_url = T.let(
+        MetadataFinders
+          .for_package_manager(dependency.package_manager)
+          .new(dependency: candidate_dep, credentials: credentials)
+          .source_url,
         T.nilable(String)
       )
     end

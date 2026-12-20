@@ -1,0 +1,23 @@
+{
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "app",
+      "dependencies": {
+        "remote": "file:../remote",
+      },
+    },
+    "packages/web": {
+      "name": "web",
+      "version": "0.0.1",
+    },
+  },
+  "packages": {
+    "etag": ["etag@1.0.1", "", {}, "sha512-UT24BZefQnjqe7po1hLOvkRz16uzIRkfFhtNfcj0mKc3PBakEv9eS7Ms68d5ueHygFtxftF9gzFiiay0eZJrOQ=="],
+
+    "remote": ["remote@file:../remote", { "dependencies": { "etag": "^1.0.0" } }],
+
+    "web": ["web@workspace:packages/web"],
+  }
+}

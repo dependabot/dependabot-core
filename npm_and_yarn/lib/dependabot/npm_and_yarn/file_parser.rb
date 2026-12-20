@@ -5,6 +5,7 @@
 
 require "cgi/escape"
 require "dependabot/dependency"
+require "dependabot/package/npm_git_requirement"
 require "dependabot/package/npm_lockfile_details"
 require "dependabot/package/npm_package_json"
 require "dependabot/file_parsers"
@@ -29,49 +30,34 @@ module Dependabot
       require "dependabot/file_parsers/base/dependency_set"
       require_relative "file_parser/lockfile_parser"
 
-      DEPENDENCY_TYPES = %w(dependencies devDependencies optionalDependencies).freeze
-      GIT_URL_REGEX = %r{
-        (?<git_prefix>^|^git.*?|^github:|^bitbucket:|^gitlab:|github\.com/)
-        (?<username>[a-z0-9-]+)/
-        (?<repo>[a-z0-9_.-]+)
-        (
-          (?:\#semver:(?<semver>.+))|
-          (?:\#(?=[\^~=<>*])(?<semver>.+))|
-          (?:\#(?<ref>.+))
-        )?$
-      }ix
+      DEPENDENCY_TYPES = Dependabot::Package::NpmPackageJson::DEPENDENCY_TYPES
+      GitRequirement = Dependabot::Package::NpmGitRequirement
+      GIT_URL_REGEX = GitRequirement::GIT_URL_REGEX
 
       sig do
         params(
-          json: T::Hash[String, T.untyped],
-          _block: T.proc.params(arg0: String, arg1: String, arg2: String).void
+          json: Dependabot::Package::NpmPackageJson::ObjectHash,
+          block: T.proc.params(name: String, requirement: Object, type: String).void
         )
           .void
       end
-      def self.each_dependency(json, &_block)
-        DEPENDENCY_TYPES.each do |type|
-          deps = json[type] || {}
-          deps.each do |name, requirement|
-            yield(name, requirement, type)
-          end
-        end
+      def self.each_dependency(json, &block)
+        Dependabot::Package::NpmPackageJson.each_raw_dependency(json, &block)
       end
 
       sig { override.returns(T::Array[Dependency]) }
-      def parse # rubocop:disable Metrics/PerceivedComplexity
+      def parse
+        Helpers.dependency_files = dependency_files
+        locked = lockfile_dependencies
         dependency_set = DependencySet.new
         dependency_set += manifest_dependencies
-        dependency_set += lockfile_dependencies
+        dependency_set += locked
         dependency_set += workspace_catalog_dependencies if pnpm_workspace_yml
 
         dependencies = Helpers.dependencies_with_all_versions_metadata(dependency_set)
 
-        dependencies.reject do |dep|
+        dependencies.filter_map { |dep| without_support_file_requirements(dep, locked) }.reject do |dep|
           reqs = dep.requirements
-
-          # Ignore dependencies defined in support files, since we don't want PRs for those
-          support_reqs = reqs.select { |r| support_package_files.any? { |f| f.name == r.file } }
-          next true if support_reqs.any?
 
           # TODO: Currently, Dependabot can't handle dependencies that have both
           # a git source *and* a non-git source. Fix that!
@@ -85,6 +71,7 @@ module Dependabot
 
       sig { returns(Ecosystem) }
       def ecosystem
+        Helpers.dependency_files = dependency_files
         @ecosystem ||= T.let(
           begin
             package_manager = package_manager_helper.package_manager
@@ -312,12 +299,11 @@ module Dependabot
           requirement: requirement,
           manifest_name: file.name
         )
-        version = version_for(requirement, lockfile_details)
+        git = GitRequirement.parse(requirement)
+        version = version_for(requirement, lockfile_details, git)
         converted_version = T.let(
-          if version.nil?
-            nil
-          elsif version.is_a?(String)
-            version
+          case version
+          when nil, String then version
           else
             Dependabot::Version.new(version)
           end,
@@ -325,7 +311,7 @@ module Dependabot
         )
 
         return if lockfile_details && !version
-        return if ignore_requirement?(requirement)
+        return if ignore_requirement?(requirement, git)
         return if workspace_package_name?(name, file)
 
         # TODO: Handle aliased packages:
@@ -340,10 +326,10 @@ module Dependabot
           version: converted_version,
           package_manager: ECOSYSTEM,
           requirements: [{
-            requirement: requirement_for(requirement),
+            requirement: git ? git.semver : requirement,
             file: file.name,
             groups: [type],
-            source: source_for(name, requirement, lockfile_details)
+            source: git ? git.source : registry_source_for(name, requirement, lockfile_details)
           }]
         )
       end
@@ -358,10 +344,10 @@ module Dependabot
         )
       end
 
-      sig { params(requirement: String).returns(T::Boolean) }
-      def ignore_requirement?(requirement)
+      sig { params(requirement: String, git: T.nilable(GitRequirement)).returns(T::Boolean) }
+      def ignore_requirement?(requirement, git)
         return true if local_path?(requirement)
-        return true if non_git_url?(requirement)
+        return true if requirement.include?("://") && !git
 
         # TODO: Handle aliased packages:
         # https://github.com/dependabot/dependabot-core/pull/1115
@@ -378,23 +364,6 @@ module Dependabot
         requirement.start_with?("#{NpmPackageManager::NAME}:")
       end
 
-      sig { params(requirement: String).returns(T::Boolean) }
-      def non_git_url?(requirement)
-        requirement.include?("://") && !git_url?(requirement)
-      end
-
-      sig { params(requirement: String).returns(T::Boolean) }
-      def git_url?(requirement)
-        requirement.match?(GIT_URL_REGEX)
-      end
-
-      sig { params(requirement: String).returns(T::Boolean) }
-      def git_url_with_semver?(requirement)
-        return false unless git_url?(requirement)
-
-        !T.must(requirement.match(GIT_URL_REGEX)).named_captures.fetch("semver").nil?
-      end
-
       sig { params(name: String).returns(T::Boolean) }
       def aliased_package_name?(name)
         name.include?("@#{NpmPackageManager::NAME}:")
@@ -403,6 +372,11 @@ module Dependabot
       sig { returns(T::Boolean) }
       def dealias_packages?
         options.fetch(:dealias_packages, false) ? true : false
+      end
+
+      sig { returns(T::Boolean) }
+      def prefer_lockfile_versions_for_git?
+        options.fetch(:prefer_lockfile_versions_for_git, false) ? true : false
       end
 
       # Resolves an aliased manifest entry to its real package name and requirement.
@@ -488,18 +462,23 @@ module Dependabot
       end
 
       sig do
-        params(requirement: String, lockfile_details: T.nilable(Dependabot::Package::NpmLockfileDetails))
-          .returns(T.nilable(T.any(String, Integer, Gem::Version)))
+        params(
+          requirement: String,
+          lockfile_details: T.nilable(Dependabot::Package::NpmLockfileDetails),
+          git: T.nilable(GitRequirement)
+        ).returns(T.nilable(T.any(String, Integer, Gem::Version)))
       end
-      def version_for(requirement, lockfile_details)
-        if git_url_with_semver?(requirement)
-          semver_version = lockfile_version_for(lockfile_details)
-          return semver_version if semver_version
+      def version_for(requirement, lockfile_details, git)
+        if git
+          if git.semver || prefer_lockfile_versions_for_git?
+            semver_version = lockfile_version_for(lockfile_details)
+            return semver_version if semver_version
+          end
 
-          git_revision = git_revision_for(lockfile_details)
-          version_from_git_revision(requirement, git_revision) || git_revision
-        elsif git_url?(requirement)
-          git_revision_for(lockfile_details)
+          revision = git_revision_for(lockfile_details)
+          return revision unless git.semver
+
+          version_from_git_revision(git.url, revision) || revision
         elsif lockfile_details
           lockfile_version_for(lockfile_details)
         else
@@ -528,11 +507,11 @@ module Dependabot
         string.match?(/^[0-9a-f]{40}$/)
       end
 
-      sig { params(requirement: String, git_revision: T.nilable(String)).returns(T.nilable(String)) }
-      def version_from_git_revision(requirement, git_revision)
+      sig { params(url: String, git_revision: T.nilable(String)).returns(T.nilable(String)) }
+      def version_from_git_revision(url, git_revision)
         tags =
           Dependabot::GitMetadataFetcher.new(
-            url: git_source_for(requirement).fetch(:url),
+            url: url,
             credentials: credentials
           ).tags
                                         .select { |t| [t.commit_sha, t.tag_sha].include?(git_revision) }
@@ -577,10 +556,9 @@ module Dependabot
 
       sig do
         params(name: String, requirement: String, lockfile_details: T.nilable(Dependabot::Package::NpmLockfileDetails))
-          .returns(T.nilable(T::Hash[Symbol, T.untyped]))
+          .returns(T.nilable(T::Hash[Symbol, T.nilable(String)]))
       end
-      def source_for(name, requirement, lockfile_details)
-        return git_source_for(requirement) if git_url?(requirement)
+      def registry_source_for(name, requirement, lockfile_details)
         return jsr_registry_source if requirement.start_with?("jsr:")
 
         resolved_url = lockfile_details&.resolved
@@ -599,41 +577,76 @@ module Dependabot
         ).registry_source_for(name)
       end
 
-      sig { params(requirement: String).returns(T.nilable(String)) }
-      def requirement_for(requirement)
-        return requirement unless git_url?(requirement)
-
-        details = T.must(requirement.match(GIT_URL_REGEX)).named_captures
-        details["semver"]
-      end
-
-      sig { params(requirement: String).returns(T::Hash[Symbol, T.untyped]) }
-      def git_source_for(requirement)
-        details = T.must(requirement.match(GIT_URL_REGEX)).named_captures
-        prefix = T.must(details.fetch("git_prefix"))
-
-        host = if prefix.include?("git@") || prefix.include?("://")
-                 T.must(prefix.split("git@").last)
-                  .sub(%r{.*?://}, "")
-                  .sub(%r{[:/]$}, "")
-                  .split("#").first
-               elsif prefix.include?("bitbucket") then "bitbucket.org"
-               elsif prefix.include?("gitlab") then "gitlab.com"
-               else
-                 "github.com"
-               end
-
-        {
-          type: "git",
-          url: "https://#{host}/#{details['username']}/#{details['repo']}",
-          branch: nil,
-          ref: details["ref"]
-        }
-      end
-
-      sig { returns(T::Hash[Symbol, T.untyped]) }
+      sig { returns(T::Hash[Symbol, String]) }
       def jsr_registry_source
         { type: "registry", url: NpmAndYarn::Requirement::JSR_REGISTRY }
+      end
+
+      # Ignore dependencies defined in support files, since we don't want PRs for those. A dependency that is also
+      # defined in a file of this directory is kept, with the requirements of the files that are updated.
+      sig do
+        params(dep: Dependabot::Dependency, locked: Dependabot::FileParsers::Base::DependencySet)
+          .returns(T.nilable(Dependabot::Dependency))
+      end
+      def without_support_file_requirements(dep, locked)
+        support_reqs = dep.requirements.select { |r| support_package_files.any? { |f| f.name == r.file } }
+        return dep if support_reqs.none?
+
+        own_reqs = dep.requirements - support_reqs
+        return if own_reqs.empty?
+
+        # The versions of the declarations are merged into one, the lowest, which may be the one of a support file
+        all_versions = T.cast(dep.metadata[:all_versions], T.nilable(T::Array[Dependabot::Dependency])) || []
+        locked_copies = locked.all_versions_for_name(dep.name)
+        own_versions = all_versions.filter_map do |version|
+          without_support_file_requirements_for_version(version, support_reqs, locked_copies)
+        end
+        own_version = DependencySet.new(own_versions).dependency_for_name(dep.name)&.version
+
+        Dependency.new(
+          name: dep.name,
+          version: own_version,
+          requirements: own_reqs,
+          package_manager: dep.package_manager,
+          subdependency_metadata: dep.subdependency_metadata,
+          metadata: dep.metadata.merge(all_versions: own_versions)
+        )
+      end
+
+      sig do
+        params(
+          version: Dependabot::Dependency,
+          support_reqs: T::Array[Dependabot::DependencyRequirement],
+          locked_copies: T::Array[Dependabot::Dependency]
+        ).returns(T.nilable(Dependabot::Dependency))
+      end
+      def without_support_file_requirements_for_version(version, support_reqs, locked_copies)
+        own_requirements = version.requirements - support_reqs
+        return version if own_requirements == version.requirements
+
+        subdependency_metadata = version.subdependency_metadata
+        if own_requirements.empty?
+          # The lockfile entries of a version are merged into its declarations, so a version that only support files
+          # declare may still be locked by this project, for example as a transitive dependency. Keep that copy, with
+          # the lockfile's metadata (development-only, bundled), which the merge with a declaration drops.
+          locked_copy = locked_copies.find { |copy| copy.version == version.version }
+          return unless locked_copy
+
+          subdependency_metadata = locked_copy.subdependency_metadata
+        end
+
+        Dependency.new(
+          name: version.name,
+          version: version.version,
+          requirements: own_requirements,
+          package_manager: version.package_manager,
+          previous_version: version.previous_version,
+          previous_requirements: version.previous_requirements,
+          directory: version.directory,
+          subdependency_metadata: subdependency_metadata,
+          removed: version.removed?,
+          metadata: version.metadata
+        )
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }

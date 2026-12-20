@@ -5,6 +5,7 @@ require "json"
 require "sorbet-runtime"
 
 require "dependabot/dependency_file"
+require "dependabot/logger"
 require "dependabot/package/npm_package_manager_config"
 
 module Dependabot
@@ -16,6 +17,31 @@ module Dependabot
       CatalogEntries = T.type_alias { T::Hash[String, String] }
       DEPENDENCY_TYPES = %w(dependencies devDependencies optionalDependencies).freeze
       CATALOG_FIELDS = %w(catalog catalogs).freeze
+
+      # Updaters edit the original sections while iterating and need even non-string values.
+      sig do
+        params(
+          json: ObjectHash,
+          _block: T.proc.params(name: String, requirement: Object, type: String).void
+        ).void
+      end
+      def self.each_raw_dependency(json, &_block)
+        DEPENDENCY_TYPES.each do |type|
+          entries = json[type]
+          next unless entries
+
+          unless entries.is_a?(Hash) || entries.is_a?(Array)
+            raise TypeError, "package.json: #{type} must be an object or array"
+          end
+
+          entries.each do |raw_name, requirement|
+            name = T.cast(raw_name, Object)
+            raise TypeError, "package.json: #{type} keys must be strings" unless name.is_a?(String)
+
+            yield name, T.cast(requirement, Object), type
+          end
+        end
+      end
 
       sig { params(file: DependencyFile).returns(NpmPackageJson) }
       def self.from_file(file)
@@ -33,21 +59,95 @@ module Dependabot
       end
       def each_dependency(&_block)
         DEPENDENCY_TYPES.each do |type|
-          dependencies = @data[type]
-          next unless dependencies
+          next unless @data[type]
 
-          object_hash(dependencies, type).each do |name, requirement|
-            next unless requirement.is_a?(String)
-
+          dependency_requirements(type).each do |name, requirement|
             yield name, requirement, type
           end
         end
+      end
+
+      sig { params(type: String).returns(T::Hash[String, String]) }
+      def dependency_requirements(type)
+        value = @data[type]
+        return {} if value.nil?
+
+        object_hash(value, type).each_with_object(T.let({}, T::Hash[String, String])) do |(name, requirement), result|
+          result[name] = requirement if requirement.is_a?(String)
+        end
+      end
+
+      sig { returns(T::Hash[String, String]) }
+      def resolutions
+        value = @data["resolutions"]
+        return {} if value.nil?
+
+        result = T.let({}, T::Hash[String, String])
+        object_hash(value, "resolutions").each do |name, requirement|
+          if requirement.is_a?(String)
+            result[name] = requirement
+          else
+            Dependabot.logger.warn("File fetcher: Skipping dependency \"#{name}\" with value: \"#{requirement}\"")
+          end
+        end
+        result
+      end
+
+      sig { returns(T::Array[String]) }
+      def workspace_patterns
+        value = @data["workspaces"]
+        if value.is_a?(Hash)
+          workspaces = object_hash(value, "workspaces")
+          %w(packages nohoist).flat_map do |field|
+            flattened_workspace_patterns(workspaces[field], "workspaces.#{field}")
+          end
+        elsif value.is_a?(Array)
+          value.each_with_index.map do |pattern, index|
+            string_value(T.cast(pattern, Object), "workspaces[#{index}]")
+          end
+        else
+          []
+        end
+      end
+
+      sig { params(type: String).returns(T.nilable(T::Array[String])) }
+      def dependency_names(type)
+        value = @data[type]
+        object_hash(value, type).keys if value
       end
 
       sig { returns(T.nilable(String)) }
       def name
         value = @data["name"]
         value if value.is_a?(String)
+      end
+
+      sig { returns(T.nilable(String)) }
+      def name_for_library_detection
+        value = @data["name"]
+        return if value.nil?
+
+        string_value(value, "name")
+      end
+
+      sig { returns(T::Boolean) }
+      def version?
+        !!@data["version"]
+      end
+
+      sig { returns(T::Boolean) }
+      def private?
+        !!@data["private"]
+      end
+
+      sig { returns(T::Boolean) }
+      def description?
+        !!@data["description"]
+      end
+
+      sig { returns(String) }
+      def description
+        string_value(@data["description"], "description")
       end
 
       sig { returns(T::Boolean) }
@@ -103,6 +203,23 @@ module Dependabot
       end
 
       private
+
+      sig { params(value: Object, field: String).returns(T::Array[String]) }
+      def flattened_workspace_patterns(value, field)
+        return [] if value.nil?
+        return [string_value(value, field)] unless value.is_a?(Array)
+
+        value.each_with_index.flat_map do |pattern, index|
+          flattened_workspace_patterns(T.cast(pattern, Object), "#{field}[#{index}]")
+        end
+      end
+
+      sig { params(value: Object, field: String).returns(String) }
+      def string_value(value, field)
+        raise TypeError, "#{@path}: #{field} must be a string" unless value.is_a?(String)
+
+        value
+      end
 
       sig { returns([String, ObjectHash]) }
       def catalog_fields

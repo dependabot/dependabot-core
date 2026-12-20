@@ -256,6 +256,102 @@ RSpec.describe Dependabot::UpdateGraphProcessor do
       update_graph_processor.run
     end
 
+    context "when the job requests a glob" do
+      let(:directories) { ["/**/*"] }
+      let(:dir1) { "/." }
+      let(:dir2) { "/subproject" }
+      let(:directory_fetch_errors) { { "/broken" => Dependabot::PathDependenciesNotReachable.new(["./local"]) } }
+
+      it "emits a snapshot for each directory the fetcher expanded it to" do
+        paths = []
+        allow(service).to receive(:create_dependency_submission) do |args|
+          paths << args[:dependency_submission].payload[:metadata][:scanned_manifest_path]
+        end
+
+        update_graph_processor.run
+
+        expect(paths).to contain_exactly("rubygems::/.", "rubygems::/subproject", "rubygems::/broken")
+      end
+    end
+
+    context "when the job requests a glob and a directory's files were already fetched from a parent" do
+      let(:directories) { ["/**/*"] }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "Gemfile",
+            content: fixture("bundler_sinatra_app/original/Gemfile"),
+            directory: "/"
+          ),
+          Dependabot::DependencyFile.new(
+            name: "Gemfile.lock",
+            content: fixture("bundler_sinatra_app/original/Gemfile.lock"),
+            directory: "/"
+          ),
+          Dependabot::DependencyFile.new(
+            name: "subproject/Gemfile",
+            content: fixture("bundler/original/Gemfile"),
+            directory: "/"
+          ),
+          Dependabot::DependencyFile.new(
+            name: "Gemfile",
+            content: fixture("bundler/original/Gemfile"),
+            directory: "/subproject"
+          )
+        ]
+      end
+
+      it "scans only the parent" do
+        paths = []
+        allow(service).to receive(:create_dependency_submission) do |args|
+          paths << args[:dependency_submission].payload[:metadata][:scanned_manifest_path]
+        end
+
+        update_graph_processor.run
+
+        expect(paths).to contain_exactly("rubygems::/")
+      end
+
+      context "when the child also fetched a support file" do
+        let(:dependency_files) do
+          super() + [
+            Dependabot::DependencyFile.new(
+              name: ".ruby-version",
+              content: "3.3.0",
+              directory: "/subproject",
+              support_file: true
+            )
+          ]
+        end
+
+        it "still scans only the parent" do
+          paths = []
+          allow(service).to receive(:create_dependency_submission) do |args|
+            paths << args[:dependency_submission].payload[:metadata][:scanned_manifest_path]
+          end
+
+          update_graph_processor.run
+
+          expect(paths).to contain_exactly("rubygems::/")
+        end
+      end
+    end
+
+    context "when a directory has an unmatched bracket" do
+      let(:directories) { ["/legacy["] }
+
+      it "treats it as a literal directory, like the fetcher does" do
+        paths = []
+        allow(service).to receive(:create_dependency_submission) do |args|
+          paths << args[:dependency_submission].payload[:metadata][:scanned_manifest_path]
+        end
+
+        update_graph_processor.run
+
+        expect(paths).to contain_exactly("rubygems::/legacy[")
+      end
+    end
+
     it "correctly snapshots the first directory" do
       payload = nil
 

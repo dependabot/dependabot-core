@@ -1,13 +1,20 @@
-# typed: true
+# typed: strict
 # frozen_string_literal: true
 
 require "spec_helper"
 require "dependabot/python/file_parser/pipfile_document"
 
 RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
+  extend T::Sig
+
+  sig { returns(Dependabot::Python::FileParser::PipfileDocument) } # rubocop:disable RSpec/DescribedClass -- Concrete type.
   subject(:document) { described_class.from_file(file) }
 
+  # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+  sig { returns(Dependabot::DependencyFile) }
   let(:file) { Dependabot::DependencyFile.new(name: "Pipfile", content: content) }
+
+  sig { returns(String) }
   let(:content) do
     <<~TOML
       [packages]
@@ -20,6 +27,7 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
       disabled = { version = false }
     TOML
   end
+  # rubocop:enable RSpec/ScatteredLet
 
   it "retains names, input forms, and whitespace" do
     entries = document.entries("packages")
@@ -35,15 +43,17 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
   end
 
   context "with a numeric version" do
+    sig { returns(String) }
     let(:content) { "[packages]\nlocal = { version = 123, path = false }\n" }
 
     it "rejects the version shape at the existing presence check" do
-      expect { document.entries("packages").first.specifies_version? }
+      expect { document.entries("packages").fetch(0).specifies_version? }
         .to raise_error(TypeError, /Pipfile.*version/)
     end
   end
 
   context "with an empty array section" do
+    sig { returns(String) }
     let(:content) { "packages = []" }
 
     it "retains the empty section result" do
@@ -52,6 +62,7 @@ RSpec.describe Dependabot::Python::FileParser::PipfileDocument do
   end
 
   context "with invalid TOML" do
+    sig { returns(String) }
     let(:content) { "[invalid" }
 
     it "reports the file path" do
