@@ -8,6 +8,7 @@ require "dependabot/file_parsers"
 require "dependabot/file_parsers/base"
 require "dependabot/shared_helpers"
 require "dependabot/npm_and_yarn/pnpm_error_message"
+require "dependabot/npm_and_yarn/constraint_helper"
 require "dependabot/npm_and_yarn/registry_helper"
 require "dependabot/npm_and_yarn/subprocess_error_context"
 require "dependabot/npm_and_yarn/node_version_manager"
@@ -121,9 +122,22 @@ module Dependabot
       NPM_V12 = 12
       NPM_V11 = 11
       NPM_V10 = 10
+      NPM_V9 = 9
       NPM_V8 = 8
       NPM_V6 = 6
       NPM_DEFAULT_VERSION = NPM_V12
+
+      # Node.js ranges (inclusive minimum, exclusive maximum) supported by each npm major, newest first.
+      # Taken from the `engines.node` field of each npm release line.
+      NPM_NODE_SUPPORT = T.let(
+        {
+          NPM_V12 => [["22.22.2", "23"], ["24.15.0", "25"], ["26.0.0", nil]],
+          NPM_V11 => [["20.17.0", "21"], ["22.9.0", nil]],
+          NPM_V10 => [["18.17.0", "19"], ["20.5.0", nil]],
+          NPM_V9 => [["14.17.0", "15"], ["16.13.0", "17"], ["18.0.0", nil]]
+        }.freeze,
+        T::Hash[Integer, T::Array[[String, T.nilable(String)]]]
+      )
 
       # Minimum npm version that supports the `--min-release-age` CLI flag.
       NPM_MINIMUM_RELEASE_AGE_VERSION = "11.10.0"
@@ -359,13 +373,46 @@ module Dependabot
       end
       private_class_method :yaml_release_age
 
+      # The npm major for an unpinned project, capped to one that runs on `node_version` when it is known.
+      sig { params(lockfile: T.nilable(DependencyFile), node_version: T.nilable(String)).returns(Integer) }
+      def self.npm_version_numeric(lockfile, node_version: nil)
+        npm_major_for_node(lockfile_npm_version(lockfile), node_version)
+      end
+
       sig { params(lockfile: T.nilable(DependencyFile)).returns(Integer) }
-      def self.npm_version_numeric(lockfile)
+      def self.lockfile_npm_version(lockfile)
+        # npm 12 dropped npm-shrinkwrap.json support.
+        return NPM_V11 if lockfile&.name&.end_with?(NpmPackageManager::SHRINKWRAP_LOCKFILE_NAME)
+
         detected_npm_version = detect_npm_version(lockfile)
 
         return NPM_DEFAULT_VERSION if detected_npm_version.nil? || detected_npm_version == NPM_V6
 
         detected_npm_version
+      end
+      private_class_method :lockfile_npm_version
+
+      # Unpinned projects run the image's npm unless another version is activated.
+      sig { params(node_version: T.nilable(String)).returns(T::Boolean) }
+      def self.image_npm_supports_node?(node_version)
+        npm_major_for_node(NPM_DEFAULT_VERSION, node_version) == NPM_DEFAULT_VERSION
+      end
+
+      # The newest npm major, not newer than `npm_version`, whose `engines.node` range includes `node_version`.
+      # Older Node.js falls back to npm 8 (engines: ^12.13.0 || ^14.15.0 || >=16.0.0).
+      sig { params(npm_version: Integer, node_version: T.nilable(String)).returns(Integer) }
+      def self.npm_major_for_node(npm_version, node_version)
+        return npm_version if npm_version < NPM_V9
+        return npm_version unless node_version && Dependabot::Version.correct?(node_version)
+
+        node = Dependabot::Version.new(node_version)
+        supported = NPM_NODE_SUPPORT.select { |major, _| major <= npm_version }.find do |_, ranges|
+          ranges.any? do |min, max|
+            node >= Dependabot::Version.new(min) && (max.nil? || node < Dependabot::Version.new(max))
+          end
+        end
+
+        supported ? supported.first : NPM_V8
       end
 
       sig { params(lockfile: T.nilable(DependencyFile)).returns(T.nilable(Integer)) }
@@ -928,11 +975,11 @@ module Dependabot
         ).returns(String)
       end
       def self.run_selected_pnpm(command, fingerprint: nil, env: nil)
-        matching_major = matching_pnpm_major_for_files(dependency_files)
+        selected_version = selected_pnpm_version_for_files(dependency_files)
 
-        if matching_major
+        if selected_version
           return package_manager_run_command(
-            "#{PNPMPackageManager::NAME}@#{matching_major}",
+            "#{PNPMPackageManager::NAME}@#{selected_version}",
             command,
             fingerprint: fingerprint,
             env: merge_corepack_env(env)
@@ -999,6 +1046,105 @@ module Dependabot
           package_manager_pin: package_manager_pin(files)
         )
       end
+
+      # The pnpm to run for a repository: the major its lockfile needs, or a version its `engines.pnpm` accepts.
+      sig { params(files: T.nilable(T::Array[Dependabot::DependencyFile])).returns(T.nilable(String)) }
+      def self.selected_pnpm_version_for_files(files)
+        return unless files
+
+        matching_pnpm_major_for_files(files) || engines_pnpm_version_for_files(files)
+      end
+
+      # See selected_pnpm_version_for_files, for callers that already hold the lockfile and the requirements.
+      sig do
+        params(
+          lockfile: T.nilable(Dependabot::DependencyFile),
+          engines_requirement: T.nilable(String),
+          package_manager_pin: T.nilable(String)
+        ).returns(T.nilable(String))
+      end
+      def self.selected_pnpm_version(lockfile:, engines_requirement:, package_manager_pin:)
+        matching_pnpm_major(
+          lockfile_version: lockfile&.content && pnpm_lockfile_version(lockfile),
+          package_manager_pin: package_manager_pin
+        ) || engines_pnpm_version(requirement: engines_requirement, package_manager_pin: package_manager_pin)
+      end
+
+      # See engines_pnpm_version. Only the job's own package.json is read, as for a `packageManager` pin.
+      sig { params(files: T.nilable(T::Array[Dependabot::DependencyFile])).returns(T.nilable(String)) }
+      def self.engines_pnpm_version_for_files(files)
+        return unless files
+
+        engines_pnpm_version(
+          requirement: pnpm_engines_requirement(files),
+          package_manager_pin: package_manager_pin(files)
+        )
+      end
+
+      # The pnpm to run for a repository whose `engines.pnpm` the pnpm in the image does not satisfy: pnpm enforces
+      # the requirement on the project itself, so the default pnpm refuses to install. Nil when the default pnpm is
+      # accepted, pnpm is pinned, in which case Corepack already runs the pinned version, or no supported pnpm
+      # satisfies the requirement, which pnpm then reports as an unsupported engine.
+      sig do
+        params(
+          requirement: T.nilable(String),
+          package_manager_pin: T.nilable(String)
+        ).returns(T.nilable(String))
+      end
+      def self.engines_pnpm_version(requirement:, package_manager_pin:)
+        return if requirement.nil?
+        return if package_manager_pin&.start_with?("#{PNPMPackageManager::NAME}@")
+
+        supported = PNPMPackageManager::SUPPORTED_VERSIONS
+        # A major is only accepted when every release in it satisfies the requirement, since Corepack resolves
+        # `pnpm@<major>` to whichever release of that major it finds (see ConstraintHelper).
+        accepted_majors = ConstraintHelper.matching_versions_for(requirement, supported, supported)
+        # The image provides the latest supported pnpm, so a requirement that major satisfies needs no selection
+        return if accepted_majors.include?(supported.max)
+
+        highest_major = accepted_majors.max
+        return highest_major.to_s if highest_major
+
+        exact_pnpm_version_for(requirement)
+      rescue Gem::Requirement::BadRequirementError
+        nil
+      end
+
+      # An exact requirement (e.g. "12.3.4") is satisfied by no whole major, so the version itself is run, as long
+      # as Dependabot supports its major.
+      sig { params(requirement: String).returns(T.nilable(String)) }
+      def self.exact_pnpm_version_for(requirement)
+        version = ConstraintHelper.find_highest_version_from_constraint_expression(
+          requirement, PNPMPackageManager::SUPPORTED_VERSIONS
+        )
+        version if version && supported_pnpm_major?(version)
+      end
+      private_class_method :exact_pnpm_version_for
+
+      sig { params(version: String).returns(T::Boolean) }
+      def self.supported_pnpm_major?(version)
+        major = Version.new(version).segments.first
+        PNPMPackageManager::SUPPORTED_VERSIONS.any? { |supported| supported.segments.first == major }
+      rescue ArgumentError
+        false
+      end
+      private_class_method :supported_pnpm_major?
+
+      # The `engines.pnpm` of the job's own package.json.
+      sig { params(files: T::Array[Dependabot::DependencyFile]).returns(T.nilable(String)) }
+      def self.pnpm_engines_requirement(files)
+        manifest = files.find { |file| file.name == "package.json" }
+        return unless manifest&.content
+
+        engines = JSON.parse(T.must(manifest.content))["engines"]
+        return unless engines.is_a?(Hash)
+
+        requirement = engines[PNPMPackageManager::NAME]
+        requirement if requirement.is_a?(String) && !requirement.strip.empty?
+      rescue JSON::ParserError
+        nil
+      end
+      private_class_method :pnpm_engines_requirement
 
       # The `packageManager` of the job's own package.json.
       sig { params(files: T::Array[Dependabot::DependencyFile]).returns(T.nilable(String)) }
