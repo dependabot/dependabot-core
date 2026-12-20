@@ -993,6 +993,36 @@ RSpec.describe Dependabot::Terraform::FileParser do
           expect(dependencies.first.requirements.first.requirement).to eq("1.0.0")
         end
       end
+
+      context "with a non-ASCII terragrunt query value" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "tfr:///namespace/module/provider?version=1.0.0&label=é" }'
+            )
+          ]
+        end
+
+        it "parses the version" do
+          expect(dependencies.map(&:version)).to eq(["1.0.0"])
+        end
+      end
+
+      context "with an HCL-escaped non-ASCII terragrunt query value" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "tfr:///namespace/module/provider?version=1.0.0&label=\u00e9" }'
+            )
+          ]
+        end
+
+        it "parses the version" do
+          expect(dependencies.map(&:version)).to eq(["1.0.0"])
+        end
+      end
     end
 
     context "when dealing with terraform.lock.hcl files" do

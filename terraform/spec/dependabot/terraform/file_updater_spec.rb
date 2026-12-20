@@ -981,6 +981,39 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         end
       end
 
+      context "with a matching source in a nested terraform block" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  extra_arguments "example" {
+                    env_vars = {
+                      source = "tfr://registry.example.com/namespace/module/provider?version=9.9.9"
+                    }
+                  }
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates only the direct terraform source" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?version=9.9.9"'
+          )
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
+          )
+        end
+      end
+
       context "with a comment between the assignment and source" do
         let(:project_name) { "terragrunt_tfr_assignment_comment" }
         let(:repo_contents_path) { nil }
@@ -1064,6 +1097,69 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           expect(updated_file.content).to include(
             'terraform { source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0" }'
           )
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
+          )
+        end
+      end
+
+      context "with a heredoc using a hyphenated delimiter" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                locals {
+                  example = <<-USER-DATA
+                terraform { source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0" }
+                USER-DATA
+                }
+
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "ignores the heredoc and updates the live source" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
+          expect(updated_file.content).to include(
+            'terraform { source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0" }'
+          )
+          expect(updated_file.content).to include(
+            'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
+          )
+        end
+      end
+
+      context "with quotes in a template interpolation before the source" do
+        let(:repo_contents_path) { nil }
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                locals {
+                  url = "${get_env("URL", "https://example.com")}"
+                }
+
+                terraform {
+                  source = "tfr://registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+        let(:registry_hostname) { "registry.example.com" }
+
+        it "updates the source after the interpolation" do
+          updated_file = updated_dependency_files.find { |file| file.name == "terragrunt.hcl" }
+
           expect(updated_file.content).to include(
             'source = "tfr://registry.example.com/namespace/module/provider?version=1.1.0"'
           )

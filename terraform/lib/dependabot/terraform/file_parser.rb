@@ -234,7 +234,10 @@ module Dependabot
         return unless raw_source.start_with?("tfr://")
 
         query = raw_source.split("?", 2)[1]
-        URI.decode_www_form(query.to_s).to_h["version"]
+        encoded_query = query.to_s.each_char.map do |character|
+          character.ascii_only? ? character : URI.encode_www_form_component(character)
+        end.join
+        URI.decode_www_form(encoded_query).to_h["version"]
       end
 
       sig { params(source_address: T.nilable(String), name: String).returns([String, String, String]) }

@@ -185,43 +185,59 @@ module Dependabot
         module_identifier = T.must(old_req.source_string("module_identifier"))
         source_pattern = terragrunt_registry_source_pattern(hostname, module_identifier)
         code_content, structural_content = hcl_code_contents(updated_content)
-        block_range = terragrunt_terraform_block_ranges(structural_content).find do |range|
-          block = T.must(code_content[range])
-          regexp_matches(block, source_pattern).any?
-        end
-        return unless block_range
+        source_block = terragrunt_registry_source_block(code_content, structural_content, source_pattern)
+        return unless source_block
+
+        block_range, source_match = source_block
 
         update_terragrunt_source_matches(
           updated_content,
-          T.must(code_content[block_range]),
+          source_match,
           block_range.begin,
-          source_pattern,
           old_requirement,
           encoded_new_requirement
         )
       end
 
       sig do
+        params(code_content: String, structural_content: String, source_pattern: Regexp)
+          .returns(T.nilable([T::Range[Integer], MatchData]))
+      end
+      def terragrunt_registry_source_block(code_content, structural_content, source_pattern)
+        terragrunt_terraform_block_ranges(structural_content).each do |range|
+          code_block = T.must(code_content[range])
+          structural_block = T.must(structural_content[range])
+          source_match = regexp_matches(code_block, source_pattern).find do |match|
+            direct_terraform_attribute?(structural_block, match.begin(0))
+          end
+          return [range, source_match] if source_match
+        end
+
+        nil
+      end
+
+      sig { params(structural_block: String, source_offset: Integer).returns(T::Boolean) }
+      def direct_terraform_attribute?(structural_block, source_offset)
+        preceding_content = T.must(structural_block[0...source_offset])
+        preceding_content.count("{") - preceding_content.count("}") == 1
+      end
+
+      sig do
         params(
           updated_content: String,
-          block: String,
+          source_match: MatchData,
           block_offset: Integer,
-          source_pattern: Regexp,
           old_requirement: String,
           encoded_new_requirement: String
         ).void
       end
       def update_terragrunt_source_matches(
         updated_content,
-        block,
+        source_match,
         block_offset,
-        source_pattern,
         old_requirement,
         encoded_new_requirement
       )
-        source_match = regexp_matches(block, source_pattern).first
-        return unless source_match
-
         query_offset = block_offset + source_match.begin(:query)
 
         updated_query, changed = update_terragrunt_query(
@@ -253,10 +269,7 @@ module Dependabot
             mask_hcl_range(code_characters, index, end_index)
             mask_hcl_range(structural_characters, index, end_index)
             index = end_index
-          elsif index + 1 < characters.length &&
-              T.must(characters[index]) == "<" &&
-              T.must(characters[index + 1]) == "<" &&
-              (heredoc_end = heredoc_end_index(characters, index))
+          elsif (heredoc_end = heredoc_end_index(characters, index))
             mask_hcl_range(code_characters, index, heredoc_end)
             mask_hcl_range(structural_characters, index, heredoc_end)
             index = heredoc_end
@@ -295,23 +308,56 @@ module Dependabot
       sig { params(characters: T::Array[String], index: Integer).returns(Integer) }
       def block_comment_end(characters, index)
         index += 2
-        index += 1 while index < characters.length - 1 &&
-          !(T.must(characters[index]) == "*" && T.must(characters[index + 1]) == "/")
+        index += 1 while index < characters.length - 1 && !block_comment_end?(characters, index)
         index < characters.length - 1 ? index + 2 : characters.length
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def block_comment_end?(characters, index)
+        T.must(characters[index]) == "*" && T.must(characters[index + 1]) == "/"
       end
 
       sig { params(characters: T::Array[String], index: Integer).returns(T.nilable(Integer)) }
       def heredoc_end_index(characters, index)
-        heredoc = T.must(characters[index..]).join.match(/\A<<-?([A-Za-z_][A-Za-z0-9_]*)/)
+        return unless heredoc_start?(characters, index)
+
+        header = heredoc_header(characters, index)
+        return unless header
+
+        terminator, line_start, indentation = header
+        heredoc_terminator_index(characters, line_start, terminator, indentation)
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def heredoc_start?(characters, index)
+        characters[index] == "<" && characters[index + 1] == "<"
+      end
+
+      sig do
+        params(characters: T::Array[String], index: Integer)
+          .returns(T.nilable([String, Integer, String]))
+      end
+      def heredoc_header(characters, index)
+        heredoc = T.must(characters[index..]).join.match(/\A<<-?([A-Za-z_][A-Za-z0-9_-]*)/)
         return unless heredoc
 
-        terminator = T.must(heredoc[1])
         header_end = index + T.must(heredoc[0]).length
         header_end += 1 while header_end < characters.length && T.must(characters[header_end]) != "\n"
-        return characters.length if header_end == characters.length
+        return if header_end == characters.length
 
-        line_start = header_end + 1
         indentation = T.must(heredoc[0]).start_with?("<<-") ? "[ \t]*" : ""
+        [T.must(heredoc[1]), header_end + 1, indentation]
+      end
+
+      sig do
+        params(
+          characters: T::Array[String],
+          line_start: Integer,
+          terminator: String,
+          indentation: String
+        ).returns(Integer)
+      end
+      def heredoc_terminator_index(characters, line_start, terminator, indentation)
         while line_start < characters.length
           line_end = line_start
           line_end += 1 while line_end < characters.length && T.must(characters[line_end]) != "\n"
@@ -337,11 +383,50 @@ module Dependabot
         while index < characters.length
           if T.must(characters[index]) == "\\"
             index += 2
+          elsif escaped_template_marker?(characters, index)
+            index += 3
+          elsif template_interpolation_start?(characters, index)
+            index = template_interpolation_end(characters, index + 2)
           elsif T.must(characters[index]) == quote
             return index + 1
           else
             index += 1
           end
+        end
+
+        characters.length
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def escaped_template_marker?(characters, index)
+        index + 2 < characters.length &&
+          T.must(characters[index]) == T.must(characters[index + 1]) &&
+          (T.must(characters[index]) == "$" || T.must(characters[index]) == "%") &&
+          T.must(characters[index + 2]) == "{"
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def template_interpolation_start?(characters, index)
+        index + 1 < characters.length &&
+          (T.must(characters[index]) == "$" || T.must(characters[index]) == "%") &&
+          T.must(characters[index + 1]) == "{"
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(Integer) }
+      def template_interpolation_end(characters, index)
+        depth = 1
+        while index < characters.length
+          character = T.must(characters[index])
+          if quote_character?(character)
+            index = quoted_string_end(characters, index)
+            next
+          elsif character == "{"
+            depth += 1
+          elsif character == "}"
+            depth -= 1
+            return index + 1 if depth.zero?
+          end
+          index += 1
         end
 
         characters.length
@@ -356,7 +441,8 @@ module Dependabot
       end
       def mask_hcl_range(characters, start_index, end_index)
         (start_index...end_index).each do |index|
-          characters[index] = " " unless ["\n", "\r"].include?(T.must(characters[index]))
+          character = T.must(characters[index])
+          characters[index] = " " unless character == "\n" || character == "\r"
         end
       end
 
@@ -367,18 +453,11 @@ module Dependabot
         index = 0
 
         while index < content.length
-          if depth.zero? && content[index] == "t" &&
-              (index.zero? || !T.must(content[index - 1]).match?(/[[:alnum:]_-]/))
-            block_start = /\Aterraform\b\s*\{/.match(content[index..])
-            if block_start
-              opening_brace = index + T.must(T.must(block_start[0]).rindex("{"))
-              closing_brace = matching_hcl_brace(content, opening_brace)
-              if closing_brace
-                ranges << (index...(closing_brace + 1))
-                index = closing_brace + 1
-                next
-              end
-            end
+          block_end = terraform_block_end(content, index) if depth.zero?
+          if block_end
+            ranges << (index...block_end)
+            index = block_end
+            next
           end
 
           depth += 1 if content[index] == "{"
@@ -387,6 +466,19 @@ module Dependabot
         end
 
         ranges
+      end
+
+      sig { params(content: String, index: Integer).returns(T.nilable(Integer)) }
+      def terraform_block_end(content, index)
+        return unless content[index] == "t"
+        return unless index.zero? || !T.must(content[index - 1]).match?(/[[:alnum:]_-]/)
+
+        block_start = /\Aterraform\b\s*\{/.match(content[index..])
+        return unless block_start
+
+        opening_brace = index + T.must(T.must(block_start[0]).rindex("{"))
+        closing_brace = matching_hcl_brace(content, opening_brace)
+        closing_brace && closing_brace + 1
       end
 
       sig { params(content: String, opening_brace: Integer).returns(T.nilable(Integer)) }
