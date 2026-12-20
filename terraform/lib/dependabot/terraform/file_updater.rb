@@ -478,7 +478,7 @@ module Dependabot
 
         opening_brace = index + T.must(T.must(block_start[0]).rindex("{"))
         closing_brace = matching_hcl_brace(content, opening_brace)
-        closing_brace && closing_brace + 1
+        closing_brace && (closing_brace + 1)
       end
 
       sig { params(content: String, opening_brace: Integer).returns(T.nilable(Integer)) }
