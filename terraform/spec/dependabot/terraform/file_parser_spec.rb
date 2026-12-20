@@ -929,6 +929,25 @@ RSpec.describe Dependabot::Terraform::FileParser do
         end
       end
 
+      context "with a terragrunt registry source using an HTTP-prefixed host" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "tfr://http-registry.example.com/namespace/module/provider?version=1.0.0" }'
+            )
+          ]
+        end
+
+        it "parses the module dependency as a registry source" do
+          expect(dependencies.first.requirements.first.source).to include(
+            type: "registry",
+            registry_hostname: "http-registry.example.com",
+            module_identifier: "namespace/module/provider"
+          )
+        end
+      end
+
       context "with a terragrunt registry source using the default host" do
         let(:files) { project_dependency_files("terragrunt_tfr_default_host") }
 

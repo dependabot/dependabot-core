@@ -214,7 +214,8 @@ module Dependabot
           bare_source,
           default_registry: DEFAULT_REGISTRY,
           archive_extensions: RegistryClient::ARCHIVE_EXTENSIONS,
-          proxy_url: terragrunt_source || raw_source == bare_source ? nil : raw_source
+          proxy_url: terragrunt_source || raw_source == bare_source ? nil : raw_source,
+          force_registry: !terragrunt_source.nil?
         )
         source unless source.is_a?(ModuleSource::Interpolation)
       end
