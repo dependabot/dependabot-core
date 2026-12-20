@@ -302,7 +302,7 @@ module Dependabot
 
       sig { params(characters: T::Array[String], index: Integer).returns(T.nilable(Integer)) }
       def heredoc_end_index(characters, index)
-        heredoc = characters[index..].join.match(/\A<<-?([A-Za-z_][A-Za-z0-9_]*)/)
+        heredoc = T.must(characters[index..]).join.match(/\A<<-?([A-Za-z_][A-Za-z0-9_]*)/)
         return unless heredoc
 
         terminator = T.must(heredoc[1])
@@ -315,7 +315,7 @@ module Dependabot
         while line_start < characters.length
           line_end = line_start
           line_end += 1 while line_end < characters.length && T.must(characters[line_end]) != "\n"
-          line = characters[line_start...line_end].join
+          line = T.must(characters[line_start...line_end]).join
           return line_end + (line_end < characters.length ? 1 : 0) if
             line.match?(/\A#{indentation}#{Regexp.escape(terminator)}[ \t]*\r?\z/)
 
@@ -468,7 +468,7 @@ module Dependabot
         index = 0
 
         while index < query.length
-          escape_match = query[index..].match(/\A\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|["\\ntr])/)
+          escape_match = T.must(query[index..]).match(/\A\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|["\\ntr])/)
           if escape_match
             decoded_escape = decode_terragrunt_hcl_escape(T.must(escape_match[1]))
             decoded_escape.each_char do |character|
