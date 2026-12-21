@@ -1,0 +1,5 @@
+# example.com/tools v1.0.0
+## explicit; go 1.24
+example.com/tools/cmd/generate
+# example.com/tools/cmd v1.0.0
+## explicit; go 1.24

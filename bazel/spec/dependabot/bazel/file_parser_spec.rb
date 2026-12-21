@@ -27,6 +27,36 @@ RSpec.describe Dependabot::Bazel::FileParser do
   let(:dependency_files) { bazel_project_dependency_files("simple_module") }
 
   describe "#parse" do
+    context "with triple-quoted dependency values" do
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "MODULE.bazel",
+            content: <<~BAZEL
+              """Documentation containing bazel_dep(
+              """
+              bazel_dep(name = "triple_double", version = """1.0.0""")
+              bazel_dep(name = "triple_single", version = '''1.0.0''')
+              bazel_dep(name = "plain_module", version = "1.0.0")
+            BAZEL
+          ),
+          Dependabot::DependencyFile.new(
+            name: "WORKSPACE",
+            content: <<~BAZEL
+              git_repository(name = "double_tag", tag = """v1.0.0""", remote = "https://example.com/double")
+              git_repository(name = "single_tag", tag = '''v1.0.0''', remote = "https://example.com/single")
+              git_repository(name = "plain_workspace", tag = "v1.0.0", remote = "https://example.com/plain")
+            BAZEL
+          )
+        ]
+      end
+
+      it "does not expose values the dependency rewriters cannot safely replace" do
+        expect(parser.parse.map { |dependency| [dependency.name, dependency.version] })
+          .to contain_exactly(["plain_module", "1.0.0"], ["plain_workspace", "v1.0.0"])
+      end
+    end
+
     it "returns the expected dependencies" do
       dependencies = parser.parse
 

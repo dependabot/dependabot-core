@@ -10,6 +10,189 @@ RSpec.describe Dependabot::Bazel::FileParser::StarlarkParser do
   let(:parser) { described_class.new(content) }
 
   describe "#parse_function_calls" do
+    context "with nested function calls" do
+      let(:content) { 'use_repo(use_extension("//tools:extensions.bzl", "ext"), "repo")' }
+
+      it "keeps nested calls out of the default dependency parser results" do
+        expect(parser.parse_function_calls.map(&:name)).to eq(["use_repo"])
+      end
+
+      it "exposes nested calls and their arguments when requested for file fetching" do
+        calls = described_class.new(content, include_nested_calls: true).parse_function_calls
+        expect(calls.map(&:name)).to contain_exactly("use_repo", "use_extension")
+        extension = calls.find { |call| call.name == "use_extension" }
+        expect(extension.positional_arguments).to eq(["//tools:extensions.bzl", "ext"])
+      end
+    end
+
+    context "with top-level strings and docstrings" do
+      let(:content) do
+        <<~BAZEL
+          "fake_call("
+          """Documentation with helper(
+          load("//missing:double.bzl", "fake")
+          """
+          '''More documentation with another_helper(
+          load("//missing:single.bzl", "fake")
+          '''
+          load("//lib:defs.bzl", "helper")
+        BAZEL
+      end
+
+      it "ignores calls inside strings and preserves real calls and their line numbers" do
+        calls = parser.parse_function_calls
+        expect(calls.map(&:name)).to eq(["load"])
+        expect(calls.first.positional_arguments).to eq(["//lib:defs.bzl", "helper"])
+        expect(calls.first.line).to eq(8)
+      end
+    end
+
+    context "with empty arrays in concatenated attributes" do
+      let(:content) do
+        <<~BAZEL
+          crate.from_cargo(
+              manifests = [] + ["//one:Cargo.toml"] + [] + ["//two:Cargo.toml"],
+              cargo_lockfile = "//:Cargo.lock",
+          )
+        BAZEL
+      end
+
+      it "keeps every list element and the other attributes" do
+        calls = parser.parse_function_calls
+        expect(calls.length).to eq(1)
+        expect(calls.first.arguments).to include(
+          "manifests" => ["//one:Cargo.toml", "//two:Cargo.toml"],
+          "cargo_lockfile" => "//:Cargo.lock"
+        )
+      end
+    end
+
+    context "when resolving variables" do
+      let(:parser) { described_class.new(content, resolve_variables: true) }
+      let(:content) do
+        <<~BAZEL
+          cargo_files = ["//one:Cargo.toml"]
+          alias_files = cargo_files
+          other_files = ["//two:Cargo.toml"]
+          lock = "//:Cargo." + "lock"
+          crate = use_extension("@rules_rust//rust:extensions.bzl", "crate")
+          crate.from_cargo(manifests = [] + alias_files + [] + other_files, cargo_lockfile = lock)
+          crate.from_cargo(manifests = ["cargo_files"])
+        BAZEL
+      end
+
+      it "resolves assigned lists, aliases, and strings without rewriting string literals" do
+        calls = parser.parse_function_calls.select { |call| call.name == "from_cargo" }
+        expect(calls.length).to eq(2)
+        expect(calls.first.arguments).to include(
+          "manifests" => ["//one:Cargo.toml", "//two:Cargo.toml"],
+          "cargo_lockfile" => "//:Cargo.lock"
+        )
+        expect(calls.last.arguments["manifests"]).to eq(["cargo_files"])
+      end
+
+      context "with an unresolved variable" do
+        let(:content) { 'crate.from_cargo(manifests = unknown_files, cargo_lockfile = "//:Cargo.lock")' }
+
+        it "warns rather than interpreting the variable name as a file label" do
+          expect(Dependabot.logger).to receive(:warn).with(/unknown_files/)
+          calls = parser.parse_function_calls
+          expect(calls.length).to eq(1)
+          expect(calls.first.arguments["manifests"]).to be_nil
+          expect(calls.first.arguments["cargo_lockfile"]).to eq("//:Cargo.lock")
+        end
+      end
+
+      context "with an unsupported assignment before a module extension call" do
+        let(:content) do
+          <<~BAZEL
+            settings = {"mode": "release"}
+            crate.from_cargo(manifests = ["//rust:Cargo.toml"])
+          BAZEL
+        end
+
+        it "continues parsing later extension calls" do
+          calls = parser.parse_function_calls.select { |call| call.name == "from_cargo" }
+          expect(calls.length).to eq(1)
+          expect(calls.first.arguments["manifests"]).to eq(["//rust:Cargo.toml"])
+        end
+      end
+
+      context "with unsupported expressions in arguments" do
+        let(:content) do
+          <<~BAZEL
+            crate = use_extension("//tools:extensions.bzl", "crate", dev_dependency = not SKIP)
+            crate.from_cargo(
+                manifests = ["//rust:Cargo.toml"],
+                cargo_config = "config/{}.toml".format("debug"),
+                cargo_lockfile = "//:Cargo.lock",
+            )
+          BAZEL
+        end
+
+        it "preserves parseable labels and later literal arguments" do
+          calls = parser.parse_function_calls
+          extension_call = calls.find { |call| call.name == "use_extension" }
+          cargo_call = calls.find { |call| call.name == "from_cargo" }
+
+          expect(extension_call.positional_arguments.first).to eq("//tools:extensions.bzl")
+          expect(cargo_call.arguments).to include(
+            "manifests" => ["//rust:Cargo.toml"],
+            "cargo_lockfile" => "//:Cargo.lock"
+          )
+          expect(cargo_call.arguments).not_to have_key("cargo_config")
+        end
+      end
+
+      context "with an augmented list assignment" do
+        let(:content) do
+          <<~BAZEL
+            files = ["//one:Cargo.toml"]
+            files += ["//two:Cargo.toml"]
+            crate.from_cargo(manifests = files)
+          BAZEL
+        end
+
+        it "updates the statically resolved variable" do
+          call = parser.parse_function_calls.find { |function_call| function_call.name == "from_cargo" }
+          expect(call.arguments["manifests"]).to eq(["//one:Cargo.toml", "//two:Cargo.toml"])
+        end
+      end
+
+      context "with quoted delimiters and comments in unsupported expressions" do
+        let(:content) do
+          <<~BAZEL
+            settings = "%s" % "release)" # ), ]
+            crate.from_cargo(
+                cargo_config = "//config:%s.toml" % "release),]" # ), ]
+                ,
+                registries = "//registries:%s.json" % """release"),]""",
+                manifests = ["//rust:Cargo.toml"],
+                cargo_lockfile = "//:Cargo.lock",
+            )
+          BAZEL
+        end
+
+        it "skips the whole expression without losing subsequent attributes or statements" do
+          calls = parser.parse_function_calls
+          expect(calls.map(&:name)).to eq(["from_cargo"])
+          expect(calls.first.arguments).to eq(
+            "manifests" => ["//rust:Cargo.toml"],
+            "cargo_lockfile" => "//:Cargo.lock"
+          )
+        end
+      end
+    end
+
+    context "with string concatenation in default mode" do
+      let(:content) { 'bazel_dep(name = "rules", version = "0." + VERSION)' }
+
+      it "does not invent a literal version from identifiers" do
+        call = parser.parse_function_calls.first
+        expect(call.arguments).not_to have_key("version")
+      end
+    end
+
     context "with simple function calls" do
       let(:content) do
         <<~BAZEL

@@ -44,8 +44,8 @@ module Dependabot
           @target_dependency_file = T.let(target_dependency_file, Dependabot::DependencyFile)
         end
 
-        sig { returns(T::Array[String]) }
-        def repository_urls
+        sig { params(include_plugin_repositories: T::Boolean).returns(T::Array[String]) }
+        def repository_urls(include_plugin_repositories: false)
           repository_urls = T.let([], T::Array[String])
           repository_urls += inherited_repository_urls(top_level_buildfile)
           if top_level_buildfile
@@ -54,7 +54,8 @@ module Dependabot
             end
           end
           repository_urls += own_buildfile_repository_urls
-          repository_urls += settings_file_repository_urls(top_level_settings_file)
+          repository_urls += own_buildfile_repository_urls(lockfile_buildfile) if lockfile?
+          repository_urls += settings_file_repository_urls(top_level_settings_file, include_plugin_repositories)
           repository_urls = repository_urls.uniq
 
           return repository_urls unless repository_urls.empty?
@@ -73,6 +74,11 @@ module Dependabot
         sig { returns(Dependabot::DependencyFile) }
         attr_reader :target_dependency_file
 
+        sig { returns(T::Boolean) }
+        def lockfile?
+          File.basename(target_dependency_file.name) == "gradle.lockfile"
+        end
+
         sig { params(dependency_file: T.nilable(Dependabot::DependencyFile)).returns(T::Array[String]) }
         def inherited_repository_urls(dependency_file)
           return [] unless dependency_file
@@ -86,7 +92,7 @@ module Dependabot
               T.must(mtch.post_match[0..closing_bracket_index(mtch.post_match)])
           end
 
-          if top_level_buildfile != target_dependency_file
+          if top_level_buildfile != (lockfile? ? lockfile_buildfile : target_dependency_file)
             buildfile_content.scan(/(?:^|\s)subprojects\s*\{/) do
               mtch = T.must(Regexp.last_match)
               subproject_blocks <<
@@ -97,11 +103,11 @@ module Dependabot
           repository_urls_from(subproject_blocks.join("\n"))
         end
 
-        sig { returns(T::Array[String]) }
-        def own_buildfile_repository_urls
-          return [] unless top_level_buildfile
+        sig { params(buildfile: T.nilable(Dependabot::DependencyFile)).returns(T::Array[String]) }
+        def own_buildfile_repository_urls(buildfile = top_level_buildfile)
+          return [] unless buildfile
 
-          buildfile_content = comment_free_content(T.must(top_level_buildfile))
+          buildfile_content = comment_free_content(buildfile)
 
           own_buildfile_urls = T.let([], T::Array[String])
 
@@ -118,20 +124,38 @@ module Dependabot
           own_buildfile_urls
         end
 
-        sig { params(settings_file: T.nilable(Dependabot::DependencyFile)).returns(T::Array[String]) }
-        def settings_file_repository_urls(settings_file)
+        sig { returns(T.nilable(Dependabot::DependencyFile)) }
+        def lockfile_buildfile
+          dependency_files.find do |file|
+            SUPPORTED_BUILD_FILE_NAMES.include?(File.basename(file.name)) &&
+              File.dirname(file.name) == File.dirname(target_dependency_file.name)
+          end
+        end
+
+        sig do
+          params(
+            settings_file: T.nilable(Dependabot::DependencyFile),
+            include_plugin_repositories: T::Boolean
+          ).returns(T::Array[String])
+        end
+        def settings_file_repository_urls(settings_file, include_plugin_repositories)
           return [] unless settings_file
 
           settings_file_content = comment_free_content(settings_file)
-          dependency_resolution_management_repositories = T.let([], T::Array[String])
+          repository_blocks = T.let([], T::Array[String])
 
-          settings_file_content.scan(/(?:^|\s)dependencyResolutionManagement\s*\{/) do
+          block_pattern = if include_plugin_repositories
+                            /(?:^|\s)(?:dependencyResolutionManagement|pluginManagement)\s*\{/
+                          else
+                            /(?:^|\s)dependencyResolutionManagement\s*\{/
+                          end
+          settings_file_content.scan(block_pattern) do
             mtch = T.must(Regexp.last_match)
-            dependency_resolution_management_repositories <<
+            repository_blocks <<
               T.must(mtch.post_match[0..closing_bracket_index(mtch.post_match)])
           end
 
-          repository_urls_from(dependency_resolution_management_repositories.join("\n"))
+          repository_urls_from(repository_blocks.join("\n"))
         end
 
         sig { params(buildfile_content: String).returns(T::Array[String]) }
@@ -218,7 +242,12 @@ module Dependabot
         def top_level_buildfile
           @top_level_buildfile = T.let(
             @top_level_buildfile || dependency_files.find do |f|
-              SUPPORTED_BUILD_FILE_NAMES.include?(f.name)
+              if lockfile?
+                directory = File.dirname(top_level_settings_file&.name || target_dependency_file.name)
+                SUPPORTED_BUILD_FILE_NAMES.include?(File.basename(f.name)) && File.dirname(f.name) == directory
+              else
+                SUPPORTED_BUILD_FILE_NAMES.include?(f.name)
+              end
             end,
             T.nilable(Dependabot::DependencyFile)
           )
@@ -227,11 +256,20 @@ module Dependabot
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def top_level_settings_file
           @top_level_settings_file = T.let(
-            @top_level_settings_file || dependency_files.find do |f|
-              SUPPORTED_SETTINGS_FILE_NAMES.include?(f.name)
-            end,
+            @top_level_settings_file || containing_settings_file,
             T.nilable(Dependabot::DependencyFile)
           )
+        end
+
+        sig { returns(T.nilable(Dependabot::DependencyFile)) }
+        def containing_settings_file
+          settings_files = dependency_files.select do |file|
+            next false unless SUPPORTED_SETTINGS_FILE_NAMES.include?(File.basename(file.name))
+
+            directory = File.dirname(file.name)
+            directory == "." || target_dependency_file.name.start_with?("#{directory}/")
+          end
+          settings_files.max_by { |file| File.dirname(file.name).length }
         end
       end
     end

@@ -20,6 +20,7 @@ require "dependabot/npm_and_yarn/requirement"
 require "dependabot/npm_and_yarn/update_checker"
 require "dependabot/npm_and_yarn/version"
 require "dependabot/shared_helpers"
+require "dependabot/update_checkers/npm_dependency_update"
 require "dependabot/update_checkers/peer_dependency_conflict"
 
 # rubocop:disable-next Metrics/ClassLength
@@ -32,6 +33,7 @@ module Dependabot
         require_relative "latest_version_finder"
 
         PeerDependencyConflict = Dependabot::UpdateCheckers::PeerDependencyConflict
+        DependencyUpdate = T.type_alias { Dependabot::UpdateCheckers::NpmDependencyUpdate }
 
         TIGHTLY_COUPLED_MONOREPOS = T.let(
           {
@@ -218,20 +220,19 @@ module Dependabot
         end
 
         # rubocop:disable Metrics/PerceivedComplexity
-        sig { returns(T.nilable(T::Array[T::Hash[String, T.nilable(String)]])) }
+        sig { returns(T.nilable(T::Array[DependencyUpdate])) }
         def dependency_updates_from_full_unlock
           return if git_dependency?(dependency)
           return updated_monorepo_dependencies if part_of_tightly_locked_monorepo?
           return if newly_broken_peer_reqs_from_dep.any?
           return if original_package_update_available?
 
-          updates = [{
+          updates = T.let([], T::Array[DependencyUpdate])
+          updates << {
             dependency: dependency,
             version: latest_allowable_version,
-            previous_version: latest_resolvable_previous_version(
-              latest_allowable_version
-            )
-          }]
+            previous_version: latest_resolvable_previous_version(latest_allowable_version)
+          }
           newly_broken_peer_reqs_on_dep.each do |peer_req|
             dep_name = peer_req.requiring_dep_name
             dep = top_level_dependencies.find { |d| d.name == dep_name }
@@ -433,9 +434,9 @@ module Dependabot
           top_level_dependencies.select { |dep| monorepo_dep_names.include?(dep.name) }
         end
 
-        sig { returns(T.nilable(T::Array[T::Hash[String, T.nilable(String)]])) }
+        sig { returns(T.nilable(T::Array[DependencyUpdate])) }
         def updated_monorepo_dependencies
-          updates = []
+          updates = T.let([], T::Array[DependencyUpdate])
           monorepo_dependencies.each do |dep|
             next if git_dependency?(dep)
             next if dep.version &&
@@ -535,14 +536,14 @@ module Dependabot
           original_package_version < latest_version
         end
 
-        sig { returns(T::Array[T::Hash[String, T.nilable(String)]]) }
+        sig { returns(T::Array[DependencyUpdate]) }
         def updated_types_dependencies
+          package = T.must(types_package)
+          version = T.must(latest_types_package_version)
           [{
-            dependency: types_package,
-            version: latest_types_package_version,
-            previous_version: resolve_latest_previous_version(
-              T.must(types_package), T.cast(latest_types_package_version, Gem::Version)
-            )
+            dependency: package,
+            version: version,
+            previous_version: resolve_latest_previous_version(package, version)
           }]
         end
 

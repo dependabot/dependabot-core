@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "dependabot/dependency"
@@ -18,6 +18,7 @@ require "dependabot/uv/language_version_manager"
 require "dependabot/uv/package_manager"
 require "dependabot/uv/lockfile_document"
 require "dependabot/python/file_parser/pep_dependency"
+require "dependabot/python/marker_evaluator"
 
 module Dependabot
   module Uv
@@ -129,16 +130,17 @@ module Dependabot
 
       sig { returns(T.nilable(String)) }
       def detect_uv_version
-        version = uv_version.to_s.split("version ").last&.split(")")&.first
+        version = uv_version
+        return unless version
 
         log_if_version_malformed("uv", version)
 
-        version if version&.match?(/^\d+(?:\.\d+)*$/)
+        version if version.match?(/^\d+(?:\.\d+)*$/)
       rescue StandardError
         nil
       end
 
-      sig { returns(T.any(String, T.untyped)) }
+      sig { returns(T.nilable(String)) }
       def uv_version
         version_info = SharedHelpers.run_shell_command("pyenv exec uv --version")
         Dependabot.logger.info("Package manager uv, Info : #{version_info}")
@@ -284,8 +286,8 @@ module Dependabot
 
         version = python_raw_version
 
-        if marker.include?("python_version")
-          !marker_satisfied?(marker, version)
+        if marker.match?(/\bpython(?:_full)?_version\b/)
+          !marker_evaluator.marker_satisfied?(marker: marker, python_version: version)
         else
           return true if marker.include?("<")
           return false if marker.include?(">")
@@ -294,51 +296,12 @@ module Dependabot
         end
       end
 
-      sig { params(marker: String, python_version: T.any(String, Integer, Gem::Version)).returns(T::Boolean) }
-      def marker_satisfied?(marker, python_version)
-        conditions = marker.split(/\s+(and|or)\s+/)
-
-        result = T.let(evaluate_condition?(T.must(conditions.shift), python_version), T::Boolean)
-
-        until conditions.empty?
-          operator = conditions.shift
-          next_condition = T.must(conditions.shift)
-          next_result = evaluate_condition?(next_condition, python_version)
-
-          result = if operator == "and"
-                     result && next_result
-                   else
-                     result || next_result
-                   end
-        end
-
-        result
-      end
-
-      sig do
-        params(
-          condition: String,
-          python_version: T.any(String, Integer, Gem::Version)
-        ).returns(T::Boolean)
-      end
-      def evaluate_condition?(condition, python_version)
-        operator, version = condition.match(/([<>=!]=?)\s*"?([\d.]+)"?/)&.captures
-        return false unless version
-
-        case operator
-        when "<"
-          Version.new(python_version) < Version.new(version)
-        when "<="
-          Version.new(python_version) <= Version.new(version)
-        when ">"
-          Version.new(python_version) > Version.new(version)
-        when ">="
-          Version.new(python_version) >= Version.new(version)
-        when "=="
-          Version.new(python_version) == Version.new(version)
-        else
-          false
-        end
+      sig { returns(Dependabot::Python::MarkerEvaluator) }
+      def marker_evaluator
+        @marker_evaluator ||= T.let(
+          Dependabot::Python::MarkerEvaluator.new(non_python_markers_satisfied: true),
+          T.nilable(Dependabot::Python::MarkerEvaluator)
+        )
       end
 
       sig { returns(T::Array[Dependabot::Python::FileParser::PepDependency]) }
@@ -383,7 +346,7 @@ module Dependabot
           .each do |file|
             path = file.name
             FileUtils.mkdir_p(Pathname.new(path).dirname)
-            File.write(path, remove_imports(file))
+            File.write(path, RequirementParser.content_for_helper(file))
           end
       end
 
@@ -409,22 +372,12 @@ module Dependabot
         end
       end
 
-      sig { params(file: T.untyped).returns(T.untyped) }
-      def remove_imports(file)
-        return file.content if file.path.end_with?(".tar.gz", ".whl", ".zip")
-
-        file.content.lines
-            .reject { |l| l.match?(/^['"]?(?<path>\..*?)(?=\[|#|'|"|$)/) }
-            .reject { |l| l.match?(/^(?:-e)\s+['"]?(?<path>.*?)(?=\[|#|'|"|$)/) }
-            .join
-      end
-
       sig { params(name: String, extras: T::Array[String]).returns(String) }
       def normalised_name(name, extras = [])
         FileParser.normalize_dependency_name(name, extras)
       end
 
-      sig { override.returns(T.untyped) }
+      sig { override.void }
       def check_required_files
         filenames = dependency_files.map(&:name)
         return if filenames.any? { |name| name.end_with?(".txt", ".in") }

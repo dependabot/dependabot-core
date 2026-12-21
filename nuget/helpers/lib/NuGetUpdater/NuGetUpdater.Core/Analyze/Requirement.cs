@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.RegularExpressions;
 
 using NuGet.Versioning;
 
@@ -55,12 +56,75 @@ public abstract class Requirement
         var specificParts = requirement.Split(',').Where(p => !string.IsNullOrWhiteSpace(p)).ToArray();
         if (specificParts.Length == 1)
         {
-            return IndividualRequirement.ParseIndividual(specificParts[0]);
+            return ParseSingle(specificParts[0]);
         }
 
-        var specificRequirements = specificParts.Select(IndividualRequirement.ParseIndividual).ToArray();
+        var specificRequirements = specificParts.Select(ParseSingle).ToArray();
         return new MultiPartRequirement(specificRequirements);
     }
+
+    private static IndividualRequirement ParseSingle(string requirement)
+    {
+        return WildcardRequirement.TryParse(requirement) ?? IndividualRequirement.ParseIndividual(requirement);
+    }
+}
+
+/// <summary>
+/// A NuGet-style wildcard (e.g., `7.*`, `7.1.x`, or `*`) without a comparison operator, or with `=` or `!=`, that
+/// matches every version, including prereleases, whose leading numeric parts equal the given prefix.
+/// </summary>
+internal sealed partial class WildcardRequirement : IndividualRequirement
+{
+    public bool IsNegated { get; }
+    public ImmutableArray<int> Prefix { get; }
+
+    private readonly string _wildcardText;
+
+    private WildcardRequirement(bool isNegated, ImmutableArray<int> prefix, string wildcardText)
+        : base(isNegated ? "!=" : "=", NuGetVersion.Parse(prefix.IsEmpty ? "0" : $"{string.Join(".", prefix)}.0"))
+    {
+        IsNegated = isNegated;
+        Prefix = prefix;
+        _wildcardText = wildcardText;
+    }
+
+    public static WildcardRequirement? TryParse(string requirement)
+    {
+        var match = WildcardPattern().Match(requirement);
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        var prefixParts = new List<int>();
+        foreach (Capture capture in match.Groups["prefix"].Captures)
+        {
+            if (!int.TryParse(capture.ValueSpan, out var part))
+            {
+                throw new ArgumentException($"`{requirement}` is an invalid requirement string", nameof(requirement));
+            }
+
+            prefixParts.Add(part);
+        }
+
+        var isNegated = match.Groups["op"].Value == "!=";
+        return new WildcardRequirement(isNegated, [.. prefixParts], match.Groups["wildcard"].Value);
+    }
+
+    public override bool IsSatisfiedBy(NuGetVersion version)
+    {
+        int[] versionParts = [version.Major, version.Minor, version.Patch, version.Revision];
+        var matchesPrefix = Prefix.Select((part, index) => versionParts[index] == part).All(matches => matches);
+        return matchesPrefix != IsNegated;
+    }
+
+    public override string ToString()
+    {
+        return IsNegated ? $"!= {_wildcardText}" : _wildcardText;
+    }
+
+    [GeneratedRegex(@"^\s*(?<op>!=|=)?\s*(?<wildcard>(?:(?<prefix>[0-9]+)\.){0,3}(?:\*|[A-Za-z]))\s*$")]
+    private static partial Regex WildcardPattern();
 }
 
 
