@@ -8,11 +8,11 @@ module Dependabot
     class MarkerEvaluator
       extend T::Sig
 
-      # File parsers can't know the target platform, so they assume non-Python markers hold. The resolver
-      # leaves this off so it only applies constraints whose markers depend on the Python version.
-      sig { params(non_python_markers_satisfied: T::Boolean).void }
-      def initialize(non_python_markers_satisfied: false)
+      # Callers can treat unknown platforms as applicable and evaluate release metadata for a base install.
+      sig { params(non_python_markers_satisfied: T::Boolean, assume_no_extras: T::Boolean).void }
+      def initialize(non_python_markers_satisfied: false, assume_no_extras: false)
         @non_python_markers_satisfied = non_python_markers_satisfied
+        @assume_no_extras = assume_no_extras
       end
 
       sig { params(requirement_string: String).returns([T.nilable(String), T.nilable(String)]) }
@@ -61,22 +61,57 @@ module Dependabot
         and_parts = split_top_level(expr, "and")
         if and_parts.length > 1
           return and_parts.all? do |part|
-            evaluate_marker_expression(part, python_version) || !python_marker?(part)
+            evaluate_marker_expression(part, python_version) || (!@assume_no_extras && !python_marker?(part))
           end
         end
 
         not_expression = strip_top_level_not(expr)
-        if not_expression
-          return @non_python_markers_satisfied unless python_marker?(not_expression)
+        return evaluate_negated_marker(not_expression, python_version) if not_expression
 
-          return !evaluate_marker_expression(not_expression, python_version)
-        end
+        extra_matches = evaluate_extra_condition(expr)
+        return extra_matches unless extra_matches.nil?
 
         evaluate_python_version_condition(
           expr,
           python_version,
           default: python_marker?(expr) || @non_python_markers_satisfied
         )
+      end
+
+      sig { params(expression: String, python_version: String).returns(T::Boolean) }
+      def evaluate_negated_marker(expression, python_version)
+        extra_matches = evaluate_extra_condition(expression)
+        return !extra_matches unless extra_matches.nil?
+        return @non_python_markers_satisfied unless python_marker?(expression)
+
+        !evaluate_marker_expression(expression, python_version)
+      end
+
+      sig { params(expression: String).returns(T.nilable(T::Boolean)) }
+      def evaluate_extra_condition(expression)
+        return unless @assume_no_extras
+
+        match = strip_wrapping_parentheses(expression).match(
+          /\A(extra|['"][^'"]*['"])\s*(not\s+in|in|==|!=|<=|>=|<|>)\s*(extra|['"][^'"]*['"])\z/
+        )
+        return unless match && (match[1] == "extra" || match[3] == "extra")
+
+        lhs, rhs = [T.must(match[1]), T.must(match[3])].map { |operand| operand == "extra" ? "" : operand[1...-1].to_s }
+        marker_values_match?(T.must(lhs), T.must(match[2]), T.must(rhs))
+      end
+
+      sig { params(lhs: String, operator: String, rhs: String).returns(T::Boolean) }
+      def marker_values_match?(lhs, operator, rhs)
+        case operator
+        when "==" then lhs == rhs
+        when "!=" then lhs != rhs
+        when "<" then lhs < rhs
+        when "<=" then lhs <= rhs
+        when ">" then lhs > rhs
+        when ">=" then lhs >= rhs
+        when "in" then rhs.include?(lhs)
+        else !rhs.include?(lhs) # not in
+        end
       end
 
       sig { params(expression: String).returns(T.nilable(String)) }

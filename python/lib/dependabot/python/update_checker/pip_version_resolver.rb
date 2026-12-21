@@ -230,7 +230,10 @@ module Dependabot
 
         sig { returns(Dependabot::Python::MarkerEvaluator) }
         def marker_evaluator
-          @marker_evaluator ||= Dependabot::Python::MarkerEvaluator.new
+          @marker_evaluator ||= Dependabot::Python::MarkerEvaluator.new(
+            non_python_markers_satisfied: true,
+            assume_no_extras: true
+          )
         end
 
         sig { returns(Dependabot::Python::MarkerEvaluator) }
@@ -392,9 +395,7 @@ module Dependabot
           files = ([file_path] + constraint_paths).uniq
           return unless files.intersect?(target_paths)
 
-          pin_paths = constraint_paths
-          pin_paths = [file_path] + pin_paths if File.basename(file_path).start_with?("constraints")
-          [files, pin_paths.uniq, nil]
+          [files, files, nil]
         end
 
         sig do
@@ -786,7 +787,7 @@ module Dependabot
         sig { params(requirement_string: String).returns(T.nilable(Pin)) }
         def parse_requirement(requirement_string)
           package_requirement, marker = split_requirement_and_marker(requirement_string)
-          return nil unless marker_satisfied_for_python?(marker)
+          return nil unless release_marker_satisfied?(marker)
           return nil if package_requirement.nil?
 
           match = package_requirement.match(PACKAGE_SPECIFIER)
@@ -801,16 +802,10 @@ module Dependabot
         end
 
         sig { params(marker: T.nilable(String)).returns(T::Boolean) }
-        def marker_satisfied_for_python?(marker)
+        def release_marker_satisfied?(marker)
           return true if marker.nil? || marker.empty?
-          return false unless marker.match?(/\bpython(?:_full)?_version\b/)
 
-          marker_satisfied?(marker, language_version_manager.python_version)
-        end
-
-        sig { params(marker: String, python_version: String).returns(T::Boolean) }
-        def marker_satisfied?(marker, python_version)
-          marker_evaluator.marker_satisfied?(marker: marker, python_version: python_version)
+          marker_evaluator.marker_satisfied?(marker: marker, python_version: language_version_manager.python_version)
         end
 
         sig { params(pyproject: Dependabot::DependencyFile).returns(FileParser::PyprojectDocument) }

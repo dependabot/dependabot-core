@@ -1256,17 +1256,17 @@ RSpec.describe Dependabot::Python::UpdateChecker do
           let(:botocore_requires_dist) do
             [
               "urllib3 (<1.27,>=1.25.4) ; " \
-              "(python_version < '3.0' or python_full_version >= '3.11.0') and extra == 'crt'",
+              "(python_version < '3.0' or python_full_version >= '3.11.0') and sys_platform == 'linux'",
               "jmespath (<2.0.0,>=0.7.1)"
             ]
           end
 
-          it "evaluates nested python marker terms and still applies the python constraint" do
+          it "evaluates nested Python and platform marker terms" do
             expect(latest_resolvable_version).to be_nil
           end
         end
 
-        context "when requires_dist marker mixes python and non-python terms with or" do
+        context "when requires_dist marker mixes a Python term and an inactive extra with or" do
           let(:botocore_requires_dist) do
             [
               "urllib3 (<1.27,>=1.25.4) ; python_version < '3.0' or extra == 'crt'",
@@ -1274,12 +1274,12 @@ RSpec.describe Dependabot::Python::UpdateChecker do
             ]
           end
 
-          it "does not treat non-python markers as satisfying python marker checks" do
+          it "does not treat the inactive extra as satisfying the marker" do
             expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
           end
         end
 
-        context "when requires_dist marker mixes python and non-python terms with and" do
+        context "when requires_dist marker mixes a Python term and an inactive extra with and" do
           let(:botocore_requires_dist) do
             [
               "urllib3 (<1.27,>=1.25.4) ; python_version >= '3.0' and extra == 'crt'",
@@ -1287,8 +1287,8 @@ RSpec.describe Dependabot::Python::UpdateChecker do
             ]
           end
 
-          it "still applies the python constraint" do
-            expect(latest_resolvable_version).to be_nil
+          it "does not enforce the extra-only requirement" do
+            expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
           end
         end
 
@@ -1339,12 +1339,12 @@ RSpec.describe Dependabot::Python::UpdateChecker do
             ]
           end
 
-          it "still uses only python marker semantics for compatibility checks" do
+          it "applies the requirement to a base install" do
             expect(latest_resolvable_version).to be_nil
           end
         end
 
-        context "when requires_dist marker has unary not on non-python term in or expression" do
+        context "when requires_dist marker negates an extra term in an or expression" do
           let(:botocore_requires_dist) do
             [
               "urllib3 (<1.27,>=1.25.4) ; python_version < '3.0' or not extra == 'crt'",
@@ -1352,8 +1352,8 @@ RSpec.describe Dependabot::Python::UpdateChecker do
             ]
           end
 
-          it "does not treat non-python unary not term as satisfying python marker checks" do
-            expect(latest_resolvable_version).to be > Gem::Version.new("1.26.0")
+          it "applies the requirement to a base install" do
+            expect(latest_resolvable_version).to be_nil
           end
         end
 
