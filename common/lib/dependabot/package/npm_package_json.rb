@@ -18,6 +18,31 @@ module Dependabot
       DEPENDENCY_TYPES = %w(dependencies devDependencies optionalDependencies).freeze
       CATALOG_FIELDS = %w(catalog catalogs).freeze
 
+      # Updaters edit the original sections while iterating and need even non-string values.
+      sig do
+        params(
+          json: ObjectHash,
+          _block: T.proc.params(name: String, requirement: Object, type: String).void
+        ).void
+      end
+      def self.each_raw_dependency(json, &_block)
+        DEPENDENCY_TYPES.each do |type|
+          entries = json[type]
+          next unless entries
+
+          unless entries.is_a?(Hash) || entries.is_a?(Array)
+            raise TypeError, "package.json: #{type} must be an object or array"
+          end
+
+          entries.each do |raw_name, requirement|
+            name = T.cast(raw_name, Object)
+            raise TypeError, "package.json: #{type} keys must be strings" unless name.is_a?(String)
+
+            yield name, T.cast(requirement, Object), type
+          end
+        end
+      end
+
       sig { params(file: DependencyFile).returns(NpmPackageJson) }
       def self.from_file(file)
         new(T.cast(JSON.parse(T.must(file.content)), Object), file.path)
