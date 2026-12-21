@@ -4,7 +4,6 @@
 require "sorbet-runtime"
 require "dependabot/experiments"
 require "dependabot/docker/tag"
-require "dependabot/shared/shared_file_parser"
 
 module Dependabot
   module Docker
@@ -25,10 +24,10 @@ module Dependabot
       FROM_INSTRUCTION = /\A\s*FROM\s/i
       FROM_REFERENCE = /\A\s*FROM\s+(?:--platform=\S+\s+)?(?<reference>\S+)/i
       ARG_INSTRUCTION = /\A\s*ARG\s/i
-      # Lines are read one at a time, so a file is not expanded at all when a FROM line continues
-      # before its image reference, or when its header has a continued instruction or another
-      # escape character.
-      CONTINUED_FROM_LINE = /\A\s*FROM(?:\s+--platform=\S+)?\s*\\\s*\z/i
+      # Lines are read one at a time, so a file is not expanded when a FROM line continues before its
+      # image reference ends (`FROM \` or `FROM image:\`), or when a line before the first FROM continues.
+      # A file with an `# escape=` directive is not expanded either, since these checks assume `\`.
+      CONTINUED_FROM_LINE = /\A\s*FROM(?:\s+--platform=\S+)?(?:\s*|\s+\S*[^\s\\])\\\s*\z/i
       ESCAPE_DIRECTIVE = /\A\s*#\s*escape\s*=/i
       # Comments don't continue onto the next line.
       CONTINUED_INSTRUCTION = /\A\s*[^#\s].*\\\s*\z/
@@ -43,12 +42,6 @@ module Dependabot
         \s*\z
       /ix
       VALUE_GROUPS = %w(double_quoted single_quoted bare).freeze
-      # An image reference that FileParser::FROM_LINE reads whole. One it reads only in part, such
-      # as a registry without a dot, would be reported under the wrong name or tag.
-      PARSED_REFERENCE = %r{
-        \A(?:#{Shared::SharedFileParser::REGISTRY}/)?#{Shared::SharedFileParser::IMAGE}
-        (?::\w[\w.-]{0,127})?(?:@sha256:[0-9a-f]{64})?\z
-      }x
       NO_DEFAULT = "it uses no global ARG with a default that can be substituted"
       REFERENCE = /\$(?:\{(?<braced>[A-Za-z_]\w*)\}|(?<bare>[A-Za-z_]\w*))/
       # Any use of an ARG, including the forms with a modifier that REFERENCE leaves alone.
@@ -105,8 +98,12 @@ module Dependabot
       sig { returns(T::Hash[Integer, String]) }
       attr_reader :skipped
 
-      sig { params(content: String).void }
-      def initialize(content)
+      # `image_spec` is FileParser::IMAGE_SPEC. A FROM line is expanded only if the pattern matches the
+      # entire reference after substitution, because the parser would otherwise report part of it, for
+      # example `localhost:5000/app:1.0` as image `localhost` with tag `5000`.
+      sig { params(content: String, image_spec: Regexp).void }
+      def initialize(content, image_spec:)
+        @image_spec = T.let(/\A(?:#{image_spec})\z/, Regexp)
         @lines = T.let(content.lines, T::Array[String])
         @expanded = T.let({}, T::Hash[Integer, ExpandedLine])
         @skipped = T.let({}, T::Hash[Integer, String])
@@ -155,7 +152,7 @@ module Dependabot
       sig { returns(T.nilable(String)) }
       def file_skip_reason
         if @lines.any? { |line| line.match?(CONTINUED_FROM_LINE) }
-          "a FROM line in the file continues before its image reference"
+          "a FROM line in the file continues before its image reference ends"
         elsif header.any? { |line| line.match?(UNSUPPORTED_HEADER_LINE) }
           "the lines before the first FROM have an escape directive or a continued instruction"
         end
@@ -179,9 +176,7 @@ module Dependabot
           .returns(T.nilable(String))
       end
       def skip_reason(line, candidates, unexpanded)
-        unless line.reference_text.match?(PARSED_REFERENCE)
-          return "the parser would not read #{line.reference_text} whole"
-        end
+        return "the parser would not read #{line.reference_text} whole" unless line.reference_text.match?(@image_spec)
 
         tag_runs, digest_runs = version_runs(line)
         return "its version or digest comes from more than one place" if tag_runs.length > 1 || digest_runs.length > 1
@@ -191,14 +186,17 @@ module Dependabot
           return "an ARG in its version or digest is also used elsewhere"
         end
 
-        "a pinned digest would override --build-arg changes to its tag" if pin_overrides_arg?(tag_runs, digest_runs)
+        "a pinned digest would override --build-arg changes to its tag" if pin_overrides_arg?(line, digest_runs)
       end
 
-      # docker_pin_digests adds a digest to an unpinned image. A tag from an ARG is there to be overridden
-      # with --build-arg, which a digest after it would silently defeat.
-      sig { params(tag_runs: T::Array[Run], digest_runs: T::Array[Run]).returns(T::Boolean) }
-      def pin_overrides_arg?(tag_runs, digest_runs)
-        Dependabot::Experiments.enabled?(:docker_pin_digests) && digest_runs.empty? && tag_runs.any?(&:arg)
+      # docker_pin_digests adds a digest to an unpinned image. An ARG anywhere in the tag is there to be
+      # overridden with --build-arg, which a digest after it would silently defeat.
+      sig { params(line: ExpandedLine, digest_runs: T::Array[Run]).returns(T::Boolean) }
+      def pin_overrides_arg?(line, digest_runs)
+        return false unless Dependabot::Experiments.enabled?(:docker_pin_digests) && digest_runs.empty?
+
+        _, tag, = components(line.reference_text)
+        runs_in(line, (tag.begin + 1)...tag.end).any?(&:arg)
       end
 
       # Whether an ARG in `args` also feeds text other than the version runs `own`: elsewhere in the

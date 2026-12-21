@@ -40,7 +40,7 @@ module Dependabot
         dependency_set = DependencySet.new
 
         dockerfiles.each do |dockerfile|
-          expansion = GlobalArgExpansion.new(T.must(dockerfile.content))
+          expansion = GlobalArgExpansion.new(T.must(dockerfile.content), image_spec: IMAGE_SPEC)
           expansion.skipped.each do |index, reason|
             Dependabot.logger.info("Not substituting global ARGs on line #{index + 1} of #{dockerfile.path}: #{reason}")
           end

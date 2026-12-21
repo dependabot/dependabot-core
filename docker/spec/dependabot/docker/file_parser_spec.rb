@@ -818,6 +818,10 @@ RSpec.describe Dependabot::Docker::FileParser do
                 "FROM node:${NODE_VERSION}\n",
                 [["node", "14", [{ tag: "14", platform: "$BUILDPLATFORM" }, { tag: "14" }]]]
               ],
+              "a FROM line continued after its image reference" => [
+                "ARG VERSION=3.12\nFROM python:${VERSION} \\\n  AS build\n",
+                [["python", "3.12", { tag: "3.12" }]]
+              ],
               "a comment ending in a backslash before the first FROM" => [
                 "#   docker build \\\n#     --build-arg TAG=17.10 .\nARG TAG=17.04\nFROM ubuntu:${TAG}\n",
                 [["ubuntu", "17.04", { tag: "17.04" }]]
@@ -856,6 +860,10 @@ RSpec.describe Dependabot::Docker::FileParser do
               "a version ARG shared with another image on a continued FROM line" => [
                 "ARG VERSION=3.12\nFROM python:${VERSION} AS build\n" \
                 "FROM --platform=linux/amd64 \\\n    my-fork/python:${VERSION} AS runtime\n",
+                []
+              ],
+              "a version ARG shared with another image through a continued reference" => [
+                "ARG VERSION=3.12\nFROM python:${VERSION} AS build\nFROM my-fork/python:\\\n${VERSION}\n",
                 []
               ],
               "a version ARG shared by a pinned and an unpinned image" => [
@@ -906,6 +914,10 @@ RSpec.describe Dependabot::Docker::FileParser do
             {
               "a version in an ARG" => ["ARG NODE_VERSION=20\nFROM node:${NODE_VERSION}-alpine\n", []],
               "the whole image in an ARG" => ["ARG BASE=ubuntu:22.04\nFROM $BASE\n", []],
+              "an ARG after the version in the tag" => [
+                "ARG ALPINE_VERSION=3.20\nFROM node:20-alpine${ALPINE_VERSION}\n",
+                [["node", "20-alpine", { tag: "20-alpine" }]]
+              ],
               "a version in an ARG, already pinned" => [
                 "ARG NODE_VERSION=20\nFROM node:${NODE_VERSION}@sha256:#{digest}\n",
                 [["node", "20", { tag: "20", digest: digest }]]
