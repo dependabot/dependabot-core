@@ -85,7 +85,7 @@ module Dependabot
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def layer_primaries
           txt_primaries = requirement_family_files.select do |f|
-            f.name.end_with?(".txt") && self.class.manifest_txt_filename?(f.name)
+            f.name.end_with?(".txt") && self.class.manifest_txt_filename?(f.path)
           end
           compiled_stems = txt_primaries.map { |f| requirements_stem(f.name) }
 

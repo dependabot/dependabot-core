@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "tmpdir"
 require "dependabot/python"
 
 RSpec.describe Dependabot::Python::DependencyGrapher do
@@ -68,6 +69,42 @@ RSpec.describe Dependabot::Python::DependencyGrapher do
       credentials: [],
       reject_external_code: false
     )
+  end
+
+  it "does not retain an old child requirement when only the child graph is refreshed" do
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p(File.join(dir, "requirements"))
+      FileUtils.mkdir_p(File.join(dir, ".git"))
+      File.write(File.join(dir, "requirements.txt"), "-r requirements/runtime.txt\nattrs==24.1.0\n")
+      File.write(File.join(dir, "requirements/runtime.in"), "requests\n")
+      runtime = File.join(dir, "requirements/runtime.txt")
+      File.write(runtime, "requests==2.32.4\n")
+
+      root_snapshots = graph_requirements(dir, "/")
+      child_snapshots = graph_requirements(dir, "/requirements")
+      expect(child_snapshots.fetch("/requirements/runtime.txt")).to contain_exactly("pkg:pypi/requests@2.32.4")
+
+      File.write(runtime, "requests==2.32.5\n")
+      refreshed_snapshots = root_snapshots.merge(graph_requirements(dir, "/requirements")) do |path, _, _|
+        raise "Overlapping graph manifests: #{path}"
+      end
+
+      expect(refreshed_snapshots).to eq(
+        "/requirements.txt" => ["pkg:pypi/attrs@24.1.0"],
+        "/requirements/runtime.txt" => ["pkg:pypi/requests@2.32.5"]
+      )
+    end
+  end
+
+  def graph_requirements(repo_path, directory)
+    source = Dependabot::Source.new(provider: "github", repo: "example/repo", directory: directory)
+    files = Dependabot::Python::FileFetcher.new(
+      source: source, credentials: [], repo_contents_path: repo_path, options: { graph_job: true }
+    ).files
+    parser = Dependabot::Python::FileParser.new(dependency_files: files, source: source, credentials: [])
+    described_class.new(file_parser: parser).manifest_group_snapshots.to_h do |snapshot|
+      [snapshot.manifest_file.path, snapshot.resolved_dependencies.keys]
+    end
   end
 
   describe "#relevant_dependency_file" do
