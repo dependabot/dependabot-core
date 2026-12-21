@@ -273,8 +273,8 @@ option_parse = OptionParser.new do |opts|
     $options[:reject_external_code] = true
   end
 
-  opts_req_desc = "Options: lockfile_only, auto, widen_ranges, bump_versions or " \
-                  "bump_versions_if_necessary"
+  opts_req_desc = "Options: lockfile_only, auto, widen_ranges, bump_versions, " \
+                  "bump_versions_if_necessary or bump_versions_minor_floor"
   opts.on("--requirements-update-strategy STRATEGY", opts_req_desc) do |value|
     if value == "auto"
       $options[:requirements_update_strategy] = nil
