@@ -15,11 +15,12 @@ require "dependabot/shared_helpers"
 
 module Dependabot
   module Terraform
-    # Keep temporary provider override handling with the existing lockfile update logic.
+    # Remaining methods depend on base-class state; override and verification logic is extracted separately.
     class FileUpdater < Dependabot::FileUpdaters::Base # rubocop:disable Metrics/ClassLength
       extend T::Sig
 
       require_relative "file_updater/provider_cli_config_builder"
+      require_relative "file_updater/provider_lockfile_updater"
 
       include FileSelector
 
@@ -172,7 +173,7 @@ module Dependabot
         content.match(declaration_regex).to_s
                .match(hashes_object_regex).to_s
                .split("\n").map { |hash| hash.match(hashes_string_regex).to_s }
-               .select { |h| h.match?(/^h1:/) }
+               .select { |hash| hash.match?(/^h1:/) }
       end
 
       sig { params(content: String, declaration_regex: Regexp).returns(String) }
@@ -182,9 +183,7 @@ module Dependabot
       end
 
       sig do
-        params(
-          new_req: Dependabot::DependencyRequirement
-        )
+        params(new_req: Dependabot::DependencyRequirement)
           .returns([String, String, Regexp])
       end
       def lockfile_details(new_req)
@@ -310,12 +309,10 @@ module Dependabot
             update_constraints: !local_name.nil?
           )
 
-          # Terraform will occasionally update h1 hashes without updating the version of the dependency
-          # Here we make sure the dependency's version actually changes in the lockfile
-          unless T.cast(updated_dependency.scan(declaration_regex).first, String).scan(/^\s*version\s*=.*/) ==
-                 original_dependency.scan(/^\s*version\s*=.*/)
-            content.sub!(declaration_regex, updated_dependency)
-          end
+          # Terraform occasionally updates h1 hashes without changing the provider version.
+          updated_version = T.cast(updated_dependency.scan(declaration_regex).first, String).scan(/^\s*version\s*=.*/)
+          original_version = original_dependency.scan(/^\s*version\s*=.*/)
+          content.sub!(declaration_regex, updated_dependency) unless updated_version == original_version
         rescue SharedHelpers::HelperSubprocessFailed => e
           retry_after_module_install(e)
           retry
@@ -344,8 +341,15 @@ module Dependabot
         original_constraints = original_dependency&.match(/^\s*constraints\s*=\s*"([^"]*)"/)&.captures&.first
         updated_manifest_files.each { |file| File.write(file.name, file.content) }
         local_name = provider_local_name(provider_source) unless original_dependency.nil?
-        lockfile, verified_lockfile = lock_provider(
-          content.sub(declaration_regex, ""), provider_source, platforms, local_name
+        lockfile, verified_lockfile = ProviderLockfileUpdater.new(
+          dependency: dependency,
+          terraform_env: terraform_env
+        ).update(
+          content: content.sub(declaration_regex, ""),
+          provider_source: provider_source,
+          platforms: platforms,
+          local_name: local_name,
+          declaration_regex: declaration_regex
         )
         constraints = original_constraints
         if local_name && dependency.requirements != dependency.previous_requirements
@@ -432,83 +436,6 @@ module Dependabot
         source = "hashicorp/#{source}" if source.count("/").zero?
         source = "registry.terraform.io/#{source}" if source.count("/") == 1
         source.casecmp(provider_source)&.zero? || false
-      end
-
-      sig do
-        params(content: String, provider_source: String, platforms: String, local_name: T.nilable(String))
-          .returns([String, T.nilable(String)])
-      end
-      def lock_provider(content, provider_source, platforms, local_name)
-        override_path = T.let(nil, T.nilable(String))
-        lockfile_content = T.let(nil, T.nilable(String))
-        override_files = Dir.glob(["override.tf", "*_override.tf", "override.tf.json", "*_override.tf.json"])
-        begin
-          if local_name
-            override_contents = "terraform {\n  required_providers {\n    #{local_name} = { " \
-                                "source = #{provider_source.dump}, " \
-                                "version = #{('= ' + T.must(dependency.version)).dump} }\n  }\n}\n"
-            File.open(override_filename(override_files.max), "wx") do |file|
-              override_path = file.path
-              file.write(override_contents)
-            end
-          end
-          File.write(".terraform.lock.hcl", content)
-          SharedHelpers.run_shell_command(
-            "terraform providers lock #{platforms} #{provider_source}",
-            fingerprint: "terraform providers lock <platforms> <provider_source>",
-            env: terraform_env
-          )
-          lockfile_content = File.read(".terraform.lock.hcl")
-        ensure
-          File.unlink(override_path) if override_path
-        end
-
-        verified_lockfile = verify_locked_provider_version(provider_source, platforms, lockfile_content) if local_name
-        [lockfile_content, verified_lockfile]
-      end
-
-      sig { params(last_override: T.nilable(String)).returns(String) }
-      def override_filename(last_override)
-        suffix = "_dependabot_generated_override.tf"
-        return "zzzz#{suffix}" unless last_override
-        return "#{last_override}#{suffix}" if last_override.bytesize + suffix.bytesize <= 255
-
-        prefix = +""
-        last_override.each_char do |character|
-          break if prefix.bytesize + character.bytesize > 255 - suffix.bytesize - 4
-
-          prefix << character
-        end
-        until prefix.empty?
-          character = T.must(prefix.slice!(-1))
-          codepoint = character.ord + 1
-          codepoint = 0xE000 if (0xD800..0xDFFF).cover?(codepoint)
-          codepoint += 1 if codepoint == 47
-          next if codepoint > 0x10FFFF
-
-          return "#{prefix}#{codepoint.chr(Encoding::UTF_8)}#{suffix}"
-        end
-        raise Dependabot::DependencyFileNotResolvable, "Cannot create a later Terraform override filename"
-      end
-
-      sig { params(provider_source: String, platforms: String, lockfile_content: String).returns(String) }
-      def verify_locked_provider_version(provider_source, platforms, lockfile_content)
-        File.write(".terraform.lock.hcl", lockfile_content)
-        SharedHelpers.run_shell_command(
-          "terraform providers lock #{platforms} #{provider_source}",
-          fingerprint: "terraform providers lock <platforms> <provider_source>",
-          env: terraform_env
-        )
-        verified_lockfile = File.read(".terraform.lock.hcl")
-        verified_entry = T.cast(
-          verified_lockfile.scan(lockfile_declaration_regex(provider_source)).first,
-          T.nilable(String)
-        )
-        verified_version = verified_entry&.match(/^\s*version\s*=\s*"([^"]+)"/)&.captures&.first
-        return verified_lockfile if verified_version == dependency.version
-
-        raise Dependabot::DependencyFileNotResolvable,
-              "Terraform locked #{provider_source} to #{verified_version}, expected #{dependency.version}"
       end
 
       sig { void }
@@ -659,6 +586,10 @@ module Dependabot
 
       RESOLVE_ERROR = /Could not retrieve providers for locking/
       CONSTRAINTS_ERROR = /no available releases match/
+      VERIFICATION_CONSTRAINTS_ERROR = /
+        (?:constraints?.*(?:do\s+not|don't|does\s+not|doesn't)\s+match|
+          (?:do\s+not|don't|does\s+not|doesn't)\s+match.*constraints?)
+      /ix
 
       # Handles errors with specific to yarn error codes
       sig { params(error: SharedHelpers::HelperSubprocessFailed).void }
@@ -671,6 +602,14 @@ module Dependabot
         raise Dependabot::DependencyFileNotResolvable,
               "Error while updating lockfile, " \
               "no matching constraints found."
+      end
+
+      sig { params(error: SharedHelpers::HelperSubprocessFailed).void }
+      def handle_verification_error(error)
+        return unless sanitize_message(error.message).match?(VERIFICATION_CONSTRAINTS_ERROR)
+
+        raise Dependabot::DependencyFileNotResolvable,
+              "Error while verifying the selected provider version, constraints do not match."
       end
 
       sig { params(message: String).returns(String) }

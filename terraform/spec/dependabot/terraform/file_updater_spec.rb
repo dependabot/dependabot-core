@@ -1,7 +1,7 @@
-# typed: false
+# typed: true
 # frozen_string_literal: true
 
-# Sorbet cannot resolve the error_message fixture defined only in child contexts.
+# RSpec's dynamically defined fixtures prevent strict typing across this legacy spec.
 
 require "spec_helper"
 require "base64"
@@ -12,6 +12,8 @@ require "dependabot/terraform/file_updater"
 require_common_spec "file_updaters/shared_examples_for_file_updaters"
 
 RSpec.describe Dependabot::Terraform::FileUpdater do
+  extend T::Sig
+
   subject(:updater) do
     described_class.new(
       dependency_files: files,
@@ -981,11 +983,14 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
         let(:remote_module_constraints) { nil }
         let(:user_override_allows_selected) { false }
         let(:selected_version_incompatible) { false }
+        let(:verification_lock_errors) { T.let([], T::Array[String]) }
 
+        sig { returns(T::Array[String]) }
         def generated_override_files
           Dir.glob("*dependabot_*_override.tf") - ["zz_dependabot_override.tf"]
         end
 
+        sig { void }
         def stub_provider_lock
           original_lockfile = files.find { |file| file.name == ".terraform.lock.hcl" }.content
           final_lock_attempts = 0
@@ -995,8 +1000,12 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
               config_path = kwargs.dig(:env, "TF_CLI_CONFIG_FILE")
               cli_config_contents << File.read(config_path) if config_path
               final_lock_attempts += 1 unless command.include?("-no-color")
+              if (message = verification_lock_error(command, final_lock_attempts))
+                raise Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: message, error_context: {})
+              end
+
               simulate_provider_lock(command, final_lock_attempts, original_lockfile)
-            elsif retry_lock && command.start_with?("terraform init")
+            elsif (retry_lock || verification_lock_errors.any?) && command.start_with?("terraform init")
               ""
             else
               original.call(command, **kwargs)
@@ -1004,6 +1013,14 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
         end
 
+        sig { params(command: String, final_lock_attempts: Integer).returns(T.nilable(String)) }
+        def verification_lock_error(command, final_lock_attempts)
+          return if command.include?("-no-color") || !generated_override_files.empty? || final_lock_attempts <= 1
+
+          verification_lock_errors.shift
+        end
+
+        sig { params(command: String, final_lock_attempts: Integer, original_lockfile: String).returns(String) }
         def simulate_provider_lock(command, final_lock_attempts, original_lockfile)
           if !command.include?("-no-color") && (fail_lock || (retry_lock && final_lock_attempts == 1))
             expect(generated_override_files.length).to eq(1)
@@ -1013,7 +1030,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
           pinned = generated_override_files.any?
           if pinned
-            expect(File.read(generated_override_files.first)).to include(
+            expect(File.read(T.must(generated_override_files.first))).to include(
               'source = "registry.terraform.io/hashicorp/aws"', 'version = "= 3.42.0"'
             )
           end
@@ -1029,6 +1046,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           ""
         end
 
+        sig { params(pinned: T::Boolean).returns(String) }
         def simulated_provider_constraints(pinned)
           if remote_module_constraints && !pinned
             ">= 3.40.0, #{remote_module_constraints}"
@@ -1037,6 +1055,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
         end
 
+        sig { params(command: String, final_lock_attempts: Integer, pinned: T::Boolean).returns(String) }
         def simulated_provider_version(command, final_lock_attempts, pinned)
           return "3.42.0" if pinned
           return "3.41.0" if selected_version_incompatible && !command.include?("-no-color")
@@ -1046,6 +1065,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           "3.42.0"
         end
 
+        sig { returns(T::Boolean) }
         def user_override_has_version?
           Dir.glob("*override.tf").any? { |path| File.read(path).match?(/version\s*=/) }
         end
@@ -1120,6 +1140,45 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           end
         end
 
+        context "when validating the selected version" do
+          let(:existing_override) { true }
+          let(:override_contents) do
+            <<~TF
+              terraform {
+                required_providers {
+                  aws = {
+                    version = "= 3.45.0"
+                  }
+                }
+              }
+            TF
+          end
+
+          before do
+            allow(Dependabot::SharedHelpers).to receive(:reset_git_repo)
+            File.write(override_path, override_contents)
+          end
+
+          it "classifies a provider constraint error from the verification lock" do
+            verification_lock_errors << "Provider constraints do not match the selected version"
+
+            expect { updated_dependency_files }
+              .to raise_error(Dependabot::DependencyFileNotResolvable, /constraints do not match/)
+          end
+
+          it "classifies a provider constraint error after retrying terraform init" do
+            verification_lock_errors.push(
+              "terraform init required before locking",
+              "Provider constraints do not match the selected version"
+            )
+
+            expect { updated_dependency_files }
+              .to raise_error(Dependabot::DependencyFileNotResolvable, /constraints do not match/)
+            expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+              .with("terraform init -backend=false -input=false -no-color", env: anything).once
+          end
+        end
+
         context "when the override already exists" do
           let(:existing_override) { true }
           let(:override_contents) { "# User override\n" }
@@ -1143,6 +1202,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
           let(:user_override_content) { "# User override\n" }
           let(:lock_commands) { [] }
 
+          sig { params(file: String).returns(Dependabot::Dependency) }
           def lockfile_provider_dependency(file:)
             requirement = {
               requirement: ">= 3.37.0, < 3.46.0",
@@ -2622,6 +2682,7 @@ RSpec.describe Dependabot::Terraform::FileUpdater do
     describe "#error_handler" do
       subject(:error_handler) { Dependabot::Terraform::FileUpdaterErrorHandler.new }
 
+      let(:error_message) { "" }
       let(:error) { instance_double(Dependabot::SharedHelpers::HelperSubprocessFailed, message: error_message) }
 
       context "when the error message contains no resolvable releases" do
