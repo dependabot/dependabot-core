@@ -178,6 +178,153 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
   end
 
+  context "with a dependency pinned in a nested constraints file" do
+    let(:dependency_requirements) { [{ file: "constraints.txt", requirement: "==1.2.4", groups: [], source: nil }] }
+    let(:dependency_files) do
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c constraints.txt\n"),
+        Dependabot::DependencyFile.new(
+          name: "constraints.txt",
+          content: "django==1.2.4\n-c nested/constraints-core.txt\n"
+        ),
+        Dependabot::DependencyFile.new(
+          name: "nested/constraints-core.txt",
+          content: "pydantic==2.13.5\n-c ../constraints.txt\n"
+        )
+      ]
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["pydantic==2.14.0"] } }.to_json)
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")
+        .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+    end
+
+    it "rejects a release that requires changing the nested pin" do
+      expect(resolver.latest_resolvable_version).to be_nil
+    end
+  end
+
+  context "with a dependency in a nested constraints file" do
+    let(:dependency_name) { "pydantic-core" }
+    let(:dependency_version) { "2.46.5" }
+    let(:dependency_requirements) do
+      [{ file: "a/nested/constraints-core.txt", requirement: "==2.46.5", groups: [], source: nil }]
+    end
+    let(:pypi_url) { "https://pypi.org/simple/pydantic-core/" }
+    let(:pypi_response) do
+      '<a href="pydantic_core-2.50.5.tar.gz">pydantic_core-2.50.5.tar.gz</a>'
+    end
+    let(:dependency_files) do
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c a/constraints.txt\n"),
+        Dependabot::DependencyFile.new(
+          name: "a/constraints.txt",
+          content: "pydantic==2.13.5\n-c nested/constraints-core.txt\n"
+        ),
+        Dependabot::DependencyFile.new(name: "a/nested/constraints-core.txt", content: "pydantic-core==2.46.5\n")
+      ]
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/pydantic-core/2.50.5/json/")
+        .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["pydantic-core==2.46.5"] } }.to_json)
+    end
+
+    it "checks the parent pin against an update in the nested file" do
+      expect(resolver.latest_resolvable_version).to be_nil
+    end
+  end
+
+  context "with a platform-marked constraint pin" do
+    let(:dependency_requirements) { [{ file: "constraints.txt", requirement: "==1.2.4", groups: [], source: nil }] }
+    let(:dependency_files) do
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c constraints.txt\n"),
+        Dependabot::DependencyFile.new(
+          name: "constraints.txt",
+          content: "django==1.2.4\npydantic==2.13.5; sys_platform == 'linux'\n"
+        )
+      ]
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["pydantic==2.14.0"] } }.to_json)
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")
+        .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+    end
+
+    it "rejects a release that conflicts with the platform pin" do
+      expect(resolver.latest_resolvable_version).to be_nil
+    end
+  end
+
+  context "with updates in multiple constraint scopes" do
+    let(:dependency_name) { "pydantic" }
+    let(:dependency_version) { "2.13.5" }
+    let(:dependency_requirements) do
+      [{ file: "a/constraints.txt", requirement: "==2.13.5", groups: [], source: nil }]
+    end
+    let(:dependency_files) do
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(
+          name: "a/constraints.txt",
+          content: "pydantic==2.13.5\npydantic-core==2.46.5\n"
+        ),
+        Dependabot::DependencyFile.new(
+          name: "b/constraints.txt",
+          content: "pydantic==2.13.5\npydantic-core==2.46.5\n"
+        )
+      ]
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.14.4/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["pydantic-core==2.50.5"] } }.to_json)
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["pydantic-core==2.46.5"] } }.to_json)
+      stub_request(:get, "https://pypi.org/pypi/pydantic-core/2.50.5/json/")
+        .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+    end
+
+    it "validates the companion against every scope where it will be updated" do
+      parent_old = [{ file: "a/constraints.txt", requirement: "==2.13.5", groups: [], source: nil }]
+      parent_new = [{ file: "a/constraints.txt", requirement: "==2.14.4", groups: [], source: nil }]
+      core_old = %w(a b).map do |scope|
+        { file: "#{scope}/constraints.txt", requirement: "==2.46.5", groups: [], source: nil }
+      end
+      core_new = core_old.map { |requirement| requirement.merge(requirement: "==2.50.5") }
+      updates = [
+        Dependabot::Dependency.new(
+          name: "pydantic",
+          version: "2.14.4",
+          previous_version: "2.13.5",
+          requirements: parent_new,
+          previous_requirements: parent_old,
+          package_manager: "pip"
+        ),
+        Dependabot::Dependency.new(
+          name: "pydantic-core",
+          version: "2.50.5",
+          previous_version: "2.46.5",
+          requirements: core_new,
+          previous_requirements: core_old,
+          package_manager: "pip"
+        )
+      ]
+
+      expect(resolver.compatible_coupled_updates?(updates, [])).to be(false)
+    end
+  end
+
   describe "#latest_resolvable_version" do
     subject(:latest_resolvable_version) { resolver.latest_resolvable_version }
 
