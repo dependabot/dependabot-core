@@ -403,10 +403,9 @@ module Dependabot
             .returns(T.nilable(ConstraintScope))
         end
         def pyproject_constraint_scope_for_file(pyproject, target_paths)
-          declared_paths = constraints_for_pyproject(pyproject)
-          return if declared_paths.empty?
+          constraint_paths = constraints_for_pyproject(pyproject)
+          return if constraint_paths.empty?
 
-          constraint_paths = declared_paths.flat_map { |path| constraint_file_graph_paths(path) }.uniq
           pyproject_path = normalize_path(pyproject.name)
           matching_requirement_paths = target_paths.select do |path|
             pyproject_matches_requirement_files?(pyproject: pyproject, requirement_files: [path])
@@ -653,16 +652,9 @@ module Dependabot
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def requirement_constraint_declaration_files
           dependency_files.select do |file|
-            requirements_manifest_file?(file) || requirement_constraints_from_file(file).any?
+            basename = File.basename(normalize_path(file.name))
+            basename.end_with?(".txt", ".in") && basename.start_with?("requirements", "constraints")
           end
-        end
-
-        sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
-        def requirements_manifest_file?(file)
-          basename = File.basename(normalize_path(file.name))
-          return true if basename.start_with?("requirements")
-
-          false
         end
 
         sig { returns(T::Array[String]) }
@@ -690,9 +682,9 @@ module Dependabot
 
         sig { params(pyproject: Dependabot::DependencyFile).returns(T::Array[String]) }
         def constraints_for_pyproject(pyproject)
-          pyproject_document_for(pyproject).pip_constraint_paths.map do |path|
-            resolve_constraint_path(path: path, declaring_file: pyproject)
-          end
+          pyproject_document_for(pyproject).pip_constraint_paths.flat_map do |path|
+            constraint_file_graph_paths(resolve_constraint_path(path: path, declaring_file: pyproject))
+          end.uniq
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }

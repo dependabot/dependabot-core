@@ -211,20 +211,20 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     let(:dependency_name) { "pydantic-core" }
     let(:dependency_version) { "2.46.5" }
     let(:dependency_requirements) do
-      [{ file: "a/nested/constraints-core.txt", requirement: "==2.46.5", groups: [], source: nil }]
+      [{ file: "a/nested/core-pins.txt", requirement: "==2.46.5", groups: [], source: nil }]
     end
     let(:pypi_url) { "https://pypi.org/simple/pydantic-core/" }
     let(:pypi_response) do
       '<a href="pydantic_core-2.50.5.tar.gz">pydantic_core-2.50.5.tar.gz</a>'
     end
-    let(:parent_manifest) { "-c a/constraints.txt\n" }
-    let(:parent_constraint) { "pydantic==2.13.5\n-c nested/constraints-core.txt\n" }
+    let(:parent_manifest) { Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c a/parent-pins.txt\n") }
+    let(:parent_constraint) { "pydantic==2.13.5\n-c nested/core-pins.txt\n" }
     let(:dependency_files) do
       [
         python_version_file,
-        Dependabot::DependencyFile.new(name: "requirements.txt", content: parent_manifest),
-        Dependabot::DependencyFile.new(name: "a/constraints.txt", content: parent_constraint),
-        Dependabot::DependencyFile.new(name: "a/nested/constraints-core.txt", content: "pydantic-core==2.46.5\n")
+        parent_manifest,
+        Dependabot::DependencyFile.new(name: "a/parent-pins.txt", content: parent_constraint),
+        Dependabot::DependencyFile.new(name: "a/nested/core-pins.txt", content: "pydantic-core==2.46.5\n")
       ]
     end
 
@@ -240,10 +240,25 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
 
     context "when the declaring requirements manifest pins the parent" do
-      let(:parent_manifest) { "pydantic==2.13.5\n-c a/nested/constraints-core.txt\n" }
+      let(:parent_manifest) do
+        Dependabot::DependencyFile.new(
+          name: "requirements.txt",
+          content: "pydantic==2.13.5\n-c a/nested/core-pins.txt\n"
+        )
+      end
       let(:parent_constraint) { "" }
 
       it "rejects a standalone update that conflicts with the manifest pin" do
+        expect(resolver.latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "when a pyproject declares the parent constraint file" do
+      let(:parent_manifest) do
+        Dependabot::DependencyFile.new(name: "a/pyproject.toml", content: "[tool.pip]\nconstraints = 'parent-pins.txt'")
+      end
+
+      it "protects a pin in a nested file without a conventional constraints name" do
         expect(resolver.latest_resolvable_version).to be_nil
       end
     end

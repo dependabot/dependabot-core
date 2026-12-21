@@ -208,7 +208,9 @@ RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
 
         expect(service).to have_received(:create_pull_request).once do |change, _|
           expect(change.updated_dependencies.map(&:name)).to contain_exactly("pydantic", "pydantic-core", "idna")
-          expect(updated_constraints(change)).to include("idna==3.7")
+          expect(updated_constraints(change).lines).to contain_exactly(
+            "pydantic==2.14.4\n", "pydantic-core==2.50.5\n", "idna==3.7\n", "requests==2.31.0\n"
+          )
         end
         expect(unavailable_metadata).to have_been_requested.once
         expect(Dependabot.logger).to have_received(:warn).with(a_string_including("503", "requests@2.31.0")).once
@@ -223,8 +225,10 @@ RSpec.describe Dependabot::Updater::Operations::CreateGroupUpdatePullRequest do
 
           expect(service).to have_received(:create_pull_request).once do |change, _|
             expect(change.updated_dependencies.map(&:name)).to eq(["idna"])
+            expect(updated_constraints(change)).to eq(constraints.sub("idna==3.6", "idna==3.7"))
           end
           expect(unavailable_metadata).to have_been_requested.once
+          expect(Dependabot.logger).to have_received(:warn).with(a_string_including("503", "requests@2.31.0")).once
         end
       end
     end
