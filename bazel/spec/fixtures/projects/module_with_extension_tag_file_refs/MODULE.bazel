@@ -1,0 +1,26 @@
+module(name = "example")
+
+include("//deps:extensions.MODULE.bazel")
+
+crate = use_extension("@rules_rust//rust:extensions.bzl", "crate")
+cargo_files = ["//third_party:rust/Cargo.toml"]
+cargo_files_alias = cargo_files
+cargo_lockfile_path = "@@//:Cargo.lock"
+crate.from_cargo(
+    cargo_lockfile = cargo_lockfile_path,
+    manifests = [] + [
+        '@//:Cargo.toml',
+        # [docs] must not truncate the manifest expression.
+        "@foreign//config:external.toml",
+    ] + [] + [
+        "//config:concatenated.toml",
+    ],
+)
+crate.from_cargo(manifests = cargo_files_alias)
+crate.from_cargo(lockfile = "//locks")
+crate.from_cargo(manifests = ["@example//root_alias:Cargo.toml"])
+
+# cargo_config = "//config:external.toml"
+crate.from_cargo(cargo_config = "")
+crate.from_cargo(cargo_config = "//config:cargo.toml")
+crate.from_cargo(lockfile = "//config:rust.lock")

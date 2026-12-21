@@ -47,6 +47,54 @@ RSpec.describe Dependabot::Bundler::FileUpdater::LockfileUpdater do
     end
   end
 
+  describe "with lockfile metadata" do
+    let(:dependency) do
+      Dependabot::Dependency.new(
+        name: "business",
+        version: "1.5.0",
+        previous_version: "1.4.0",
+        requirements: [],
+        previous_requirements: [],
+        package_manager: "bundler"
+      )
+    end
+    let(:files) { bundler_project_dependency_files("explicit_ruby_in_lockfile") }
+    let(:lockfile) { files.find { |file| file.name == "Gemfile.lock" } }
+    let(:temporary_lockfile_contents) { [] }
+
+    before do
+      allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess) do
+        temporary_lockfile_contents << File.read("Gemfile.lock")
+
+        lockfile.content.sub("business (1.4.0)", "business (1.5.0)")
+      end
+    end
+
+    it "passes the complete lockfile to the native helper" do
+      expect(updated_lockfile_content).to include("business (1.5.0)")
+      expect(temporary_lockfile_contents).to eq([lockfile.content])
+    end
+
+    context "with a YAML support file" do
+      let(:files) do
+        super() + [Dependabot::DependencyFile.new(
+          name: "config/.standard.yml",
+          content: "ruby_version: 2.6\n",
+          support_file: true
+        )]
+      end
+
+      it "makes the YAML file available to the native helper" do
+        allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess) do
+          expect(File.read("config/.standard.yml")).to eq("ruby_version: 2.6\n")
+          lockfile.content.sub("business (1.4.0)", "business (1.5.0)")
+        end
+
+        expect(updated_lockfile_content).to include("business (1.5.0)")
+      end
+    end
+  end
+
   describe "with lockfiles that include checksums" do
     let(:dependency) do
       Dependabot::Dependency.new(

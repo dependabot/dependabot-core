@@ -1,0 +1,11 @@
+[tool.poetry]
+name = "subdependency-locked-version"
+version = "0.1.0"
+description = "Poetry project that locks a second version of a package only for a subdependency"
+authors = ["Test <test@example.com>"]
+package-mode = false
+
+[tool.poetry.dependencies]
+python = "^3.9"
+urllib3 = { version = "<2", python = "<3.10" }
+types-requests = { version = ">=2.32", python = ">=3.10" }

@@ -73,7 +73,7 @@ RSpec.describe Dependabot::Composer::MetadataFinder do
       it { is_expected.to eq("https://github.com/Seldaek/monolog") }
 
       it "caches the call to packagist" do
-        2.times { source_url }
+        2.times { finder.source_url }
         expect(WebMock).to have_requested(:get, packagist_url).once
       end
 
@@ -112,7 +112,7 @@ RSpec.describe Dependabot::Composer::MetadataFinder do
       it { is_expected.to eq("https://bitbucket.org/Seldaek/monolog") }
 
       it "caches the call to packagist" do
-        2.times { source_url }
+        2.times { finder.source_url }
         expect(WebMock).to have_requested(:get, packagist_url).once
       end
     end
@@ -126,7 +126,7 @@ RSpec.describe Dependabot::Composer::MetadataFinder do
       it { is_expected.to be_nil }
 
       it "caches the call to packagist" do
-        2.times { source_url }
+        2.times { finder.source_url }
         expect(WebMock).to have_requested(:get, packagist_url).once
       end
 
@@ -178,6 +178,138 @@ RSpec.describe Dependabot::Composer::MetadataFinder do
       before { stub_request(:get, packagist_url).to_return(status: 404) }
 
       it { is_expected.to be_nil }
+    end
+
+    context "when malformed source metadata is repaired" do
+      sig { returns(String) }
+      let(:packagist_response) { '{"packages":{"monolog/monolog":[{"homepage":42}]}}' }
+
+      it "reports the consumed homepage with package and field context" do
+        expect { finder.source_url }.to raise_error(
+          TypeError, %r{Packagist.*monolog/monolog.*versions\[0\].*homepage.*string}
+        )
+      end
+
+      it "refetches after the failed lookup through the same finder" do
+        expect { finder.source_url }.to raise_error(TypeError)
+
+        stub_request(:get, packagist_url).to_return(
+          status: 200,
+          body: '{"packages":{"monolog/monolog":[{"homepage":"https://github.com/Seldaek/monolog"}]}}'
+        )
+
+        expect(finder.source_url).to eq("https://github.com/Seldaek/monolog")
+        WebMock.assert_requested(:get, packagist_url, times: 2)
+      end
+    end
+
+    context "when a homepage precedes unused malformed metadata" do
+      sig { returns(String) }
+      let(:packagist_response) do
+        JSON.generate(
+          "packages" => {
+            "monolog/monolog" => [
+              {
+                "homepage" => "https://github.com/Seldaek/monolog",
+                "source" => { "url" => 42 },
+                "version" => false, "time" => [], "dist" => false
+              },
+              false
+            ]
+          }
+        )
+      end
+
+      it "ignores unused fields and stops before later malformed entries" do
+        expect(finder.source_url).to eq("https://github.com/Seldaek/monolog")
+      end
+    end
+
+    context "when a usable homepage has a malformed source object" do
+      sig { returns(String) }
+      let(:packagist_response) do
+        '{"packages":{"monolog/monolog":[{"homepage":"https://github.com/Seldaek/monolog","source":false}]}}'
+      end
+
+      it "keeps the existing source-object read ahead of homepage selection" do
+        expect { finder.source_url }.to raise_error(TypeError, /versions\[0\].*source.*object/)
+      end
+    end
+
+    context "when the source URL is consumed" do
+      sig { returns(String) }
+      let(:packagist_response) { '{"packages":{"monolog/monolog":[{"source":{"url":42}}]}}' }
+
+      it "reports its field context" do
+        expect { finder.source_url }.to raise_error(TypeError, /versions\[0\].*source\.url.*string/)
+      end
+    end
+
+    context "when source candidates require GHES probes" do
+      # rubocop:disable RSpec/ScatteredLet -- Grouping lets would detach their required Sorbet signatures.
+      sig { returns(String) }
+      let(:packagist_response) do
+        JSON.generate(
+          "packages" => {
+            "monolog/monolog" => [
+              {
+                "homepage" => "https://homepage-probe.example.test/org/repo",
+                "source" => { "url" => "https://source-probe.example.test/org/repo" }
+              },
+              { "homepage" => "https://unused-probe.example.test/org/repo" }
+            ]
+          }
+        )
+      end
+
+      sig { returns(T::Array[String]) }
+      let(:probes) { [] }
+      # rubocop:enable RSpec/ScatteredLet
+
+      before do
+        stub_request(:get, "https://homepage-probe.example.test/status").to_return do
+          probes << "homepage"
+          { status: 404 }
+        end
+        stub_request(:get, "https://source-probe.example.test/status").to_return do
+          probes << "source"
+          { status: 200, headers: { "X-GitHub-Request-Id" => "test" } }
+        end
+      end
+
+      it "tries the homepage before the source and stops after the first usable URL" do
+        expect(finder.source_url).to eq("https://source-probe.example.test/org/repo")
+        expect(probes).to eq(%w(homepage source))
+        expect(WebMock).not_to have_requested(:get, "https://unused-probe.example.test/status")
+      end
+    end
+
+    context "when the response is null" do
+      sig { returns(String) }
+      let(:packagist_response) { "null" }
+
+      it "caches the absent source through the finder" do
+        2.times { expect(finder.source_url).to be_nil }
+        expect(WebMock).to have_requested(:get, packagist_url).once
+      end
+    end
+
+    context "when the selected versions form a map" do
+      sig { returns(String) }
+      let(:packagist_response) { '{"packages":{"monolog/monolog":{"1.0.0":{"homepage":"https://github.com/org/repo"}}}}' }
+
+      it "does not expand the lookup's supported collection shapes" do
+        expect { finder.source_url }.to raise_error(TypeError, /Packagist.*versions.*array/)
+      end
+    end
+
+    context "when the selected version map is empty" do
+      sig { returns(String) }
+      let(:packagist_response) { '{"packages":{"monolog/monolog":{}}}' }
+
+      it "preserves the empty collection's absent source" do
+        expect(finder.source_url).to be_nil
+      end
     end
   end
 end

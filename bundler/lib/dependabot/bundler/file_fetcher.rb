@@ -183,19 +183,36 @@ module Dependabot
         ruby_files =
           files.select { |f| f.name.end_with?(".rb", "Gemfile", ".gemspec") }
 
-        paths = ruby_files.flat_map do |file|
-          IncludedPathFinder.new(file: file).find_included_paths
+        required_paths = []
+        optional_paths = []
+        ruby_files.each do |file|
+          finder = IncludedPathFinder.new(file: file)
+          required_paths.concat(finder.find_required_included_paths)
+          optional_paths.concat(finder.find_optional_included_paths)
         end
 
         @find_included_files ||= T.let(
-          paths.filter_map do |path|
+          required_paths.filter_map do |path|
             # Skip excluded included files
             next nil if Dependabot::FileFiltering.should_exclude_path?(path, "included file", @exclude_paths)
 
             fetch_file_from_host(path)
-          end.tap { |req_files| req_files.each { |f| f.support_file = true } }, # rubocop:disable Style/MultilineBlockChain
+          end.concat(
+            optional_paths.filter_map do |path|
+              next nil if Dependabot::FileFiltering.should_exclude_path?(path, "included file", @exclude_paths)
+
+              fetch_optional_file(path)
+            end
+          ).tap { |req_files| req_files.each { |f| f.support_file = true } }, # rubocop:disable Style/MultilineBlockChain
           T.nilable(T::Array[DependencyFile])
         )
+      end
+
+      sig { params(path: String).returns(T.nilable(DependencyFile)) }
+      def fetch_optional_file(path)
+        fetch_file_if_present(path)
+      rescue Dependabot::DependencyFileNotFound
+        nil
       end
 
       sig { params(dir_path: T.any(String, Pathname)).returns(T::Array[DependencyFile]) }
@@ -219,7 +236,7 @@ module Dependabot
       sig { returns(T::Array[String]) }
       def fetch_path_gemspec_paths
         if lockfile
-          parsed_lockfile = CachedLockfileParser.parse(T.must(sanitized_lockfile_content))
+          parsed_lockfile = CachedLockfileParser.parse(T.must(T.must(lockfile).content))
           parsed_lockfile.specs
                          .select { |s| s.source.instance_of?(::Bundler::Source::Path) }
                          .map { |s| lockfile_path_source_path(s.source) }.uniq
@@ -245,14 +262,6 @@ module Dependabot
           fetch_child_gemfiles(file: T.must(gemfile), previously_fetched_files: []),
           T.nilable(T::Array[DependencyFile])
         )
-      end
-
-      # TODO: Stop sanitizing the lockfile once we have bundler 2 installed
-
-      sig { returns T.nilable(String) }
-      def sanitized_lockfile_content
-        regex = FileUpdater::LockfileUpdater::LOCKFILE_ENDING
-        lockfile&.content&.gsub(regex, "")
       end
 
       sig do

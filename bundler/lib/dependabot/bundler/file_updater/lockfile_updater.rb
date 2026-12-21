@@ -135,7 +135,7 @@ module Dependabot
         sig { void }
         def write_temporary_dependency_files
           File.write(T.must(gemfile).name, prepared_gemfile_content(T.must(gemfile)))
-          File.write(T.must(lockfile).name, sanitized_lockfile_body)
+          File.write(T.must(lockfile).name, T.must(T.must(lockfile).content))
 
           write_gemspecs(top_level_gemspecs)
           write_ruby_version_file
@@ -143,6 +143,7 @@ module Dependabot
           write_gemspecs(path_gemspecs)
           write_specification_files
           write_imported_ruby_files
+          write_yaml_support_files
 
           evaled_gemfiles.each do |file|
             path = file.name
@@ -194,6 +195,14 @@ module Dependabot
             path = file.name
             FileUtils.mkdir_p(Pathname.new(path).dirname)
             File.write(path, file.content)
+          end
+        end
+
+        sig { void }
+        def write_yaml_support_files
+          Helpers.yaml_support_files(dependency_files).each do |file|
+            FileUtils.mkdir_p(Pathname.new(file.name).dirname)
+            File.write(file.name, file.content)
           end
         end
 
@@ -356,7 +365,7 @@ module Dependabot
                                        .dependency_name || File.basename(path, ".gemspec")
 
           gemspec_specs =
-            CachedLockfileParser.parse(sanitized_lockfile_body).specs
+            CachedLockfileParser.parse(T.must(T.must(lockfile).content)).specs
                                 .select { |s| s.name == gem_name && gemspec_sources.include?(s.source.class) }
 
           gemspec_specs.first&.version&.to_s || "0.0.1"
@@ -400,13 +409,6 @@ module Dependabot
           @lockfile ||=
             dependency_files.find { |f| f.name == "Gemfile.lock" } ||
             dependency_files.find { |f| f.name == "gems.locked" }
-        end
-
-        # TODO: Stop sanitizing the lockfile once we have bundler 2 installed
-        sig { returns(String) }
-        def sanitized_lockfile_body
-          content = T.must(lockfile).content
-          T.must(content).gsub(LOCKFILE_ENDING, "")
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }

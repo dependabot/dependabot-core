@@ -8,6 +8,7 @@ require "dependabot/file_parsers/base"
 require "dependabot/file_parsers/base/dependency_set"
 require "dependabot/shared_helpers"
 require "dependabot/python/requirement"
+require "dependabot/python/requirement_parser"
 require "dependabot/errors"
 require "dependabot/python/language"
 require "dependabot/python/native_helpers"
@@ -128,7 +129,7 @@ module Dependabot
 
         return PipCompilePackageManager.new(T.must(detect_pipcompile_version)) if detect_pipcompile_version
 
-        PipPackageManager.new(detect_pip_version)
+        PipPackageManager.new(T.must(detect_pip_version))
       end
 
       # Detects the version of poetry. If the version cannot be detected, it returns nil
@@ -137,13 +138,8 @@ module Dependabot
         if poetry_files
           package_manager = PoetryPackageManager::NAME
 
-          version = package_manager_version(package_manager)
-                    .to_s.split("version ").last&.split(")")&.first
-
-          log_if_version_malformed(package_manager, version)
-
-          # makes sure we have correct version format returned
-          version if version&.match?(/^\d+(?:\.\d+)*$/)
+          version = package_manager_version(package_manager)&.split("version ")&.last&.split(")")&.first
+          version if version && valid_package_manager_version?(package_manager, version)
         end
       rescue StandardError
         nil
@@ -168,13 +164,8 @@ module Dependabot
         if pipcompile_in_file
           package_manager = PipCompilePackageManager::NAME
 
-          version = package_manager_version(package_manager)
-                    .to_s.split("version ").last&.split(")")&.first
-
-          log_if_version_malformed(package_manager, version)
-
-          # makes sure we have correct version format returned
-          version if version&.match?(/^\d+(?:\.\d+)*$/)
+          version = package_manager_version(package_manager)&.split("version ")&.last&.split(")")&.first
+          version if version && valid_package_manager_version?(package_manager, version)
         end
       rescue StandardError
         nil
@@ -186,34 +177,25 @@ module Dependabot
         if pipenv_files
           package_manager = PipenvPackageManager::NAME
 
-          version = package_manager_version(package_manager)
-                    .to_s.split("version ").last&.strip
-
-          log_if_version_malformed(package_manager, version)
-
-          # makes sure we have correct version format returned
-          version if version&.match?(/^\d+(?:\.\d+)*$/)
+          version = package_manager_version(package_manager)&.split("version ")&.last&.strip
+          version if version && valid_package_manager_version?(package_manager, version)
         end
       rescue StandardError
         nil
       end
 
-      # Detects the version of pip. If the version cannot be detected, it returns 0.0
-      sig { returns(String) }
+      sig { returns(T.nilable(String)) }
       def detect_pip_version
         package_manager = PipPackageManager::NAME
+        version = package_manager_version(package_manager)&.split("from")&.first&.split("pip")&.last&.strip
+        return unless version
 
-        version = package_manager_version(package_manager)
-                  .split("from").first&.split("pip")&.last&.strip
-
-        log_if_version_malformed(package_manager, version)
-
-        version&.match?(/^\d+(?:\.\d+)*$/) ? version : UNDETECTED_PACKAGE_MANAGER_VERSION
+        valid_package_manager_version?(package_manager, version) ? version : UNDETECTED_PACKAGE_MANAGER_VERSION
       rescue StandardError
         nil
       end
 
-      sig { params(package_manager: String).returns(T.any(String, T.untyped)) }
+      sig { params(package_manager: String).returns(T.nilable(String)) }
       def package_manager_version(package_manager)
         version_info = SharedHelpers.run_shell_command("pyenv exec #{package_manager} --version")
         Dependabot.logger.info("Package manager #{package_manager}, Info : #{version_info}")
@@ -236,14 +218,11 @@ module Dependabot
       end
 
       sig { params(package_manager: String, version: String).returns(T::Boolean) }
-      def log_if_version_malformed(package_manager, version)
-        # logs warning if malformed version is found
-        if version.match?(/^\d+(?:\.\d+)*$/)
-          true
-        else
-          Dependabot.logger.warn("Detected #{package_manager} with malformed version #{version}")
-          false
-        end
+      def valid_package_manager_version?(package_manager, version)
+        return true if version.match?(/^\d+(?:\.\d+)*$/)
+
+        Dependabot.logger.warn("Detected #{package_manager} with malformed version #{version}")
+        false
       end
 
       sig { returns(String) }
@@ -483,18 +462,8 @@ module Dependabot
           .each do |file|
             path = file.name
             FileUtils.mkdir_p(Pathname.new(path).dirname)
-            File.write(path, remove_imports(file))
+            File.write(path, RequirementParser.content_for_helper(file))
           end
-      end
-
-      sig { params(file: T.untyped).returns(T.untyped) }
-      def remove_imports(file)
-        return file.content if file.path.end_with?(".tar.gz", ".whl", ".zip")
-
-        file.content.lines
-            .reject { |l| l.match?(/^['"]?(?<path>\..*?)(?=\[|#|'|"|$)/) }
-            .reject { |l| l.match?(/^(?:-e)\s+['"]?(?<path>.*?)(?=\[|#|'|"|$)/) }
-            .join
       end
 
       sig { params(name: String, extras: T::Array[String]).returns(String) }
@@ -509,7 +478,7 @@ module Dependabot
         { extras: extras.join(",") }
       end
 
-      sig { override.returns(T.untyped) }
+      sig { override.void }
       def check_required_files
         filenames = dependency_files.map(&:name)
         return if filenames.any? { |name| name.end_with?(".txt", ".in") }

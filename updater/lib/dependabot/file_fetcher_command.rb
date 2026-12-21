@@ -16,6 +16,12 @@ module Dependabot
     extend T::Sig
     include FileFetcherCommandConnectivity
 
+    sig { params(directory: String).returns(T::Boolean) }
+    def self.glob?(directory)
+      # We could tighten this up, but it's probably close enough.
+      directory.include?("*") || directory.include?("?") || (directory.include?("[") && directory.include?("]"))
+    end
+
     # BaseCommand does not implement this method, so we should expose
     # the instance variable for error handling to avoid raising a
     # NotImplementedError if it is referenced
@@ -109,7 +115,7 @@ module Dependabot
 
       normalized_directories = T.must(job.source.directories)
       normalized_directory = T.must(normalized_directories.first)
-      return if glob?(normalized_directory)
+      return if self.class.glob?(normalized_directory)
 
       job.source.directory = normalized_directory
       job.source.directories = nil
@@ -211,7 +217,7 @@ module Dependabot
       path = T.must(job.repo_contents_path)
       directories = Dir.chdir(path) do
         job.source.directories&.map do |dir|
-          next dir unless glob?(dir)
+          next dir unless self.class.glob?(dir)
 
           dir = dir.delete_prefix("/")
           Dir.glob(dir, File::FNM_DOTMATCH).select { |d| File.directory?(d) }.map { |d| "/#{d}" }
@@ -426,12 +432,6 @@ module Dependabot
         error_type: error_details.error_type,
         error_details: error_details.error_detail
       )
-    end
-
-    sig { params(directory: String).returns(T::Boolean) }
-    def glob?(directory)
-      # We could tighten this up, but it's probably close enough.
-      directory.include?("*") || directory.include?("?") || (directory.include?("[") && directory.include?("]"))
     end
 
     sig { returns(Dependabot::GitMetadataFetcher) }

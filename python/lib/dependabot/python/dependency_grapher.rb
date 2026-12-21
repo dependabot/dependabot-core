@@ -1,7 +1,6 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "json"
 require "sorbet-runtime"
 require "pathname"
 
@@ -11,6 +10,7 @@ require "dependabot/python/file_parser"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/pip_compile_file_matcher"
+require "dependabot/python/pipenv_graph"
 require "dependabot/python/pipenv_runner"
 require "dependabot/python/requirement_references"
 require "dependabot/python/shared_file_fetcher"
@@ -20,6 +20,7 @@ module Dependabot
   module Python
     class DependencyGrapher < Dependabot::DependencyGraphers::Base
       require_relative "dependency_grapher/lockfile_generator"
+      require_relative "dependency_grapher/poetry_lock_resolver"
       require_relative "dependency_grapher/requirements_layers"
 
       sig { override.returns(Dependabot::DependencyFile) }
@@ -69,6 +70,15 @@ module Dependabot
         # Checked last, as the package manager is memoised and must see any generated lockfile.
         file_parser.options[:requirement_roots] = true if supports_layering?
         super
+      end
+
+      # Poetry can lock one package at several versions, each behind its own environment marker, so we report every
+      # locked version instead of the single version per package name that the file parser selects.
+      sig { override.returns(T::Hash[String, Dependabot::DependencyGraphers::ResolvedDependency]) }
+      def resolved_dependencies
+        prepare! unless prepared
+        with_subdependencies = !errored_fetching_subdependencies
+        poetry_lock_resolver&.resolved_dependencies(@dependencies, with_subdependencies:) { |d| build_purl(d) } || super
       end
 
       # Layering is specific to pip / pip-compile for Python.
@@ -215,6 +225,20 @@ module Dependabot
         false
       end
 
+      # A lockfile or manifest that we cannot read degrades the graph to the parsed versions instead of failing the
+      # job. These are the errors that the readers raise for invalid TOML and for invalid structure.
+      sig { returns(T.nilable(PoetryLockResolver)) }
+      def poetry_lock_resolver
+        return unless python_package_manager == PoetryPackageManager::NAME
+
+        PoetryLockResolver.for_project(lockfile: poetry_lock, manifest: pyproject_toml)
+      rescue Dependabot::DependencyFileNotParseable, TypeError => e
+        errored_fetching_subdependencies!
+        @subdependency_error = e
+        Dependabot.logger.error("Error reading poetry.lock for locked versions: #{e.message}")
+        nil
+      end
+
       sig { returns(String) }
       def python_package_manager
         T.must(file_parser.ecosystem).package_manager.name
@@ -286,100 +310,9 @@ module Dependabot
 
       sig { returns(T::Hash[String, T::Array[String]]) }
       def fetch_package_relationships
-        case python_package_manager
-        when PoetryPackageManager::NAME
-          poetry_lock ? fetch_poetry_lock_relationships : {}
-        when PipenvPackageManager::NAME
-          pipfile_lock ? fetch_pipfile_lock_relationships : {}
-        else
-          {}
-        end
-      end
+        return {} unless python_package_manager == PipenvPackageManager::NAME && pipfile_lock
 
-      sig { returns(T::Hash[String, T::Array[String]]) }
-      def fetch_poetry_lock_relationships
-        TomlRB.parse(T.must(poetry_lock).content).fetch("package", []).each_with_object({}) do |pkg, rels|
-          next unless pkg.is_a?(Hash) && pkg["name"].is_a?(String)
-
-          parent = NameNormaliser.normalise(pkg["name"])
-          deps = pkg["dependencies"]
-          deps = {} unless deps.is_a?(Hash)
-          children = deps.keys.map { |name| NameNormaliser.normalise(name) }
-          rels[parent] = children
-        end
-      rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
-        raise Dependabot::DependencyFileNotParseable, T.must(poetry_lock).name
-      end
-
-      sig { returns(T::Hash[String, T::Array[String]]) }
-      def fetch_pipfile_lock_relationships
-        json_output = pipenv_runner.run_pipenv_graph
-        parse_pipenv_graph_output(json_output)
-      end
-
-      # Parses the JSON output from `pipenv graph --json`.
-      #
-      # The format is a flat list where each entry has a "package" object and a "dependencies" array:
-      #   [
-      #     {
-      #       "package": { "package_name": "requests", "installed_version": "2.32.5", ... },
-      #       "dependencies": [
-      #         { "package_name": "certifi", "installed_version": "2024.2.2", ... },
-      #         ...
-      #       ]
-      #     },
-      #     ...
-      #   ]
-      sig { params(json_output: String).returns(T::Hash[String, T::Array[String]]) }
-      def parse_pipenv_graph_output(json_output)
-        graph = JSON.parse(json_output)
-        return {} unless valid_pipenv_graph_array?(graph)
-
-        graph.each_with_object({}) do |entry, rels|
-          parent = pipenv_parent_name(entry)
-          next unless parent
-
-          rels[parent] = pipenv_child_names(entry)
-        end
-      rescue JSON::ParserError
-        Dependabot.logger.warn("Unexpected output from 'pipenv graph --json': could not parse as JSON")
-        {}
-      end
-
-      sig { params(graph: T.untyped).returns(T::Boolean) }
-      def valid_pipenv_graph_array?(graph)
-        return true if graph.is_a?(Array)
-
-        Dependabot.logger.warn("Unexpected output from 'pipenv graph --json': expected a JSON array")
-        false
-      end
-
-      sig { params(entry: T.untyped).returns(T.nilable(String)) }
-      def pipenv_parent_name(entry)
-        return nil unless entry.is_a?(Hash)
-
-        pkg = entry["package"]
-        return nil unless pkg.is_a?(Hash)
-
-        package_name = pkg["package_name"]
-        return nil unless package_name.is_a?(String)
-
-        NameNormaliser.normalise(package_name)
-      end
-
-      sig { params(entry: T.untyped).returns(T::Array[String]) }
-      def pipenv_child_names(entry)
-        deps = entry.is_a?(Hash) ? entry["dependencies"] : nil
-        return [] unless deps.is_a?(Array)
-
-        deps.filter_map do |dep|
-          next unless dep.is_a?(Hash)
-
-          package_name = dep["package_name"]
-          next unless package_name.is_a?(String)
-
-          NameNormaliser.normalise(package_name)
-        end
+        PipenvGraph.parse(pipenv_runner.run_pipenv_graph)
       end
 
       sig { returns(T::Set[String]) }
@@ -408,7 +341,7 @@ module Dependabot
       def language_version_manager
         @language_version_manager ||= T.let(
           LanguageVersionManager.new(
-            python_requirement_parser: python_requirement_parser
+            python_requirement_parser: python_requirement_parser, highest_for_major_version: true
           ),
           T.nilable(LanguageVersionManager)
         )
