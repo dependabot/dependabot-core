@@ -1136,7 +1136,7 @@ RSpec.describe Dependabot::GitCommitChecker do
               )
           end
 
-          its([:tag]) { is_expected.to eq("v1.11.1") }
+          its(:tag) { is_expected.to eq("v1.11.1") }
 
           it "asks the registry for the source URL only once" do
             local_tag_for_latest_version
@@ -1166,7 +1166,7 @@ RSpec.describe Dependabot::GitCommitChecker do
               )
           end
 
-          its([:tag]) { is_expected.to eq("v1.11.1") }
+          its(:tag) { is_expected.to eq("v1.11.1") }
         end
 
         context "when the git source is on an unknown host and the registry does not list the dependency" do
@@ -1185,7 +1185,7 @@ RSpec.describe Dependabot::GitCommitChecker do
             stub_request(:get, "https://git.example.com/status").to_return(status: 500)
           end
 
-          its([:tag]) { is_expected.to eq("v1.13.0") }
+          its(:tag) { is_expected.to eq("v1.13.0") }
 
           it "checks whether the host is GHES only once" do
             local_tag_for_latest_version
