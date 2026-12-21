@@ -28,7 +28,7 @@ module Dependabot
 
         MetadataCache = T.type_alias { T::Hash[[T::Array[String], String, String], [T::Array[String], Symbol]] }
         Pin = T.type_alias { [String, String] }
-        ConstraintScope = T.type_alias { [T::Array[String], T::Array[String]] }
+        ConstraintScope = T.type_alias { [T::Array[String], T::Array[String], T.nilable(String)] }
         # Consume the name, extras, and whitespace without backtracking into the specifier.
         PACKAGE_SPECIFIER = /\A([a-z\d][a-z\d._-]*+)(?:\[[^\]]++\])?\s*+(?:\(([^)@]*+)\)|([<>=!~][^@]*+))?\z/i
         EXACT_PIN = /\A={2,3}\s*([^\s*,]+)\z/
@@ -130,8 +130,8 @@ module Dependabot
           end.uniq
           return false if scopes.empty?
 
-          scopes.all? do |files, constraint_paths|
-            coupled_updates_compatible_in_scope?(updates, pyprojects, files, constraint_paths)
+          scopes.all? do |files, constraint_paths, pyproject_path|
+            coupled_updates_compatible_in_scope?(updates, pyprojects, files, constraint_paths, pyproject_path)
           end
         end
 
@@ -140,20 +140,25 @@ module Dependabot
             updates: T::Array[Dependabot::Dependency],
             pyprojects: T::Array[Dependabot::DependencyFile],
             files: T::Array[String],
-            constraint_paths: T::Array[String]
+            constraint_paths: T::Array[String],
+            pyproject_path: T.nilable(String)
           ).returns(T::Boolean)
         end
-        def coupled_updates_compatible_in_scope?(updates, pyprojects, files, constraint_paths)
+        def coupled_updates_compatible_in_scope?(updates, pyprojects, files, constraint_paths, pyproject_path)
           scoped_updates = updates.select do |update|
             dependency_requirement_files(update).intersect?(files)
           end
           return true if scoped_updates.empty?
-          return false if pyproject_scope_ambiguous_for_requirement_files?(files)
+          return false if pyproject_path.nil? && pyproject_scope_ambiguous_for_requirement_files?(files)
 
           names = scoped_updates.map(&:name)
           pins = constraint_pins_for_paths(constraint_paths).reject { |pin| names.include?(pin.first) }
           pins.concat(scoped_updates.map { |update| [update.name, T.must(update.version)] })
-          pyproject_pins = pinned_pyproject_dependencies(updated_files: pyprojects, requirement_files: files)
+          pyproject_pins = pinned_pyproject_dependencies(
+            updated_files: pyprojects,
+            requirement_files: files,
+            pyproject_path: pyproject_path
+          )
           scoped_updates.all? { |update| pair_member_compatible?(update, pins, pyproject_pins) }
         end
 
@@ -241,7 +246,8 @@ module Dependabot
 
           pyproject_pins = pinned_pyproject_dependencies(
             updated_files: [],
-            requirement_files: requirement_files_for_dependency
+            requirement_files: requirement_files_for_dependency,
+            pyproject_path: nil
           )
           return false unless peers_accept?(dependency.name, candidate, pyproject_pins, required: true)
           return true unless dependency.package_manager == "pip"
@@ -355,16 +361,20 @@ module Dependabot
           pyproject_constraints = relevant_pyproject_files_for_dependency.flat_map do |file|
             constraints_for_pyproject(file)
           end
-          manifest_constraints = constraint_scopes_for_requirement_files(requirements).flat_map { |_, paths| paths }
+          manifest_constraints = constraint_scopes_for_requirement_files(requirements).flat_map { |_, paths, _| paths }
           named_constraints + pyproject_constraints + manifest_constraints
         end
 
         sig { params(requirement_files: T::Array[String]).returns(T::Array[ConstraintScope]) }
         def constraint_scopes_for_requirement_files(requirement_files)
           target_paths = requirement_files.map { |path| normalize_path(path) }
-          scopes = requirement_constraint_declaration_files.filter_map do |file|
+          manifest_scopes = requirement_constraint_declaration_files.filter_map do |file|
             constraint_scope_for_file(file, target_paths)
           end
+          pyproject_scopes = pyproject_files.filter_map do |file|
+            pyproject_constraint_scope_for_file(file, target_paths)
+          end
+          scopes = manifest_scopes + pyproject_scopes
           return scopes.uniq unless scopes.empty?
 
           direct_constraint_scopes(target_paths)
@@ -384,7 +394,36 @@ module Dependabot
 
           pin_paths = constraint_paths
           pin_paths = [file_path] + pin_paths if File.basename(file_path).start_with?("constraints")
-          [files, pin_paths.uniq]
+          [files, pin_paths.uniq, nil]
+        end
+
+        sig do
+          params(pyproject: Dependabot::DependencyFile, target_paths: T::Array[String])
+            .returns(T.nilable(ConstraintScope))
+        end
+        def pyproject_constraint_scope_for_file(pyproject, target_paths)
+          declared_paths = constraints_for_pyproject(pyproject)
+          return if declared_paths.empty?
+
+          constraint_paths = declared_paths.flat_map { |path| constraint_file_graph_paths(path) }.uniq
+          pyproject_path = normalize_path(pyproject.name)
+          matching_requirement_paths = target_paths.select do |path|
+            pyproject_matches_requirement_files?(pyproject: pyproject, requirement_files: [path])
+          end
+          files = ([pyproject_path] + matching_requirement_paths + constraint_paths).uniq
+          return unless files.intersect?(target_paths)
+
+          pin_paths = constraint_paths.reject { |path| url_path?(path) }
+          [files, pin_paths, pyproject_path]
+        end
+
+        sig { params(path: String).returns(T::Array[String]) }
+        def constraint_file_graph_paths(path)
+          normalized_path = normalize_path(path)
+          return [normalized_path] if url_path?(normalized_path)
+
+          file = dependency_files.find { |candidate| normalize_path(candidate.name) == normalized_path }
+          [normalized_path] + (file ? requirement_constraints_from_file(file) : [])
         end
 
         sig { params(target_paths: T::Array[String]).returns(T::Array[ConstraintScope]) }
@@ -392,7 +431,7 @@ module Dependabot
           target_paths.filter_map do |path|
             next unless File.basename(path).start_with?("constraints") || constraints_files.include?(path)
 
-            [[path], [path]]
+            [[path], [path], nil]
           end
         end
 
@@ -457,11 +496,17 @@ module Dependabot
         sig do
           params(
             updated_files: T::Array[Dependabot::DependencyFile],
-            requirement_files: T::Array[String]
+            requirement_files: T::Array[String],
+            pyproject_path: T.nilable(String)
           ).returns(T::Array[Pin])
         end
-        def pinned_pyproject_dependencies(updated_files:, requirement_files:)
-          relevant_pyproject_files_for_requirement_files(requirement_files).flat_map do |original|
+        def pinned_pyproject_dependencies(updated_files:, requirement_files:, pyproject_path:)
+          projects = if pyproject_path
+                       pyproject_files.select { |file| normalize_path(file.name) == pyproject_path }
+                     else
+                       relevant_pyproject_files_for_requirement_files(requirement_files)
+                     end
+          projects.flat_map do |original|
             updated = updated_files.find { |file| file.path == original.path }
             document = if updated
                          FileParser::PyprojectDocument.from_content(T.must(updated.content))

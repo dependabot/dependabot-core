@@ -325,6 +325,64 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
   end
 
+  context "with multiple constraint files declared by one pyproject" do
+    let(:dependency_name) { "pydantic" }
+    let(:dependency_version) { "2.13.5" }
+    let(:dependency_requirements) do
+      [{ file: "constraints-parent.txt", requirement: "==2.13.5", groups: [], source: nil }]
+    end
+    let(:dependency_files) do
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: "[tool.pip]\nconstraints = ['constraints-parent.txt', 'constraints-core.txt']\n"
+        ),
+        Dependabot::DependencyFile.new(
+          name: "constraints-parent.txt",
+          content: "pydantic==2.13.5\nconsumer==1.0\n"
+        ),
+        Dependabot::DependencyFile.new(name: "constraints-core.txt", content: "pydantic-core==2.46.5\n")
+      ]
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.14.4/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["pydantic-core==2.50.5"] } }.to_json)
+      stub_request(:get, "https://pypi.org/pypi/pydantic-core/2.50.5/json/")
+        .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      stub_request(:get, "https://pypi.org/pypi/consumer/1.0/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["pydantic-core==2.46.5"] } }.to_json)
+    end
+
+    it "checks the full constraint set against the grouped update" do
+      parent_old = [{ file: "constraints-parent.txt", requirement: "==2.13.5", groups: [], source: nil }]
+      parent_new = [{ file: "constraints-parent.txt", requirement: "==2.14.4", groups: [], source: nil }]
+      core_old = [{ file: "constraints-core.txt", requirement: "==2.46.5", groups: [], source: nil }]
+      core_new = [{ file: "constraints-core.txt", requirement: "==2.50.5", groups: [], source: nil }]
+      updates = [
+        Dependabot::Dependency.new(
+          name: "pydantic",
+          version: "2.14.4",
+          previous_version: "2.13.5",
+          requirements: parent_new,
+          previous_requirements: parent_old,
+          package_manager: "pip"
+        ),
+        Dependabot::Dependency.new(
+          name: "pydantic-core",
+          version: "2.50.5",
+          previous_version: "2.46.5",
+          requirements: core_new,
+          previous_requirements: core_old,
+          package_manager: "pip"
+        )
+      ]
+
+      expect(resolver.compatible_coupled_updates?(updates, [])).to be(false)
+    end
+  end
+
   describe "#latest_resolvable_version" do
     subject(:latest_resolvable_version) { resolver.latest_resolvable_version }
 
