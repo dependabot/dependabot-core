@@ -72,7 +72,11 @@ public class RunWorker
         // The map is kept even when the list of directories is unchanged, because a directory can still resolve to
         // other roots as well as itself, for example when only some of its projects belong to another directory's
         // solution.
-        job = job with { RootDirectoriesByOriginalDirectory = resolution.RootDirectoriesByJobDirectory };
+        job = job with
+        {
+            RootDirectoriesByOriginalDirectory = resolution.RootDirectoriesByJobDirectory,
+            RawDirectoriesBeforeRootResolution = job.GetRawDirectories(),
+        };
         if (rootDirectories.SequenceEqual(originalDirectories))
         {
             return job;

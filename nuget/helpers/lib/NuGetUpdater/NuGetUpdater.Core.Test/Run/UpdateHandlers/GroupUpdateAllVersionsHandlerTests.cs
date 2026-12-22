@@ -1716,10 +1716,65 @@ public class GroupUpdateAllVersionsHandlerTests : UpdateHandlersTestsBase
     [InlineData("test-group", "/other", null, true)] // existing pull request belongs to a different directory
     [InlineData("Test-Group", "/src", null, true)] // group names are case-sensitive, so this pull request is for another group
     [InlineData("test-group", "/src/client", "/src/client", false)] // recorded before root-directory resolution changed the job's directory to /src
-    public async Task ExistingGroupPullRequestWithDifferentUpdatesDefersCreation(string existingPullRequestGroupName, string? existingPullRequestDirectory, string? directoryBeforeRootResolution, bool expectPullRequest)
+    public Task ExistingGroupPullRequestWithDifferentUpdatesDefersCreation(string existingPullRequestGroupName, string? existingPullRequestDirectory, string? directoryBeforeRootResolution, bool expectPullRequest)
+        => TestWithExistingGroupPullRequestAsync(
+            new Job()
+            {
+                Source = CreateJobSource("/src"),
+                RootDirectoriesByOriginalDirectory = directoryBeforeRootResolution is null
+                    ? ImmutableDictionary<string, ImmutableArray<string>>.Empty
+                    : ImmutableDictionary<string, ImmutableArray<string>>.Empty.Add(directoryBeforeRootResolution, ["/src"]),
+                DependencyGroups = [new() { Name = "test-group" }],
+                ExistingGroupPullRequests = [ExistingGroupPullRequest(existingPullRequestGroupName, ("Some.Dependency", existingPullRequestDirectory))],
+            },
+            expectPullRequest);
+
+    [Fact]
+    public Task ExistingGroupPullRequestUnderADeletedDirectoryDefersCreation()
+        // the job is still configured with /deleted, so the pull request that covers it and /src is still the group's
+        => TestWithExistingGroupPullRequestAsync(
+            new Job()
+            {
+                Source = CreateJobSource("/src", "/deleted"),
+                DependencyGroups = [new() { Name = "test-group" }],
+                ExistingGroupPullRequests = [ExistingGroupPullRequest("test-group", ("Some.Dependency", "/src"), ("Some.Dependency", "/deleted"))],
+            },
+            expectPullRequest: false);
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public Task SecurityAndMultiEcosystemJobsDoNotDeferToExistingGroupPullRequest(bool securityUpdatesOnly, bool multiEcosystemUpdate)
+        // the group's open pull request updates another dependency in the same directory; other jobs would defer to it
+        => TestWithExistingGroupPullRequestAsync(
+            new Job()
+            {
+                Source = CreateJobSource("/src"),
+                DependencyGroups = [new() { Name = "test-group", AppliesTo = securityUpdatesOnly ? "security-updates" : "version-updates" }],
+                ExistingGroupPullRequests = [ExistingGroupPullRequest("test-group", ("Some.Other.Dependency", "/src"))],
+                MultiEcosystemUpdate = multiEcosystemUpdate,
+                SecurityAdvisories = [new() { DependencyName = "Some.Dependency", AffectedVersions = [Requirement.Parse("= 1.0.0")] }],
+                SecurityUpdatesOnly = securityUpdatesOnly,
+            },
+            expectPullRequest: true);
+
+    private static GroupPullRequest ExistingGroupPullRequest(string groupName, params (string Name, string? Directory)[] dependencies) => new()
     {
-        // the existing group pull request is for an older version than the one now available; another pull request
-        // for the same group must not be opened next to it
+        DependencyGroupName = groupName,
+        Dependencies = [
+            .. dependencies.Select(d => new PullRequestDependency()
+            {
+                DependencyName = d.Name,
+                DependencyVersion = NuGetVersion.Parse("2.0.0"),
+                Directory = d.Directory,
+            }),
+        ],
+    };
+
+    private async Task TestWithExistingGroupPullRequestAsync(Job job, bool expectPullRequest)
+    {
+        // Some.Dependency 2.0.1 is available in /src, so a new group pull request is created unless the job defers to the
+        // one that's already open; two for the same group must not be open side by side
         var updatedDependencyList = new UpdatedDependencyList()
         {
             Dependencies = [
@@ -1785,28 +1840,7 @@ public class GroupUpdateAllVersionsHandlerTests : UpdateHandlersTestsBase
         expectedApiMessages.Add(new MarkAsProcessed("TEST-COMMIT-SHA"));
 
         await TestAsync(
-            job: new Job()
-            {
-                Source = CreateJobSource("/src"),
-                RootDirectoriesByOriginalDirectory = directoryBeforeRootResolution is null
-                    ? ImmutableDictionary<string, ImmutableArray<string>>.Empty
-                    : ImmutableDictionary<string, ImmutableArray<string>>.Empty.Add(directoryBeforeRootResolution, ["/src"]),
-                DependencyGroups = [new() { Name = "test-group" }],
-                ExistingGroupPullRequests = [
-                    new()
-                    {
-                        DependencyGroupName = existingPullRequestGroupName,
-                        Dependencies = [
-                            new()
-                            {
-                                DependencyName = "Some.Dependency",
-                                DependencyVersion = NuGetVersion.Parse("2.0.0"),
-                                Directory = existingPullRequestDirectory,
-                            }
-                        ]
-                    }
-                ]
-            },
+            job: job,
             files: [
                 ("src/project.csproj", "initial contents"),
             ],

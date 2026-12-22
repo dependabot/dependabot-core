@@ -53,11 +53,23 @@ public sealed record Job
         ImmutableDictionary<string, ImmutableArray<string>>.Empty;
 
     /// <summary>
-    /// The job's own directories before root-directory resolution replaced them in <see cref="Source"/>. Empty when
-    /// the directories weren't changed.
+    /// The directories the job was configured with, before root-directory resolution replaced them in
+    /// <see cref="Source"/>. Empty when root directories weren't resolved.
     /// </summary>
     [JsonIgnore]
-    public ImmutableArray<string> DirectoriesBeforeRootResolution => [.. RootDirectoriesByOriginalDirectory.Keys];
+    public ImmutableArray<string> RawDirectoriesBeforeRootResolution { get; init; } = [];
+
+    /// <summary>
+    /// Every directory the job was configured with, including any that root-directory resolution replaced or that no
+    /// longer exist in the repository. An open pull request can still be recorded under one of those.
+    /// </summary>
+    public ImmutableArray<string> GetConfiguredDirectories()
+    {
+        var rawDirectories = RawDirectoriesBeforeRootResolution.IsEmpty
+            ? GetRawDirectories()
+            : RawDirectoriesBeforeRootResolution;
+        return [.. rawDirectories, .. RootDirectoriesByOriginalDirectory.Keys];
+    }
 
     public ImmutableArray<string> GetRawDirectories()
     {

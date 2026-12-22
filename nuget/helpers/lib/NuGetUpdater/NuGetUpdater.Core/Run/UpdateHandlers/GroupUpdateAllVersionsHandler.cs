@@ -141,11 +141,11 @@ internal class GroupUpdateAllVersionsHandler : IUpdateHandler
             }
             else
             {
-                // an existing pull request may have been recorded before root-directory resolution changed the
-                // job's directories, so the job's original directories are in scope too
+                // an existing pull request may have been recorded under a directory that root-directory resolution
+                // replaced or that has since been deleted, so the job's configured directories are in scope too
                 var jobDirectories = directoryDiscoveries
                     .Select(d => d.Directory)
-                    .Concat(job.DirectoriesBeforeRootResolution);
+                    .Concat(job.GetConfiguredDirectories());
                 if (ShouldDeferToExistingGroupPullRequest(job, group, jobDirectories))
                 {
                     logger.Info($"Detected existing pull request for the dependency group '{group.Name}'.");

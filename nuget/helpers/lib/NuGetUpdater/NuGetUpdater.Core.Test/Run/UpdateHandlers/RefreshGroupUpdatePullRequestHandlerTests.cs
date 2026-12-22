@@ -2137,8 +2137,8 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
     {
         // the updater finds .config/dotnet-tools.json from the project's directory, but discovery didn't report it (as
         // with a copy nearer the project than the job directory); Some.Dependency would only be joining, edits it, then
-        // throws, and the edit is undone before Some.Other.Dependency, already in the pull request, is updated
-        string? toolManifestSeenByExistingMember = null;
+        // throws, and the edit is undone
+        using var repoContents = new TemporaryDirectory();
         await TestAsync(
             job: new Job()
             {
@@ -2186,7 +2186,6 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
                     throw new InvalidOperationException("update failed");
                 }
 
-                toolManifestSeenByExistingMember = await File.ReadAllTextAsync(toolManifestPath);
                 await File.WriteAllTextAsync(Path.Join(repoRoot, workspacePath), "updated contents");
                 return new UpdateOperationResult()
                 {
@@ -2208,17 +2207,18 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
                     PrBody = EndToEndTests.TestPullRequestBody,
                 },
                 new MarkAsProcessed("TEST-COMMIT-SHA"),
-            ]
+            ],
+            repoContentsPath: repoContents.DirectoryPath
         );
-        Assert.Equal("original tool manifest", toolManifestSeenByExistingMember);
+        Assert.Equal("original tool manifest", await File.ReadAllTextAsync(Path.Join(repoContents.DirectoryPath, "src/.config/dotnet-tools.json"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
     public async Task NewMemberFailureUndoesEditsToFileCreatedDuringDiscovery()
     {
         // discovery creates the project's imported generated.props; Some.Dependency would only be joining, edits it,
-        // then throws, and the edit is undone before Some.Other.Dependency, already in the pull request, is updated
-        string? generatedFileSeenByExistingMember = null;
+        // then throws, and the edit is undone
+        using var repoContents = new TemporaryDirectory();
         await TestAsync(
             job: new Job()
             {
@@ -2289,7 +2289,6 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
                     throw new InvalidOperationException("update failed");
                 }
 
-                generatedFileSeenByExistingMember = await File.ReadAllTextAsync(generatedFilePath);
                 await File.WriteAllTextAsync(Path.Join(repoRoot, workspacePath), "updated contents");
                 return new UpdateOperationResult()
                 {
@@ -2311,9 +2310,10 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
                     PrBody = EndToEndTests.TestPullRequestBody,
                 },
                 new MarkAsProcessed("TEST-COMMIT-SHA"),
-            ]
+            ],
+            repoContentsPath: repoContents.DirectoryPath
         );
-        Assert.Equal("generated contents", generatedFileSeenByExistingMember);
+        Assert.Equal("generated contents", await File.ReadAllTextAsync(Path.Join(repoContents.DirectoryPath, "src/generated.props"), TestContext.Current.CancellationToken));
     }
 
     [Fact]
@@ -2463,6 +2463,351 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
         );
     }
 
+    [Fact]
+    public async Task ExistingMembersInLaterDirectoriesAreUpdatedBeforeJoiningMembers()
+    {
+        // Another.Dependency would be joining the pull request in /src1, and Some.Dependency, which is in it, is in
+        // /src2; the directories share Directory.Packages.props and the two updates can't both apply. Some.Dependency is
+        // updated first even though its directory comes later, so it's Another.Dependency that's left out.
+        await TestAsync(
+            job: TwoDirectoryRefreshJob(),
+            files: [
+                ("Directory.Packages.props", "initial versions"),
+                ("src1/project.csproj", "initial contents"),
+                ("src2/project.csproj", "initial contents"),
+            ],
+            discoveryWorker: TwoDirectoryDiscovery(("Another.Dependency", "3.0.0"), ("Some.Dependency", "1.0.0")),
+            analyzeWorker: TwoDirectoryAnalyzer(),
+            updaterWorker: new TestUpdaterWorker(async input =>
+            {
+                var (repoRoot, workspacePath, dependencyName, _, newVersion, _) = input;
+                var versionsPath = Path.Join(repoRoot, "Directory.Packages.props");
+                if (await File.ReadAllTextAsync(versionsPath) != "initial versions")
+                {
+                    // the other dependency's update holds a shared dependency at a version this update can't use
+                    await File.WriteAllTextAsync(versionsPath, "partially updated versions");
+                    return new UpdateOperationResult() { UpdateOperations = [], Error = new UpdateNotPossible([dependencyName]) };
+                }
+
+                await File.WriteAllTextAsync(versionsPath, $"versions with {dependencyName} {newVersion}");
+                return new UpdateOperationResult()
+                {
+                    UpdateOperations = [new DirectUpdate() { DependencyName = dependencyName, NewVersion = NuGetVersion.Parse(newVersion), UpdatedFiles = ["/Directory.Packages.props"] }],
+                };
+            }),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: [
+                UpdaterStarted,
+                DirectoryDependencyList("/src1", "Another.Dependency", "3.0.0"),
+                DirectoryDependencyList("/src2", "Some.Dependency", "1.0.0"),
+                new UpdateNotPossible(["Another.Dependency"]),
+                UpdatedSomeDependencyPullRequest with
+                {
+                    UpdatedDependencyFiles = [new() { Directory = "/", Name = "Directory.Packages.props", Content = "versions with Some.Dependency 2.0.0" }],
+                },
+                new MarkAsProcessed("TEST-COMMIT-SHA"),
+            ]
+        );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NewMemberFailingInALaterDirectoryIsDroppedFromEveryDirectory(bool failInLaterDirectory)
+    {
+        // Another.Dependency would be joining the pull request in both directories; when its update succeeds in /src1
+        // but fails in /src2, its edits in both are undone, including those to the Directory.Packages.props they share
+        using var repoContents = new TemporaryDirectory();
+        await TestAsync(
+            job: TwoDirectoryRefreshJob(),
+            files: [
+                ("Directory.Packages.props", "initial versions"),
+                ("src1/project.csproj", "initial contents"),
+                ("src2/project.csproj", "initial contents"),
+            ],
+            discoveryWorker: TwoDirectoryDiscovery(("Another.Dependency", "3.0.0"), ("Another.Dependency", "3.0.0"), ("Some.Dependency", "1.0.0")),
+            analyzeWorker: TwoDirectoryAnalyzer(),
+            updaterWorker: new TestUpdaterWorker(async input =>
+            {
+                var (repoRoot, workspacePath, dependencyName, _, newVersion, _) = input;
+                var versionsPath = Path.Join(repoRoot, "Directory.Packages.props");
+                await File.AppendAllTextAsync(versionsPath, $", {dependencyName} in {workspacePath}");
+                await File.AppendAllTextAsync(Path.Join(repoRoot, workspacePath), $", {dependencyName}");
+                if (failInLaterDirectory && dependencyName == "Another.Dependency" && workspacePath == "/src2/project.csproj")
+                {
+                    return new UpdateOperationResult() { UpdateOperations = [], Error = new UpdateNotPossible([dependencyName]) };
+                }
+
+                return new UpdateOperationResult()
+                {
+                    UpdateOperations = [new DirectUpdate() { DependencyName = dependencyName, NewVersion = NuGetVersion.Parse(newVersion), UpdatedFiles = [workspacePath] }],
+                };
+            }),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: failInLaterDirectory
+                ? [
+                    UpdaterStarted,
+                    DirectoryDependencyList("/src1", "Another.Dependency", "3.0.0"),
+                    DirectoryDependencyList("/src2", ("Another.Dependency", "3.0.0"), ("Some.Dependency", "1.0.0")),
+                    new UpdateNotPossible(["Another.Dependency"]),
+                    UpdatedSomeDependencyPullRequest with
+                    {
+                        UpdatedDependencyFiles = [
+                            new() { Directory = "/", Name = "Directory.Packages.props", Content = "initial versions, Some.Dependency in /src2/project.csproj" },
+                            new() { Directory = "/src2", Name = "project.csproj", Content = "initial contents, Some.Dependency" },
+                        ],
+                    },
+                    new MarkAsProcessed("TEST-COMMIT-SHA"),
+                ]
+                : [
+                    UpdaterStarted,
+                    DirectoryDependencyList("/src1", "Another.Dependency", "3.0.0"),
+                    DirectoryDependencyList("/src2", ("Another.Dependency", "3.0.0"), ("Some.Dependency", "1.0.0")),
+                    new ClosePullRequest() { DependencyNames = ["Some.Dependency"], Reason = "dependencies_changed" },
+                    new CreatePullRequest()
+                    {
+                        Dependencies = [
+                            UpdatedDependency("Some.Dependency", "1.0.0", "2.0.0", "/src2", "/src2/project.csproj"),
+                            UpdatedDependency("Another.Dependency", "3.0.0", "4.0.0", "/src1", "/src1/project.csproj"),
+                            UpdatedDependency("Another.Dependency", "3.0.0", "4.0.0", "/src2", "/src2/project.csproj"),
+                        ],
+                        UpdatedDependencyFiles = [
+                            new() { Directory = "/", Name = "Directory.Packages.props", Content = "initial versions, Some.Dependency in /src2/project.csproj, Another.Dependency in /src1/project.csproj, Another.Dependency in /src2/project.csproj" },
+                            new() { Directory = "/src1", Name = "project.csproj", Content = "initial contents, Another.Dependency" },
+                            new() { Directory = "/src2", Name = "project.csproj", Content = "initial contents, Some.Dependency, Another.Dependency" },
+                        ],
+                        BaseCommitSha = "TEST-COMMIT-SHA",
+                        CommitMessage = EndToEndTests.TestPullRequestCommitMessage,
+                        PrTitle = EndToEndTests.TestPullRequestTitle,
+                        PrBody = EndToEndTests.TestPullRequestBody,
+                        DependencyGroup = "test_group",
+                    },
+                    new MarkAsProcessed("TEST-COMMIT-SHA"),
+                ],
+            repoContentsPath: repoContents.DirectoryPath
+        );
+        Assert.Equal(
+            failInLaterDirectory ? "initial contents" : "initial contents, Another.Dependency",
+            await File.ReadAllTextAsync(Path.Join(repoContents.DirectoryPath, "src1/project.csproj"), TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData("../shared/project.csproj", false)] // the same project, already updated by the other pull request under /src1
+    [InlineData("project.csproj", true)] // a project only /src2 has, which the other pull request doesn't cover
+    public async Task NewMemberInASharedProjectIsCoveredByAnotherGroupsPullRequestUnderEitherRoot(string projectInSecondDirectory, bool expectNewMember)
+    {
+        // root-directory resolution replaced /shared with /src1 and /src2, whose solutions both include its project;
+        // another group's pull request recorded its update of Another.Dependency under /src1 only
+        var secondProjectPath = expectNewMember ? "/src2/project.csproj" : "/shared/project.csproj";
+        var job = TwoDirectoryRefreshJob();
+        job = job with
+        {
+            ExistingGroupPullRequests = [
+                .. job.ExistingGroupPullRequests,
+                new()
+                {
+                    DependencyGroupName = "other_group",
+                    Dependencies = [
+                        new() { DependencyName = "Another.Dependency", DependencyVersion = NuGetVersion.Parse("4.0.0"), Directory = "/src1" },
+                    ]
+                },
+            ],
+            RootDirectoriesByOriginalDirectory = ImmutableDictionary<string, ImmutableArray<string>>.Empty.Add("/shared", ["/src1", "/src2"]),
+        };
+        static WorkspaceDiscoveryResult Discovery(string directory, string projectPath, params Dependency[] dependencies) => new()
+        {
+            Path = directory,
+            Projects = [
+                new() { FilePath = projectPath, Dependencies = [.. dependencies], ImportedFiles = [], AdditionalFiles = [] },
+            ],
+        };
+        var anotherDependency = new Dependency("Another.Dependency", "3.0.0", DependencyType.PackageReference, TargetFrameworks: ["net9.0"]);
+        var someDependency = new Dependency("Some.Dependency", "1.0.0", DependencyType.PackageReference, TargetFrameworks: ["net9.0"]);
+        await TestAsync(
+            job: job,
+            files: [
+                ("shared/project.csproj", "initial contents"),
+                ("src1/readme.md", ""),
+                ("src2/project.csproj", "initial contents"),
+            ],
+            discoveryWorker: TestDiscoveryWorker.FromResults(
+                ("/src1", Discovery("/src1", "../shared/project.csproj", anotherDependency)),
+                ("/src2", Discovery("/src2", projectInSecondDirectory, anotherDependency, someDependency))
+            ),
+            analyzeWorker: TwoDirectoryAnalyzer(),
+            updaterWorker: new TestUpdaterWorker(async input =>
+            {
+                var (repoRoot, workspacePath, dependencyName, _, newVersion, _) = input;
+                await File.AppendAllTextAsync(Path.Join(repoRoot, workspacePath), $", {dependencyName}");
+                return new UpdateOperationResult()
+                {
+                    UpdateOperations = [new DirectUpdate() { DependencyName = dependencyName, NewVersion = NuGetVersion.Parse(newVersion), UpdatedFiles = [workspacePath] }],
+                };
+            }),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: [
+                UpdaterStarted,
+                DependencyListForFile("/shared/project.csproj", ("Another.Dependency", "3.0.0")),
+                DependencyListForFile(secondProjectPath, ("Another.Dependency", "3.0.0"), ("Some.Dependency", "1.0.0")),
+                .. expectNewMember
+                    ? new object[]
+                    {
+                        new ClosePullRequest() { DependencyNames = ["Some.Dependency"], Reason = "dependencies_changed" },
+                        new CreatePullRequest()
+                        {
+                            Dependencies = [
+                                UpdatedDependency("Some.Dependency", "1.0.0", "2.0.0", "/src2", secondProjectPath),
+                                UpdatedDependency("Another.Dependency", "3.0.0", "4.0.0", "/src2", secondProjectPath),
+                            ],
+                            UpdatedDependencyFiles = [new() { Directory = "/src2", Name = "project.csproj", Content = "initial contents, Some.Dependency, Another.Dependency" }],
+                            BaseCommitSha = "TEST-COMMIT-SHA",
+                            CommitMessage = EndToEndTests.TestPullRequestCommitMessage,
+                            PrTitle = EndToEndTests.TestPullRequestTitle,
+                            PrBody = EndToEndTests.TestPullRequestBody,
+                            DependencyGroup = "test_group",
+                        },
+                    }
+                    : [
+                        UpdatedSomeDependencyPullRequest with
+                        {
+                            UpdatedDependencyFiles = [new() { Directory = "/shared", Name = "project.csproj", Content = "initial contents, Some.Dependency" }],
+                        },
+                    ],
+                new MarkAsProcessed("TEST-COMMIT-SHA"),
+            ]
+        );
+    }
+
+    [Fact]
+    public async Task SecurityOnlyRefreshLeavesOutOtherVulnerableMembers()
+    {
+        // Some.Other.Dependency is vulnerable too and matches the group, but a security-only job refreshes just the
+        // dependencies it was given, so the pull request is updated in place without it
+        await TestAsync(
+            job: new Job()
+            {
+                AllowedUpdates = [new() { UpdateType = UpdateType.Security }],
+                Dependencies = ["Some.Dependency"],
+                DependencyGroups = [new() { Name = "test_group", AppliesTo = "security-updates" }],
+                DependencyGroupToRefresh = "test_group",
+                ExistingGroupPullRequests = [
+                    new()
+                    {
+                        DependencyGroupName = "test_group",
+                        Dependencies = [
+                            new() { DependencyName = "Some.Dependency", DependencyVersion = NuGetVersion.Parse("2.0.0"), Directory = "/src" },
+                        ]
+                    },
+                ],
+                SecurityAdvisories = [
+                    new() { DependencyName = "Some.Dependency", AffectedVersions = [Requirement.Parse("= 1.0.0")] },
+                    new() { DependencyName = "Some.Other.Dependency", AffectedVersions = [Requirement.Parse("= 3.0.0")] },
+                ],
+                SecurityUpdatesOnly = true,
+                Source = CreateJobSource("/src"),
+                UpdatingAPullRequest = true,
+            },
+            files: [
+                ("src/project.csproj", "initial contents"),
+            ],
+            discoveryWorker: TwoDependencyDiscovery("3.0.0"),
+            analyzeWorker: new TestAnalyzeWorker(input =>
+            {
+                var updatedVersion = input.Item3.Name switch
+                {
+                    "Some.Dependency" => "2.0.0",
+                    // offered, so only the security-only restriction keeps it out
+                    "Some.Other.Dependency" => "4.0.0",
+                    _ => throw new NotImplementedException($"Test didn't expect to update dependency {input.Item3.Name}"),
+                };
+                return Task.FromResult(new AnalysisResult() { CanUpdate = true, UpdatedVersion = updatedVersion, UpdatedDependencies = [] });
+            }),
+            updaterWorker: SuccessfulUpdater(),
+            expectedUpdateHandler: RefreshGroupUpdatePullRequestHandler.Instance,
+            expectedApiMessages: [
+                UpdaterStarted,
+                TwoDependencyList("3.0.0"),
+                UpdatedSomeDependencyPullRequest,
+                new MarkAsProcessed("TEST-COMMIT-SHA"),
+            ]
+        );
+    }
+
+    // refreshes the group's pull request, which has Some.Dependency 2.0.0 in /src2, in a job for /src1 and /src2
+    private static Job TwoDirectoryRefreshJob() => new()
+    {
+        Dependencies = ["Some.Dependency"],
+        DependencyGroups = [new() { Name = "test_group" }],
+        DependencyGroupToRefresh = "test_group",
+        ExistingGroupPullRequests = [
+            new()
+            {
+                DependencyGroupName = "test_group",
+                Dependencies = [
+                    new() { DependencyName = "Some.Dependency", DependencyVersion = NuGetVersion.Parse("2.0.0"), Directory = "/src2" },
+                ]
+            },
+        ],
+        Source = CreateJobSource("/src1", "/src2"),
+        UpdatingAPullRequest = true,
+    };
+
+    // discovery of project.csproj in /src1 and /src2, which both import the repository root's Directory.Packages.props
+    private static TestDiscoveryWorker TwoDirectoryDiscovery((string Name, string Version) firstDirectoryDependency, params (string Name, string Version)[] secondDirectoryDependencies)
+    {
+        static WorkspaceDiscoveryResult Discovery(string directory, IEnumerable<(string Name, string Version)> dependencies) => new()
+        {
+            Path = directory,
+            Projects = [
+                new()
+                {
+                    FilePath = "project.csproj",
+                    Dependencies = [.. dependencies.Select(d => new Dependency(d.Name, d.Version, DependencyType.PackageReference, TargetFrameworks: ["net9.0"]))],
+                    ImportedFiles = ["../Directory.Packages.props"],
+                    AdditionalFiles = [],
+                }
+            ],
+        };
+        return TestDiscoveryWorker.FromResults(
+            ("/src1", Discovery("/src1", [firstDirectoryDependency])),
+            ("/src2", Discovery("/src2", secondDirectoryDependencies)));
+    }
+
+    private static TestAnalyzeWorker TwoDirectoryAnalyzer() => new(input =>
+    {
+        var updatedVersion = input.Item3.Name switch
+        {
+            "Some.Dependency" => "2.0.0",
+            "Another.Dependency" => "4.0.0",
+            _ => throw new NotImplementedException($"Test didn't expect to update dependency {input.Item3.Name}"),
+        };
+        return Task.FromResult(new AnalysisResult() { CanUpdate = true, UpdatedVersion = updatedVersion, UpdatedDependencies = [] });
+    });
+
+    private static UpdatedDependencyList DirectoryDependencyList(string directory, string name, string version) =>
+        DirectoryDependencyList(directory, (name, version));
+
+    private static UpdatedDependencyList DirectoryDependencyList(string directory, params (string Name, string Version)[] dependencies)
+    {
+        var list = DependencyListForFile($"{directory}/project.csproj", dependencies);
+        return list with { DependencyFiles = ["/Directory.Packages.props", .. list.DependencyFiles] };
+    }
+
+    private static UpdatedDependencyList DependencyListForFile(string projectPath, params (string Name, string Version)[] dependencies) => new()
+    {
+        Dependencies = [
+            .. dependencies.Select(d => new ReportedDependency()
+            {
+                Name = d.Name,
+                Version = d.Version,
+                Requirements = [
+                    new() { Requirement = d.Version, File = projectPath, Groups = ["dependencies"] },
+                ],
+            }),
+        ],
+        DependencyFiles = [projectPath],
+    };
+
     // the group pull request refreshed in place with Some.Dependency 2.0.0
     private static UpdatePullRequest UpdatedSomeDependencyPullRequest => new()
     {
@@ -2534,17 +2879,17 @@ public class RefreshGroupUpdatePullRequestHandlerTests : UpdateHandlersTestsBase
         DependencyFiles = ["/src/project.csproj"],
     };
 
-    private static ReportedDependencyWithDirectory UpdatedDependency(string name, string previousVersion, string version) => new()
+    private static ReportedDependencyWithDirectory UpdatedDependency(string name, string previousVersion, string version, string directory = "/src", string file = "/src/project.csproj") => new()
     {
         Name = name,
-        Directory = "/src",
+        Directory = directory,
         Version = version,
         Requirements = [
-            new() { Requirement = version, File = "/src/project.csproj", Groups = ["dependencies"], Source = new() { SourceUrl = null } },
+            new() { Requirement = version, File = file, Groups = ["dependencies"], Source = new() { SourceUrl = null } },
         ],
         PreviousVersion = previousVersion,
         PreviousRequirements = [
-            new() { Requirement = previousVersion, File = "/src/project.csproj", Groups = ["dependencies"] },
+            new() { Requirement = previousVersion, File = file, Groups = ["dependencies"] },
         ],
     };
 

@@ -61,6 +61,42 @@ public class RunWorkerTests
             // the shared /lib project is updated under /app, so the other group's pull request for /lib covers it
             Assert.True(resolvedJob.IsDependencyInOtherGroupPullRequest("Some.Dependency", "/app", "test_group"));
         }
+
+        [Fact]
+        public async Task KeepsConfiguredDirectoriesThatNoLongerExist()
+        {
+            // /lib resolves to /app, so the job's directories are replaced; /deleted isn't in the repository any more, but
+            // the group's open pull request still covers it
+            using var temp = await TemporaryDirectory.CreateWithContentsAsync(
+                ("app/app.sln", """
+                    Microsoft Visual Studio Solution File, Format Version 12.00
+                    Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Shared", "..\lib\shared.csproj", "{00000000-0000-0000-0000-000000000001}"
+                    EndProject
+                    """),
+                ("lib/shared.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />")
+            );
+            var worker = new RunWorker(
+                "TEST-JOB-ID",
+                new TestApiHandler(),
+                new TestDiscoveryWorker(_ => throw new NotImplementedException()),
+                new TestAnalyzeWorker(_ => throw new NotImplementedException()),
+                new TestUpdaterWorker(_ => throw new NotImplementedException()),
+                new TestLogger());
+            var job = new Job()
+            {
+                Source = new()
+                {
+                    Provider = "github",
+                    Repo = "test/repo",
+                    Directories = ["/lib", "/deleted"],
+                },
+            };
+
+            var resolvedJob = await worker.ResolveRootDirectoriesAsync(job, temp.DirectoryPath);
+
+            Assert.Equal(["/app"], resolvedJob.Source.Directories!);
+            Assert.Equal(["/deleted", "/lib"], resolvedJob.GetConfiguredDirectories().Distinct().Order(StringComparer.Ordinal));
+        }
     }
 
     public class AddInsecureConnectionsAttribute
