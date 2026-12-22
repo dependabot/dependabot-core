@@ -2,17 +2,18 @@
 # frozen_string_literal: true
 
 require "dependabot/python/version"
+require "dependabot/python/name_normaliser"
 
 module Dependabot
   module Python
     class MarkerEvaluator
       extend T::Sig
 
-      # Callers can treat unknown platforms as applicable and evaluate release metadata for a base install.
-      sig { params(non_python_markers_satisfied: T::Boolean, assume_no_extras: T::Boolean).void }
-      def initialize(non_python_markers_satisfied: false, assume_no_extras: false)
+      # A nil extra leaves extra markers unknown; an empty string evaluates them for a base install.
+      sig { params(non_python_markers_satisfied: T::Boolean, extra: T.nilable(String)).void }
+      def initialize(non_python_markers_satisfied: false, extra: nil)
         @non_python_markers_satisfied = non_python_markers_satisfied
-        @assume_no_extras = assume_no_extras
+        @extra = extra
       end
 
       sig { params(requirement_string: String).returns([T.nilable(String), T.nilable(String)]) }
@@ -61,7 +62,7 @@ module Dependabot
         and_parts = split_top_level(expr, "and")
         if and_parts.length > 1
           return and_parts.all? do |part|
-            evaluate_marker_expression(part, python_version) || (!@assume_no_extras && !python_marker?(part))
+            evaluate_marker_expression(part, python_version) || (@extra.nil? && !python_marker?(part))
           end
         end
 
@@ -89,14 +90,17 @@ module Dependabot
 
       sig { params(expression: String).returns(T.nilable(T::Boolean)) }
       def evaluate_extra_condition(expression)
-        return unless @assume_no_extras
+        extra = @extra
+        return if extra.nil?
 
         match = strip_wrapping_parentheses(expression).match(
           /\A(extra|['"][^'"]*['"])\s*(not\s+in|in|==|!=|<=|>=|<|>)\s*(extra|['"][^'"]*['"])\z/
         )
         return unless match && (match[1] == "extra" || match[3] == "extra")
 
-        lhs, rhs = [T.must(match[1]), T.must(match[3])].map { |operand| operand == "extra" ? "" : operand[1...-1].to_s }
+        lhs, rhs = [T.must(match[1]), T.must(match[3])].map do |operand|
+          operand == "extra" ? extra : NameNormaliser.normalise(operand[1...-1].to_s)
+        end
         marker_values_match?(T.must(lhs), T.must(match[2]), T.must(rhs))
       end
 

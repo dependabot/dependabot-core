@@ -308,6 +308,86 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
   end
 
+  context "with constraints and nested requirements in the same install" do
+    let(:dependency_requirements) { [{ file: "pins.txt", requirement: "==1.2.4", groups: [], source: nil }] }
+    let(:parent_requirement) { "pydantic [cli]==2.13.5" }
+    let(:pins_content) { "django==1.2.4\n" }
+    let(:release_requirement) { "django==1.2.4; python_version >= '3.10' and extra == 'cli'" }
+    let(:dependency_files) do
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: "-r config/base.txt\n-c pins.txt\n"),
+        Dependabot::DependencyFile.new(name: "config/base.txt", content: "-r parent.txt\n"),
+        Dependabot::DependencyFile.new(name: "config/parent.txt", content: "#{parent_requirement}\n"),
+        Dependabot::DependencyFile.new(name: "pins.txt", content: pins_content),
+        Dependabot::DependencyFile.new(name: "other/requirements.txt", content: "pydantic[cli]==2.13.5\n")
+      ]
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+        .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")
+        .to_return(status: 200, body: { info: { requires_dist: [release_requirement] } }.to_json)
+    end
+
+    it "rejects a child update that conflicts with an extra requested in a nested requirements file" do
+      expect(resolver.latest_resolvable_version).to be_nil
+    end
+
+    context "without the extra requested in this install" do
+      let(:parent_requirement) { "pydantic==2.13.5" }
+
+      it "does not apply an extra requested only by another manifest" do
+        expect(resolver.latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+      end
+    end
+
+    context "with a base requirement in the parent release" do
+      let(:release_requirement) { "django==1.2.4" }
+
+      it "rejects a child update that conflicts with the nested parent pin" do
+        expect(resolver.latest_resolvable_version).to be_nil
+      end
+    end
+
+    context "when updating the package that requests an extra" do
+      let(:dependency_name) { "django[cli]" }
+      let(:dependency_requirements) do
+        [{ file: "config/parent.txt", requirement: "==1.2.4", groups: [], source: nil }]
+      end
+      let(:parent_requirement) { "django[cli]==1.2.4" }
+      let(:pins_content) { "pydantic==2.13.5\n" }
+
+      before do
+        stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+          .to_return(status: 200, body: { info: { requires_dist: ["pydantic==2.14.4; extra == 'cli'"] } }.to_json)
+      end
+
+      it "rejects a candidate with an incompatible requirement for the requested extra" do
+        expect(resolver.latest_resolvable_version).to be_nil
+      end
+
+      it "rejects incompatible versions in a planned update across the two included files" do
+        updates = [
+          Dependabot::Dependency.new(
+            name: dependency_name, version: "3.2.4", requirements: dependency_requirements, package_manager: "pip"
+          ),
+          Dependabot::Dependency.new(
+            name: "pydantic",
+            version: "2.13.6",
+            package_manager: "pip",
+            requirements: [{ file: "pins.txt", requirement: "==2.13.6", groups: [], source: nil }]
+          )
+        ]
+        stub_request(:get, "https://pypi.org/pypi/pydantic/2.13.6/json/")
+          .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+
+        expect(resolver.compatible_coupled_updates?(updates, [])).to be(false)
+      end
+    end
+  end
+
   context "with updates in multiple constraint scopes" do
     let(:dependency_name) { "pydantic" }
     let(:dependency_version) { "2.13.5" }

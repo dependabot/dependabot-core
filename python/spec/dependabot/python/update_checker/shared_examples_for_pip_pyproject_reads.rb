@@ -50,6 +50,13 @@ RSpec.shared_examples "a pip resolver reading pyproject constraints" do
     expect(resolver.lowest_resolvable_security_fix_version).to be_nil
   end
 
+  it "enforces requirements of an extra requested by a pyproject dependency" do
+    stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
+      .to_return(status: 200, body: { info: { requires_dist: ["django (<2); extra == 'security'"] } }.to_json)
+
+    expect(resolver.latest_resolvable_version).to be_nil
+  end
+
   it "enforces a bare metadata specifier after extras and whitespace" do
     stub_request(:get, "https://pypi.org/pypi/requests/2.31.0/json/")
       .to_return(status: 200, body: { info: { requires_dist: ["django[feature]  <2"] } }.to_json)
