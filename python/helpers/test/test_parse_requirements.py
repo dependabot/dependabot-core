@@ -123,7 +123,8 @@ class TestParseRequirementsTxt:
 class TestParseRequirementsWheelUrls:
     def test_ignores_bare_wheel_urls(self, tmp_path):
         (tmp_path / "requirements.txt").write_text(
-            "https://example.com/whl/torch-1.8.1%2Bcpu-cp37-cp37m-linux_x86_64.whl\n"
+            "https://example.com/whl/"
+            "torch-1.8.1%2Bcpu-cp37-cp37m-linux_x86_64.whl\n"
             "attrs @ https://example.com/attrs-23.1.0-py3-none-any.whl\n"
             "requests==2.31.0\n"
         )
