@@ -97,6 +97,49 @@ public class HttpApiHandlerTests
     }
 
     [Fact]
+    public async Task JobTokenIsSentAsTheAuthorizationHeader()
+    {
+        // arrange
+        string? authorizationHeader = null;
+        using var http = TestHttpServer.CreateTestRequestServer(request =>
+        {
+            authorizationHeader = request.Headers["Authorization"];
+            return (200, Array.Empty<byte>());
+        });
+        using var environment = new TemporaryEnvironment([("DEPENDABOT_JOB_TOKEN", "TEST-TOKEN")]);
+        var handler = new HttpApiHandler(http.BaseUrl, "TEST-ID");
+
+        // act
+        await handler.IncrementMetric(new() { Metric = "test" });
+
+        // assert
+        Assert.Equal("TEST-TOKEN", authorizationHeader);
+    }
+
+    [Fact]
+    public async Task NoAuthorizationHeaderIsSentWithoutAJobToken()
+    {
+        // arrange
+        var requestCount = 0;
+        string? authorizationHeader = null;
+        using var http = TestHttpServer.CreateTestRequestServer(request =>
+        {
+            requestCount++;
+            authorizationHeader = request.Headers["Authorization"];
+            return (200, Array.Empty<byte>());
+        });
+        using var environment = new TemporaryEnvironment([("DEPENDABOT_JOB_TOKEN", "")]);
+        var handler = new HttpApiHandler(http.BaseUrl, "TEST-ID");
+
+        // act
+        await handler.IncrementMetric(new() { Metric = "test" });
+
+        // assert
+        Assert.Equal(1, requestCount);
+        Assert.Null(authorizationHeader);
+    }
+
+    [Fact]
     public async Task ApiCallsAreAutomaticallyRetriedWhenTheServerThrowsAnError()
     {
         // arrange
