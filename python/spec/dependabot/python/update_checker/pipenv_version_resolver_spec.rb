@@ -437,6 +437,59 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipenvVersionResolver do
       end
     end
 
+    context "when pipenv fails with a stubbed error" do
+      let(:pipenv_runner) { instance_double(Dependabot::Python::PipenvRunner) }
+      let(:language_version_manager) do
+        instance_double(
+          Dependabot::Python::LanguageVersionManager,
+          install_required_python: nil,
+          python_major_minor: "3.12",
+          user_specified_python_version: false
+        )
+      end
+      let(:error) do
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: error_message, error_context: {})
+      end
+
+      before do
+        allow(Dependabot::Python::PipenvRunner).to receive(:new).and_return(pipenv_runner)
+        allow(Dependabot::Python::LanguageVersionManager).to receive(:new).and_return(language_version_manager)
+        allow(pipenv_runner).to receive(:run_upgrade_and_fetch_version).and_raise(error)
+        allow(pipenv_runner).to receive(:run_upgrade).and_raise(error)
+      end
+
+      context "when a local path dependency does not exist" do
+        let(:error_message) do
+          "pipenv.patched.pip._internal.exceptions.InstallationError: Invalid requirement: '/opt/example/sdk'\n" \
+            "Hint: It looks like a path. File '/opt/example/sdk' does not exist.\n" \
+            "ERROR: Failed to lock Pipfile.lock!"
+        end
+
+        it "raises a PathDependenciesNotReachable error" do
+          expect { latest_resolvable_version }
+            .to raise_error(Dependabot::PathDependenciesNotReachable) do |error|
+              expect(error.dependencies).to eq(["/opt/example/sdk"])
+            end
+        end
+      end
+
+      context "when package metadata cannot be prepared" do
+        let(:error_message) do
+          "Collecting example-package==1.0.0 (from -r /tmp/requirements/constraints.txt (line 2))\n" \
+            "ERROR:pip.subprocessor:Preparing metadata (pyproject.toml) exited with 1\n" \
+            "ResolutionFailure"
+        end
+
+        it "raises a DependencyFileNotResolvable error naming the package" do
+          expect { latest_resolvable_version }
+            .to raise_error(
+              Dependabot::DependencyFileNotResolvable,
+              /Pipenv failed to install "example-package==1.0.0"/
+            )
+        end
+      end
+    end
+
     context "with a python library setup as an editable dependency that needs extra files" do
       let(:project_name) { "pipenv/editable-package" }
       let(:repo_contents_path) { build_tmp_repo(project_name, path: "projects") }
