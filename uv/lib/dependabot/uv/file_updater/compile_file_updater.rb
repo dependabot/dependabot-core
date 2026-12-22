@@ -15,6 +15,8 @@ require "dependabot/uv/native_helpers"
 require "dependabot/uv/name_normaliser"
 require "dependabot/uv/authed_url_builder"
 require "dependabot/python/dependency_hashes"
+require "dependabot/python/file_parser/pyproject_document"
+require "dependabot/error_report_context"
 
 module Dependabot
   module Uv
@@ -190,8 +192,8 @@ module Dependabot
 
           dep = T.must(dependency)
 
-          RequirementFileUpdater.new(
-            dependencies: [Dependency.new(
+          update_requirement_files(
+            Dependency.new(
               name: dep.name,
               version: dep.version,
               requirements: new_reqs,
@@ -201,12 +203,40 @@ module Dependabot
               directory: dep.directory,
               subdependency_metadata: dep.subdependency_metadata,
               removed: dep.removed?
-            )],
+            ),
+            files
+          )
+        end
+
+        sig do
+          params(dep: Dependabot::Dependency, files: T::Array[Dependabot::DependencyFile])
+            .returns(T::Array[Dependabot::DependencyFile])
+        end
+        def update_requirement_files(dep, files)
+          RequirementFileUpdater.new(
+            dependencies: [dep],
             dependency_files: files,
             credentials: credentials,
             index_urls: @index_urls
           ).updated_dependency_files
+        rescue RuntimeError => e
+          raise unless poetry_declaration_not_found?(e)
+
+          raise Dependabot::DependencyFileNotSupported,
+                "Can't update #{dep.name} in pyproject.toml: uv updates don't support " \
+                "[tool.poetry] declarations. Use the pip package ecosystem for Poetry projects."
         end
+
+        # The replacer only understands PEP 508 strings, so it can't find Poetry's `name = "constraint"` syntax.
+        sig { params(error: RuntimeError).returns(T::Boolean) }
+        def poetry_declaration_not_found?(error)
+          return false unless error.message.start_with?("Declaration not found")
+          return false unless ErrorReportContext.build(error: error)&.fetch("dependency-file", nil) == "pyproject.toml"
+
+          pyproject = dependency_files.find { |f| f.name == "pyproject.toml" }
+          Dependabot::Python::FileParser::PyprojectDocument.from_file(T.must(pyproject)).poetry?
+        end
+
         sig do
           params(
             cmd: String,
