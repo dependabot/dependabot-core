@@ -29,9 +29,14 @@ module Dependabot
         # Can be removed when Python 3.11 support is dropped
         PIPENV_INSTALLATION_ERROR_OLD = T.let(Regexp.quote("python setup.py egg_info exited with 1"), String)
 
-        PIPENV_INSTALLATION_ERROR = /#{PIPENV_INSTALLATION_ERROR_NEW}|#{PIPENV_INSTALLATION_ERROR_OLD}/
+        PIPENV_METADATA_ERROR = T.let(Regexp.quote("Preparing metadata (pyproject.toml) exited with 1"), String)
+
+        PIPENV_INSTALLATION_ERROR =
+          /#{PIPENV_INSTALLATION_ERROR_NEW}|#{PIPENV_INSTALLATION_ERROR_OLD}|#{PIPENV_METADATA_ERROR}/
         PIPENV_INSTALLATION_ERROR_REGEX =
           /[\s\S]*Collecting\s(?<name>.+)\s\(from\s-r.+\)[\s\S]*(#{PIPENV_INSTALLATION_ERROR})/
+
+        MISSING_PATH_DEPENDENCY_REGEX = /It looks like a path\. File '(?<path>[^']+)' does not exist/
 
         PIPENV_RANGE_WARNING = /Python version range specifier '(?<ver>.*)' is not supported/
 
@@ -111,6 +116,10 @@ module Dependabot
             raise if msg.empty?
 
             raise DependencyFileNotResolvable, msg
+          end
+
+          if (missing_path = error.message.match(MISSING_PATH_DEPENDENCY_REGEX))
+            raise PathDependenciesNotReachable, T.must(missing_path[:path])
           end
 
           if error.message.match?(PIPENV_RANGE_WARNING)
