@@ -7,6 +7,7 @@ require "sorbet-runtime"
 require "dependabot/dependency_file"
 require "dependabot/logger"
 require "dependabot/package/npm_package_manager_config"
+require "dependabot/package/npm_workspace_patterns"
 
 module Dependabot
   module Package
@@ -113,18 +114,8 @@ module Dependabot
       sig { returns(T::Array[String]) }
       def workspace_patterns
         value = @data["workspaces"]
-        if value.is_a?(Hash)
-          workspaces = object_hash(value, "workspaces")
-          %w(packages nohoist).flat_map do |field|
-            flattened_workspace_patterns(workspaces[field], "workspaces.#{field}")
-          end
-        elsif value.is_a?(Array)
-          value.each_with_index.map do |pattern, index|
-            string_value(T.cast(pattern, Object), "workspaces[#{index}]")
-          end
-        else
-          []
-        end
+        value = object_hash(value, "workspaces") if value.is_a?(Hash)
+        NpmWorkspacePatterns.parse(value, context: "#{@path}: workspaces")
       end
 
       sig { params(type: String).returns(T.nilable(T::Array[String])) }
@@ -220,16 +211,6 @@ module Dependabot
       end
 
       private
-
-      sig { params(value: Object, field: String).returns(T::Array[String]) }
-      def flattened_workspace_patterns(value, field)
-        return [] if value.nil?
-        return [string_value(value, field)] unless value.is_a?(Array)
-
-        value.each_with_index.flat_map do |pattern, index|
-          flattened_workspace_patterns(T.cast(pattern, Object), "#{field}[#{index}]")
-        end
-      end
 
       sig { params(value: Object, field: String).returns(String) }
       def string_value(value, field)
