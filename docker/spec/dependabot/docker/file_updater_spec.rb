@@ -888,6 +888,230 @@ RSpec.describe Dependabot::Docker::FileUpdater do
         its(:content) { is_expected.to include "RUN apk add" }
       end
     end
+
+    context "when the old tag also matches the registry port and the start of the new digest" do
+      let(:old_digest) { "18305429afa14ea462f810146ba44d4363ae76e4c8dfc38288cf73aa07485005" }
+      let(:new_digest) { "3ea1ca1aa8483a38081750953ad75046e6cc9f6b86ca97eba880ebf600d68608" }
+      let(:dockerfile_body) { "FROM my.reg:3/app:3@sha256:#{old_digest}\n" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "app",
+          version: "4",
+          previous_version: "3",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: "Dockerfile",
+            source: { registry: "my.reg:3", tag: "4", digest: new_digest }
+          }],
+          previous_requirements: [{
+            requirement: nil,
+            groups: [],
+            file: "Dockerfile",
+            source: { registry: "my.reg:3", tag: "3", digest: old_digest }
+          }],
+          package_manager: "docker"
+        )
+      end
+
+      it "changes only the tag and the digest" do
+        expect(updated_files.first.content).to eq("FROM my.reg:3/app:4@sha256:#{new_digest}\n")
+      end
+    end
+
+    context "with global ARG defaults" do
+      def requirements(sources)
+        sources.map { |source| { requirement: nil, groups: [], file: "Dockerfile", source: source } }
+      end
+
+      def update(body, name, old_sources, new_sources)
+        dependency = Dependabot::Dependency.new(
+          name: name,
+          version: new_sources.first[:tag],
+          previous_version: old_sources.first[:tag],
+          requirements: requirements(new_sources),
+          previous_requirements: requirements(old_sources),
+          package_manager: "docker"
+        )
+        described_class.new(
+          dependency_files: [Dependabot::DependencyFile.new(name: "Dockerfile", content: body)],
+          dependencies: [dependency],
+          credentials: credentials
+        ).updated_dependency_files.fetch(0).content
+      end
+
+      def expect_written_back(cases)
+        updated = cases.transform_values do |body, name, old, new, _|
+          update(body, name, [old], [new])
+        rescue StandardError => e
+          e.inspect
+        end
+        expect(updated).to eq(cases.transform_values(&:last))
+      end
+
+      it "leaves ARG references alone while the experiment is off" do
+        body = "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:17.04\nFROM ubuntu:17.04\n"
+        expect(update(body, "ubuntu", [{ tag: "17.04" }], [{ tag: "17.10" }]))
+          .to eq("ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:17.04\nFROM ubuntu:17.10\n")
+      end
+
+      context "when the experiment is on" do
+        before { Dependabot::Experiments.register(:docker_global_args, true) }
+
+        it "writes each update back where it was declared" do
+          old_digest = "18305429afa14ea462f810146ba44d4363ae76e4c8dfc38288cf73aa07485005"
+          new_digest = "3ea1ca1aa8483a38081750953ad75046e6cc9f6b86ca97eba880ebf600d68608"
+          cases = {
+            "a registry prefix" => [
+              "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:17.04\nFROM ubuntu:17.04\n",
+              "ubuntu", { tag: "17.04" }, { tag: "17.10" },
+              "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:17.10\nFROM ubuntu:17.10\n"
+            ],
+            "a private registry prefix and a digest" => [
+              "ARG REGISTRY=registry-host.io:5000\nFROM ${REGISTRY}/myreg/ubuntu:17.04@sha256:#{old_digest}\n",
+              "myreg/ubuntu",
+              { registry: "registry-host.io:5000", tag: "17.04", digest: old_digest },
+              { registry: "registry-host.io:5000", tag: "17.10", digest: new_digest },
+              "ARG REGISTRY=registry-host.io:5000\nFROM ${REGISTRY}/myreg/ubuntu:17.10@sha256:#{new_digest}\n"
+            ],
+            "the whole image and its digest in an ARG" => [
+              "ARG BASE=ubuntu:17.04@sha256:#{old_digest}\nFROM $BASE\n",
+              "ubuntu", { tag: "17.04", digest: old_digest }, { tag: "17.10", digest: new_digest },
+              "ARG BASE=ubuntu:17.10@sha256:#{new_digest}\nFROM $BASE\n"
+            ],
+            "the version in an ARG, gaining a digit in front" => [
+              "ARG NODE_VERSION=8\nFROM node:${NODE_VERSION}-alpine\n",
+              "node", { tag: "8-alpine" }, { tag: "18-alpine" },
+              "ARG NODE_VERSION=18\nFROM node:${NODE_VERSION}-alpine\n"
+            ],
+            "digits in a suffix after the version" => [
+              "ARG NODE_VERSION=20.10.0\nFROM node:${NODE_VERSION}-alpine3.20\n",
+              "node", { tag: "20.10.0-alpine3.20" }, { tag: "22.12.0-alpine3.20" },
+              "ARG NODE_VERSION=22.12.0\nFROM node:${NODE_VERSION}-alpine3.20\n"
+            ],
+            "a quoted default" => [
+              "ARG NODE_VERSION='9-alpine'\nFROM node:${NODE_VERSION}\n",
+              "node", { tag: "9-alpine" }, { tag: "10-alpine" },
+              "ARG NODE_VERSION='10-alpine'\nFROM node:${NODE_VERSION}\n"
+            ],
+            "one ARG for several stages of the same image" => [
+              "ARG FROM_IMAGE=osrf/ros2:testing-20210605003201\nFROM $FROM_IMAGE AS cacher\nFROM $FROM_IMAGE\n",
+              "osrf/ros2", { tag: "testing-20210605003201" }, { tag: "testing-20210701000000" },
+              "ARG FROM_IMAGE=osrf/ros2:testing-20210701000000\nFROM $FROM_IMAGE AS cacher\nFROM $FROM_IMAGE\n"
+            ],
+            "the version in an ARG and the digest on the FROM line" => [
+              "ARG NODE_VERSION=14.19\nFROM node:${NODE_VERSION}@sha256:#{old_digest}\n",
+              "node", { tag: "14.19", digest: old_digest }, { tag: "14.20", digest: new_digest },
+              "ARG NODE_VERSION=14.20\nFROM node:${NODE_VERSION}@sha256:#{new_digest}\n"
+            ],
+            "CRLF line endings, two references and no final newline" => [
+              "ARG REGISTRY=docker.io\r\nARG NODE_VERSION=14.19\r\nFROM ${REGISTRY}/node:${NODE_VERSION}",
+              "node", { tag: "14.19" }, { tag: "14.20" },
+              "ARG REGISTRY=docker.io\r\nARG NODE_VERSION=14.20\r\nFROM ${REGISTRY}/node:${NODE_VERSION}"
+            ],
+            "a tag extended and a digest pinned at the same place" => [
+              "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/python:3.1\n",
+              "python", { tag: "3.1" }, { tag: "3.10", digest: new_digest },
+              "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/python:3.10@sha256:#{new_digest}\n"
+            ],
+            "an ARG in the name of one line and the tag of another" => [
+              "ARG V=1\nFROM img${V}:1\nFROM img1:${V}\n",
+              "img1", { tag: "1" }, { tag: "2" },
+              "ARG V=1\nFROM img${V}:2\nFROM img1:${V}\n"
+            ],
+            "a digest pinned to a version in an ARG with text after it" => [
+              "ARG NODE_VERSION=14\nFROM node:${NODE_VERSION}-alpine AS build\n",
+              "node", { tag: "14-alpine" }, { tag: "14-alpine", digest: new_digest },
+              "ARG NODE_VERSION=14\nFROM node:${NODE_VERSION}-alpine@sha256:#{new_digest} AS build\n"
+            ],
+            "a digest pinned after an ARG with an empty default" => [
+              "ARG BASE=node:14\nARG SUFFIX=\"\"\nFROM ${BASE}${SUFFIX}\n",
+              "node", { tag: "14" }, { tag: "14", digest: new_digest },
+              "ARG BASE=node:14\nARG SUFFIX=\"\"\nFROM ${BASE}${SUFFIX}@sha256:#{new_digest}\n"
+            ],
+            "a tag growing and its digest changing on one line" => [
+              "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/python:3.9@sha256:#{old_digest}\n",
+              "python", { tag: "3.9", digest: old_digest }, { tag: "3.10", digest: new_digest },
+              "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/python:3.10@sha256:#{new_digest}\n"
+            ]
+          }
+
+          expect_written_back(cases)
+        end
+
+        it "writes each tag update back where the version was declared" do
+          old_digest = "18305429afa14ea462f810146ba44d4363ae76e4c8dfc38288cf73aa07485005"
+          new_digest = "3ea1ca1aa8483a38081750953ad75046e6cc9f6b86ca97eba880ebf600d68608"
+          cases = {
+            "digits in a prefix before the version" => [
+              "ARG APP_VERSION=1.2.3\nFROM app:py3-${APP_VERSION}\n",
+              "app", { tag: "py3-1.2.3" }, { tag: "py3-1.3.0" },
+              "ARG APP_VERSION=1.3.0\nFROM app:py3-${APP_VERSION}\n"
+            ],
+            "a v before the version" => [
+              "ARG HUGO_VERSION=0.168.0\nFROM ghcr.io/gohugoio/hugo:v${HUGO_VERSION}\n",
+              "gohugoio/hugo",
+              { registry: "ghcr.io", tag: "v0.168.0" }, { registry: "ghcr.io", tag: "v0.169.0" },
+              "ARG HUGO_VERSION=0.169.0\nFROM ghcr.io/gohugoio/hugo:v${HUGO_VERSION}\n"
+            ],
+            "a v before the version that the new tag doesn't have" => [
+              "ARG VERSION=1.2.3\nFROM app:v${VERSION} AS build\nFROM app:v${VERSION}\n",
+              "app", { tag: "v1.2.3" }, { tag: "1.3.0" },
+              "ARG VERSION=1.3.0\nFROM app:${VERSION} AS build\nFROM app:${VERSION}\n"
+            ],
+            "a v dropped between a prefix and the version, with a new digest" => [
+              "ARG VERSION=1.2.3\nFROM app:dev-v${VERSION}-slim@sha256:#{old_digest}\n",
+              "app",
+              { tag: "dev-v1.2.3-slim", digest: old_digest }, { tag: "dev-1.3.0-slim", digest: new_digest },
+              "ARG VERSION=1.3.0\nFROM app:dev-${VERSION}-slim@sha256:#{new_digest}\n"
+            ],
+            "a v that only the new tag has" => [
+              "ARG VERSION=1.2.3\nFROM app:${VERSION}\n",
+              "app", { tag: "1.2.3" }, { tag: "v1.3.0" },
+              "ARG VERSION=v1.3.0\nFROM app:${VERSION}\n"
+            ],
+            "a tag equal to the registry port" => [
+              "ARG REGISTRY=my.reg:5000\nFROM ${REGISTRY}/app:5000\n",
+              "app", { registry: "my.reg:5000", tag: "5000" }, { registry: "my.reg:5000", tag: "5001" },
+              "ARG REGISTRY=my.reg:5000\nFROM ${REGISTRY}/app:5001\n"
+            ],
+            "a tag equal to the start of the new digest" => [
+              "ARG MAJOR=3\nFROM app:${MAJOR}@sha256:#{old_digest}\n",
+              "app", { tag: "3", digest: old_digest }, { tag: "4", digest: new_digest },
+              "ARG MAJOR=4\nFROM app:${MAJOR}@sha256:#{new_digest}\n"
+            ],
+            "a segment added between the version in an ARG and the text after it" => [
+              "ARG VERSION=1.2.3\nFROM app:${VERSION}-alpine\n",
+              "app", { tag: "1.2.3-alpine" }, { tag: "1.2.3-1-alpine" },
+              "ARG VERSION=1.2.3-1\nFROM app:${VERSION}-alpine\n"
+            ],
+            "an ARG after the version" => [
+              "ARG ALPINE_VERSION=3.20\nFROM node:20-alpine${ALPINE_VERSION}\n",
+              "node", { tag: "20-alpine3.20" }, { tag: "22-alpine3.20" },
+              "ARG ALPINE_VERSION=3.20\nFROM node:22-alpine${ALPINE_VERSION}\n"
+            ],
+            "an ARG with an empty default after the version" => [
+              "ARG VARIANT=\"\"\nFROM node:20${VARIANT}\n",
+              "node", { tag: "20" }, { tag: "22" },
+              "ARG VARIANT=\"\"\nFROM node:22${VARIANT}\n"
+            ],
+            "an ARG redeclared with a new default, then without one" => [
+              "ARG TAG=17.04\nARG TAG=17.10\nARG TAG\nFROM ubuntu:${TAG}\n",
+              "ubuntu", { tag: "17.10" }, { tag: "18.04" },
+              "ARG TAG=17.04\nARG TAG=18.04\nARG TAG\nFROM ubuntu:${TAG}\n"
+            ]
+          }
+
+          expect_written_back(cases)
+        end
+
+        it "raises instead of writing an update it cannot place" do
+          # A change outside the version digits has no checked place to go.
+          expect { update("ARG V=14\nFROM node:${V}-alpine\n", "node", [{ tag: "14-alpine" }], [{ tag: "14-slim" }]) }
+            .to raise_error(RuntimeError, /Dependabot should have skipped this image/)
+        end
+      end
+    end
   end
 
   describe "#updated_dependency_files" do
