@@ -49,6 +49,9 @@ module Dependabot
       # Any use of an ARG, including the forms with a modifier that REFERENCE leaves alone.
       MENTION = /\$\{?(?<name>[A-Za-z_]\w*)/
 
+      # Dependabot treats `v1.2.3` and `1.2.3` as the same version, so an update can add or drop the `v`.
+      OPTIONAL_V = /(?<=[:-])v\z/i
+
       # Text that appears at `start` in an expanded line and is written at `line`, `column`,
       # in the FROM line itself or, when `arg` is set, in that ARG's default.
       class Run < T::Struct
@@ -237,7 +240,17 @@ module Dependabot
       def version_runs(line)
         reference = line.reference_text
         _, tag, digest = components(reference)
-        [runs_in(line, version_range(reference, tag)), runs_in(line, (digest.begin + 1)...digest.end)]
+        version = version_range(reference, tag)
+        tag_runs = runs_in(line, version) | arg_runs_with_optional_v(line, tag.begin...version.begin)
+        [tag_runs, runs_in(line, (digest.begin + 1)...digest.end)]
+      end
+
+      # A `v` in an ARG without the version can't be removed, since other images may use that ARG too.
+      sig { params(line: ExpandedLine, before_version: T::Range[Integer]).returns(T::Array[Run]) }
+      def arg_runs_with_optional_v(line, before_version)
+        return [] unless line.reference_text[before_version]&.match?(OPTIONAL_V)
+
+        runs_in(line, (before_version.end - 1)...before_version.end).select(&:arg)
       end
 
       # The update checker only offers tags with the same prefix and suffix (Tag#comparable_to?), so they are not
@@ -369,13 +382,13 @@ module Dependabot
         new_parts = components(new_reference)
         raise conflict_error(expanded) if old_reference[old_parts[0]] != new_reference[new_parts[0]]
 
-        version_runs(expanded).each_with_index.filter_map do |runs, index|
+        version_runs(expanded).each_with_index.flat_map do |runs, index|
           old_range = T.must(old_parts[index + 1])
           old_text = T.must(old_reference[old_range])
           new_text = T.must(new_reference[T.must(new_parts[index + 1])])
-          next if old_text == new_text
+          next [] if old_text == new_text
 
-          edit(expanded, expanded.reference.begin + old_range.begin, old_text, new_text, runs.first)
+          component_edits(expanded, expanded.reference.begin + old_range.begin, old_text, new_text, runs.first)
         end
       end
 
@@ -400,24 +413,41 @@ module Dependabot
         [0...tag_start, tag_start...at, at...reference.length]
       end
 
-      # The edit that turns `old_text` at `offset` into `new_text`. Only text skip_reason checked may change:
-      # the version run or, for a digest added where there was none, the text after the reference, which is
-      # the line's last run. The parts of `old_text` written elsewhere must be the same in `new_text`.
+      # The edits that turn `old_text` at `offset` into `new_text`. Only text skip_reason checked may change:
+      # the version run and an optional `v` before it or, for a digest added where there was none, the text after
+      # the reference, which is the line's last run. The parts of `old_text` written elsewhere must be the same in
+      # `new_text`.
       sig do
         params(
           expanded: ExpandedLine, offset: Integer, old_text: String, new_text: String, version_run: T.nilable(Run)
-        ).returns(Edit)
+        ).returns(T::Array[Edit])
       end
-      def edit(expanded, offset, old_text, new_text, version_run)
+      def component_edits(expanded, offset, old_text, new_text, version_run)
         run = version_run || T.must(expanded.runs.last)
         from = [run.start, offset].max
         to = [run.finish, offset + old_text.length].min
         before = T.must(old_text[0...(from - offset)])
         after = T.must(old_text[(to - offset)..])
-        replacement = new_text[/\A#{Regexp.escape(before)}(.*)#{Regexp.escape(after)}\z/, 1]
+        drops_v = before.match?(OPTIONAL_V) && !new_text.start_with?(before)
+        before = before.chop if drops_v
+        replacement = text_between(new_text, before, after)
         raise conflict_error(expanded) unless replacement
 
-        [[run.line, run.column + from - run.start, to - from], replacement]
+        edits = T.let([[[run.line, run.column + from - run.start, to - from], replacement]], T::Array[Edit])
+        edits << [character_key(expanded, from - 1), ""] if drops_v
+        edits
+      end
+
+      sig { params(text: String, before: String, after: String).returns(T.nilable(String)) }
+      def text_between(text, before, after)
+        text[/\A#{Regexp.escape(before)}(.*)#{Regexp.escape(after)}\z/, 1]
+      end
+
+      # Where the character at `index` in the expanded line is written.
+      sig { params(expanded: ExpandedLine, index: Integer).returns(EditKey) }
+      def character_key(expanded, index)
+        run = T.must(expanded.runs.find { |candidate| candidate.start <= index && index < candidate.finish })
+        [run.line, run.column + index - run.start, 1]
       end
 
       sig { params(lines: T::Array[String], edits: T::Hash[EditKey, String]).returns(String) }

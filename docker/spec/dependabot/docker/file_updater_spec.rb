@@ -1054,6 +1054,22 @@ RSpec.describe Dependabot::Docker::FileUpdater do
               { registry: "ghcr.io", tag: "v0.168.0" }, { registry: "ghcr.io", tag: "v0.169.0" },
               "ARG HUGO_VERSION=0.169.0\nFROM ghcr.io/gohugoio/hugo:v${HUGO_VERSION}\n"
             ],
+            "a v before the version that the new tag doesn't have" => [
+              "ARG VERSION=1.2.3\nFROM app:v${VERSION} AS build\nFROM app:v${VERSION}\n",
+              "app", { tag: "v1.2.3" }, { tag: "1.3.0" },
+              "ARG VERSION=1.3.0\nFROM app:${VERSION} AS build\nFROM app:${VERSION}\n"
+            ],
+            "a v dropped between a prefix and the version, with a new digest" => [
+              "ARG VERSION=1.2.3\nFROM app:dev-v${VERSION}-slim@sha256:#{old_digest}\n",
+              "app",
+              { tag: "dev-v1.2.3-slim", digest: old_digest }, { tag: "dev-1.3.0-slim", digest: new_digest },
+              "ARG VERSION=1.3.0\nFROM app:dev-${VERSION}-slim@sha256:#{new_digest}\n"
+            ],
+            "a v that only the new tag has" => [
+              "ARG VERSION=1.2.3\nFROM app:${VERSION}\n",
+              "app", { tag: "1.2.3" }, { tag: "v1.3.0" },
+              "ARG VERSION=v1.3.0\nFROM app:${VERSION}\n"
+            ],
             "a tag equal to the registry port" => [
               "ARG REGISTRY=my.reg:5000\nFROM ${REGISTRY}/app:5000\n",
               "app", { registry: "my.reg:5000", tag: "5000" }, { registry: "my.reg:5000", tag: "5001" },

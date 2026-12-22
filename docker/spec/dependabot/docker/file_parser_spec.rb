@@ -858,6 +858,10 @@ RSpec.describe Dependabot::Docker::FileParser do
                 "ARG VERSION=1.0.2\nFROM app:${VERSION}k\n",
                 []
               ],
+              "a v and the version after it in two ARGs" => [
+                "ARG IMAGE=app:v\nARG VERSION=1.2.3\nFROM ${IMAGE}${VERSION}\n",
+                []
+              ],
               "a version ARG shared with another image" => [
                 "ARG VERSION=3.12\nFROM python:${VERSION}\nFROM my-fork/python:${VERSION}\n",
                 []
