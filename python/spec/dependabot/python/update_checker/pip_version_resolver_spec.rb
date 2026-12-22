@@ -388,6 +388,57 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipVersionResolver do
     end
   end
 
+  context "with a pin in both a declared and an undeclared constraints file" do
+    let(:dependency_requirements) do
+      %w(constraints.txt constraints-dev.txt).map do |file|
+        { file: file, requirement: "==1.2.4", groups: [], source: nil }
+      end
+    end
+    let(:dependency_files) do
+      [
+        python_version_file,
+        Dependabot::DependencyFile.new(name: "requirements.txt", content: "-c constraints.txt\n"),
+        Dependabot::DependencyFile.new(name: "constraints.txt", content: "django==1.2.4\n"),
+        Dependabot::DependencyFile.new(name: "constraints-dev.txt", content: "django==1.2.4\npydantic==2.13.5\n")
+      ]
+    end
+
+    before do
+      stub_request(:get, "https://pypi.org/pypi/django/3.2.4/json/")
+        .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      stub_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")
+        .to_return(status: 200, body: { info: { requires_dist: ["django==1.2.4"] } }.to_json)
+    end
+
+    it "checks the pins in the undeclared file" do
+      expect(resolver.latest_resolvable_version).to be_nil
+    end
+
+    context "when the undeclared file has no conflicting pin" do
+      before do
+        stub_request(:get, "https://pypi.org/pypi/pydantic/2.13.5/json/")
+          .to_return(status: 200, body: { info: { requires_dist: [] } }.to_json)
+      end
+
+      it "allows the update" do
+        expect(resolver.latest_resolvable_version).to eq(Gem::Version.new("3.2.4"))
+      end
+    end
+
+    it "checks a planned update against the pins in the undeclared file" do
+      updates = [
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "3.2.4",
+          requirements: dependency_requirements.map { |req| req.merge(requirement: "==3.2.4") },
+          package_manager: "pip"
+        )
+      ]
+
+      expect(resolver.compatible_coupled_updates?(updates, [])).to be(false)
+    end
+  end
+
   context "with updates in multiple constraint scopes" do
     let(:dependency_name) { "pydantic" }
     let(:dependency_version) { "2.13.5" }

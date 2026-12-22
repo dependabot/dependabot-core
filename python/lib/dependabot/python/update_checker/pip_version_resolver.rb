@@ -439,10 +439,9 @@ module Dependabot
           pyproject_scopes = pyproject_files.filter_map do |file|
             pyproject_constraint_scope_for_file(file, target_paths)
           end
-          scopes = manifest_scopes + pyproject_scopes
-          return scopes.uniq unless scopes.empty?
-
-          direct_constraint_scopes(target_paths)
+          scopes = (manifest_scopes + pyproject_scopes).uniq
+          covered_paths = scopes.flat_map(&:first)
+          scopes + direct_constraint_scopes(target_paths - covered_paths)
         end
 
         sig do
