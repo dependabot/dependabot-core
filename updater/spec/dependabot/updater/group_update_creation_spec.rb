@@ -490,6 +490,44 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
+  describe "#add_deduced_update" do
+    let(:batch) { Dependabot::Updater::DependencyGroupChangeBatch.new(initial_dependency_files: []) }
+    let(:deduced) do
+      Dependabot::Dependency.new(
+        name: "dep1", version: "1.1.0", previous_version: "1.0.0", requirements: [], package_manager: "bundler"
+      )
+    end
+    let(:earlier_update) do
+      Dependabot::Dependency.new(
+        name: "dep1",
+        version: "1.1.0",
+        previous_version: "1.0.0",
+        requirements: [],
+        package_manager: "bundler",
+        metadata: earlier_metadata
+      )
+    end
+    let(:earlier_metadata) { {} }
+
+    before { batch.add_updated_dependency(earlier_update) }
+
+    it "keeps repeated entries so multi-directory PR metadata is unchanged" do
+      test_instance.send(:add_deduced_update, batch, deduced)
+
+      expect(batch.updated_dependencies).to eq([earlier_update, deduced])
+    end
+
+    context "when the earlier entry is a pip constraint companion" do
+      let(:earlier_metadata) { { pip_constraint_companion: true } }
+
+      it "does not list the companion twice" do
+        test_instance.send(:add_deduced_update, batch, deduced)
+
+        expect(batch.updated_dependencies).to eq([earlier_update])
+      end
+    end
+  end
+
   describe "compile_all_dependency_changes_for" do
     let(:group_notices) { [] }
 

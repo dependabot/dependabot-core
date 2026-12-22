@@ -651,10 +651,12 @@ module Dependabot
         params(group_changes: DependencyGroupChangeBatch, updated: Dependabot::Dependency).void
       end
       def add_deduced_update(group_changes, updated)
-        already_updated = group_changes.updated_dependencies.any? do |dep|
-          dep.name == updated.name && dep.version == updated.version
+        # Only pip constraint companions are skipped; other repeated entries are per-directory and must be kept.
+        already_updated_as_companion = group_changes.updated_dependencies.any? do |dep|
+          dep.metadata_boolean(:pip_constraint_companion) &&
+            dep.name == updated.name && dep.version == updated.version
         end
-        return if already_updated
+        return if already_updated_as_companion
 
         group_changes.add_updated_dependency(updated)
       end
