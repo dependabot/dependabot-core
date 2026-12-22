@@ -966,6 +966,14 @@ RSpec.describe Dependabot::Docker::FileParser do
                 "ARG FLAVOR=\nFROM node${FLAVOR}:20\n",
                 []
               ],
+              "an ARG with an empty default before the image name" => [
+                "ARG PREFIX=\nFROM docker.io/${PREFIX}node:20\n",
+                []
+              ],
+              "a registry and its slash in an ARG" => [
+                "ARG PREFIX=mirror.io/\nFROM ${PREFIX}node:20\n",
+                []
+              ],
               "a version in an ARG, already pinned" => [
                 "ARG NODE_VERSION=20\nFROM node:${NODE_VERSION}@sha256:#{digest}\n",
                 [["node", "20", { tag: "20", digest: digest }]]
@@ -973,10 +981,6 @@ RSpec.describe Dependabot::Docker::FileParser do
               "a registry in an ARG" => [
                 "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:22.04\n",
                 [["ubuntu", "22.04", { tag: "22.04" }]]
-              ],
-              "an ARG with an empty default before the image name" => [
-                "ARG PREFIX=\nFROM ${PREFIX}node:20\n",
-                [["node", "20", { tag: "20" }]]
               ],
               "a registry and namespace in an ARG" => [
                 "ARG MIRROR=my.reg/team\nFROM ${MIRROR}/ubuntu:22.04\n",

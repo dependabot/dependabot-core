@@ -199,8 +199,9 @@ module Dependabot
       end
 
       # docker_pin_digests adds a digest to an unpinned image. Docker then ignores the tag, and the digest doesn't
-      # exist under another image name, so --build-arg could no longer change either. Empty ARGs count too. ARGs
-      # before the last part of the name are allowed, assuming they select a mirror with the same digests.
+      # exist under another image name, so --build-arg could no longer change either. Empty ARGs count too. An
+      # ARG with a `/` after it, as in `${REGISTRY}/node`, is allowed, assuming it selects a mirror with the same
+      # digests.
       sig { params(line: ExpandedLine, digest_runs: T::Array[Run]).returns(T::Boolean) }
       def pin_overrides_arg?(line, digest_runs)
         return false unless Dependabot::Experiments.enabled?(:docker_pin_digests) && digest_runs.empty?
@@ -208,7 +209,7 @@ module Dependabot
         name_range, = components(line.reference_text)
         last_slash = T.must(line.reference_text[name_range]).rindex("/") || -1
         name_start = line.reference.begin + last_slash + 1
-        line.runs.any? { |run| run.arg && run.finish > name_start }
+        line.runs.any? { |run| run.arg && run.finish >= name_start }
       end
 
       # Whether an ARG in `args` also feeds text other than the version runs `own`: elsewhere in the
