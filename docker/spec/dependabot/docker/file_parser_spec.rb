@@ -749,8 +749,16 @@ RSpec.describe Dependabot::Docker::FileParser do
         )
       end
 
-      it "reports nothing for ARG references while the experiment is off" do
-        expect(reported("ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:17.04\n")).to be_empty
+      it "leaves ARG references alone while the experiment is off" do
+        expect_reported(
+          {
+            "a registry prefix" => ["ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:17.04\n", []],
+            "an ARG after the version" => [
+              "ARG VARIANT=-alpine\nFROM node:14${VARIANT}\n",
+              [["node", "14", { tag: "14" }]]
+            ]
+          }
+        )
       end
 
       context "when the experiment is on" do
@@ -897,17 +905,21 @@ RSpec.describe Dependabot::Docker::FileParser do
               ],
               "a commit hash without digits in an ARG after the version" => [
                 "ARG SHA=gabcdefa\nFROM img:v3.10.0-169-${SHA}\n",
-                [["img", "v3.10.0-169-", { tag: "v3.10.0-169-" }]]
+                []
               ],
               "a digest split between the FROM line and an ARG" => [
                 "ARG DIGEST=#{'a' * 64}\nFROM node:14@sha256:${DIGEST}\n",
-                [["node", "14", { tag: "14" }]]
+                []
+              ],
+              "a modifier after the version, next to the same image without an ARG" => [
+                "ARG VARIANT=-alpine\nFROM node:14${VARIANT:-}\nFROM node:14-slim\n",
+                [["node", "14-slim", { tag: "14-slim" }]]
               ]
             }
           )
         end
 
-        it "skips unpinned images with a tag from an ARG while digests are pinned" do
+        it "skips unpinned images with a name or tag from an ARG while digests are pinned" do
           Dependabot::Experiments.register(:docker_pin_digests, true)
           digest = "2695d3e10e69cc500a16eae6d6629c803c43ab075fa5ce60813a0fc49c47e859"
           expect_reported(
@@ -916,7 +928,20 @@ RSpec.describe Dependabot::Docker::FileParser do
               "the whole image in an ARG" => ["ARG BASE=ubuntu:22.04\nFROM $BASE\n", []],
               "an ARG after the version in the tag" => [
                 "ARG ALPINE_VERSION=3.20\nFROM node:20-alpine${ALPINE_VERSION}\n",
-                [["node", "20-alpine", { tag: "20-alpine" }]]
+                []
+              ],
+              "an ARG with an empty default after the version" => [
+                "ARG VARIANT=\"\"\nFROM node:20${VARIANT}\n",
+                []
+              ],
+              "an ARG with an empty default before the version" => [
+                "ARG PREFIX=\nFROM node:${PREFIX}20\n",
+                []
+              ],
+              "an image name in an ARG" => ["ARG IMAGE=node\nFROM ${IMAGE}:20\n", []],
+              "an ARG with an empty default at the end of the image name" => [
+                "ARG FLAVOR=\nFROM node${FLAVOR}:20\n",
+                []
               ],
               "a version in an ARG, already pinned" => [
                 "ARG NODE_VERSION=20\nFROM node:${NODE_VERSION}@sha256:#{digest}\n",
@@ -925,20 +950,28 @@ RSpec.describe Dependabot::Docker::FileParser do
               "a registry in an ARG" => [
                 "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:22.04\n",
                 [["ubuntu", "22.04", { tag: "22.04" }]]
+              ],
+              "an ARG with an empty default before the image name" => [
+                "ARG PREFIX=\nFROM ${PREFIX}node:20\n",
+                [["node", "20", { tag: "20" }]]
+              ],
+              "a registry and namespace in an ARG" => [
+                "ARG MIRROR=my.reg/team\nFROM ${MIRROR}/ubuntu:22.04\n",
+                [["team/ubuntu", "22.04", { registry: "my.reg", tag: "22.04" }]]
               ]
             }
           )
         end
 
-        it "logs why it leaves a FROM line as written" do
+        it "logs why it skips a FROM line" do
           allow(Dependabot.logger).to receive(:info)
           reported("ARG VERSION=3.12\nFROM python:${VERSION}\nFROM my-fork/python:${VERSION}\nFROM ${OTHER}\n")
           expect(Dependabot.logger).to have_received(:info).with(
-            "Not substituting global ARGs on line 2 of /Dockerfile: " \
+            "Skipping the FROM line on line 2 of /Dockerfile: " \
             "an ARG in its version or digest is also used elsewhere"
           )
           expect(Dependabot.logger).to have_received(:info).with(
-            "Not substituting global ARGs on line 4 of /Dockerfile: " \
+            "Skipping the FROM line on line 4 of /Dockerfile: " \
             "it uses no global ARG with a default that can be substituted"
           )
         end

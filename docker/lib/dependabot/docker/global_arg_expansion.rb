@@ -16,8 +16,8 @@ module Dependabot
     # parser reads the whole reference, the digits of its tag and its digest each come from one
     # place, and an ARG that place belongs to feeds no other part of the reference and no FROM line
     # with another reference. Nor is it expanded when a FROM line or another global ARG uses that ARG
-    # in a way that is not expanded here, such as ${NAME:-word} or --platform=$NAME, or when pinning a
-    # digest onto a tag that comes from an ARG would override a --build-arg change to that ARG.
+    # in a way that is not expanded here, such as ${NAME:-word} or --platform=$NAME, or when a digest
+    # would be pinned to an image whose name or tag can be changed with --build-arg.
     class GlobalArgExpansion
       extend T::Sig
 
@@ -186,17 +186,20 @@ module Dependabot
           return "an ARG in its version or digest is also used elsewhere"
         end
 
-        "a pinned digest would override --build-arg changes to its tag" if pin_overrides_arg?(line, digest_runs)
+        "a pinned digest would break --build-arg changes to its name or tag" if pin_overrides_arg?(line, digest_runs)
       end
 
-      # docker_pin_digests adds a digest to an unpinned image. An ARG anywhere in the tag is there to be
-      # overridden with --build-arg, which a digest after it would silently defeat.
+      # docker_pin_digests adds a digest to an unpinned image. Docker then ignores the tag, and the digest doesn't
+      # exist under another image name, so --build-arg could no longer change either. Empty ARGs count too. ARGs
+      # before the last part of the name are allowed, assuming they select a mirror with the same digests.
       sig { params(line: ExpandedLine, digest_runs: T::Array[Run]).returns(T::Boolean) }
       def pin_overrides_arg?(line, digest_runs)
         return false unless Dependabot::Experiments.enabled?(:docker_pin_digests) && digest_runs.empty?
 
-        _, tag, = components(line.reference_text)
-        runs_in(line, (tag.begin + 1)...tag.end).any?(&:arg)
+        name_range, = components(line.reference_text)
+        last_slash = T.must(line.reference_text[name_range]).rindex("/") || -1
+        name_start = line.reference.begin + last_slash + 1
+        line.runs.any? { |run| run.arg && run.finish > name_start }
       end
 
       # Whether an ARG in `args` also feeds text other than the version runs `own`: elsewhere in the
