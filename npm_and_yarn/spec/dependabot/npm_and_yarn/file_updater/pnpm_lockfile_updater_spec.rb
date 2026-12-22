@@ -561,8 +561,8 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
       end
     end
 
-    # pnpm 12 does not enforce engines.pnpm and succeeds here, but a repository pinned to pnpm 10 or 11 still gets
-    # this error from pnpm, so the pnpm 11 output is replayed.
+    # pnpm 12 enforces engines.pnpm, but with a different message (see "when pnpm 12 reports an unsupported engine
+    # for pnpm"), so the pnpm 11 output is replayed for the older format.
     context "when pnpm 11 reports an unsupported engine for pnpm" do
       let(:project_name) { "pnpm/unsupported_engine_pnpm" }
 
@@ -578,6 +578,47 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
       it "raises a helpful error" do
         expect { updated_pnpm_lock_content }
           .to raise_error(Dependabot::ToolVersionNotSupported)
+      end
+    end
+
+    context "when pnpm 12 reports an unsupported engine for pnpm" do
+      let(:project_name) { "pnpm/unsupported_engine_pnpm" }
+      let(:error_message) do
+        "ERR_PNPM_UNSUPPORTED_ENGINE  Unsupported engine for /repo: " \
+          "wanted: {\"pnpm\": \"^9 || ^10\"} (current: {\"node\":\"24.24.0\",\"pnpm\":\"12.22.0\"})"
+      end
+
+      before do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command).and_raise(
+          Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: error_message, error_context: {})
+        )
+      end
+
+      it "raises ToolVersionNotSupported reporting the versions Dependabot supports" do
+        expect { updated_pnpm_lock_content }
+          .to raise_error(Dependabot::ToolVersionNotSupported) do |error|
+            expect(error.tool_name).to eq("pnpm")
+            expect(error.detected_version).to eq("^9 || ^10")
+            expect(error.supported_versions).to eq("7.*, 8.*, 9.*, 10.*, 11.*, 12.*")
+          end
+      end
+
+      context "when the wanted engines are malformed" do
+        let(:error_message) do
+          super().sub('{"pnpm": "^9 || ^10"}', '{invalid,"pnpm":"^9 || ^10"}')
+        end
+
+        it "preserves the original error" do
+          expect { updated_pnpm_lock_content }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
+        end
+      end
+
+      context "when only the Node engine is unsupported" do
+        let(:error_message) { super().sub('"pnpm": "^9 || ^10"', '"node": ">=25"') }
+
+        it "preserves the original error" do
+          expect { updated_pnpm_lock_content }.to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed)
+        end
       end
     end
 
