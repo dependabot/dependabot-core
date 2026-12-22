@@ -43,7 +43,11 @@ module Dependabot
         PYPROJECT_SCHEMA_ERROR_REGEX =
           /missing field `project`|missing.*\[project\].*table|Field `project\.name` is required/i
         WORKSPACE_MEMBER_ERROR_REGEX = /Failed to find workspace member|No `pyproject\.toml` found in workspace member/i
-        PATH_DEPENDENCY_ERROR_REGEX = /Failed to read `(?<path>[^`]+)`|failed to read from file `(?<path>[^`]+)`/i
+        # Backticked text starting with "--" is a uv option name, not a path
+        PATH_DEPENDENCY_ERROR_REGEX =
+          /Failed to read `(?!--)(?<path>[^`]+)`|failed to read from file `(?<path>[^`]+)`/i
+        FIND_LINKS_URL_ERROR_REGEX = %r{Failed to read `--find-links` URL:?\s*`?(?<url>https?://[^\s`]+)}i
+        FIND_LINKS_DIRECTORY_ERROR_REGEX = /Failed to read `--find-links` directory:?\s*`?(?<path>[^\n`]+)/i
         HTTP_STATUS_ERROR_REGEX = /HTTP status code: (?<code>\d{3})/i
         UV_MISCONFIGURED_REGEX = T.let(
           Regexp.union(
@@ -98,6 +102,7 @@ module Dependabot
           handle_toml_parse_errors(message)
           handle_pyproject_schema_errors(message)
           handle_workspace_member_errors(message)
+          handle_find_links_errors(message)
           handle_path_dependency_errors(message)
           handle_uv_misconfiguration_errors(message)
         end
@@ -123,6 +128,22 @@ module Dependabot
           return unless message.match?(WORKSPACE_MEMBER_ERROR_REGEX)
 
           raise Dependabot::DependencyFileNotResolvable, clean_error_message(message)
+        end
+
+        sig { params(message: String).void }
+        def handle_find_links_errors(message)
+          if (match = message.match(FIND_LINKS_DIRECTORY_ERROR_REGEX))
+            raise Dependabot::PathDependenciesNotReachable, T.must(match[:path]).strip
+          end
+
+          return unless (match = message.match(FIND_LINKS_URL_ERROR_REGEX))
+
+          url = T.must(match[:url]).gsub(%r{/$}, "")
+          raise Dependabot::PrivateSourceAuthenticationFailure, url if message.match?(AUTH_ERROR_REGEX)
+          raise Dependabot::PrivateSourceCertificateFailure, url if message.match?(/certificate|SSLError/i)
+          raise Dependabot::PrivateSourceTimedOut, url if message.match?(TIMEOUT_ERROR_REGEX)
+
+          raise Dependabot::PrivateSourceBadResponse, url
         end
 
         sig { params(message: String).void }

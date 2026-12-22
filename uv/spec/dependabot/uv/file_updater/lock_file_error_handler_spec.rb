@@ -355,6 +355,57 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileErrorHandler do
       end
     end
 
+    context "when a --find-links index responds with an error status" do
+      let(:error) do
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+          message: <<~ERROR,
+            error: Failed to read `--find-links` URL: https://index.example.com/whl/
+              Caused by: Failed to fetch: `https://index.example.com/whl/`
+              Caused by: HTTP status client error (#{status}) for url (https://index.example.com/whl/)
+          ERROR
+          error_context: {}
+        )
+      end
+
+      context "with 403" do
+        let(:status) { "403 Forbidden" }
+
+        it "raises PrivateSourceAuthenticationFailure for the index" do
+          expect { handle_uv_error }.to raise_error(Dependabot::PrivateSourceAuthenticationFailure) do |raised_error|
+            expect(raised_error.source).to eq("https://index.example.com/whl")
+          end
+        end
+      end
+
+      context "with 404" do
+        let(:status) { "404 Not Found" }
+
+        it "raises PrivateSourceBadResponse for the index" do
+          expect { handle_uv_error }.to raise_error(Dependabot::PrivateSourceBadResponse) do |raised_error|
+            expect(raised_error.source).to eq("https://index.example.com/whl")
+          end
+        end
+      end
+    end
+
+    context "when a --find-links directory cannot be read" do
+      let(:error) do
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+          message: <<~ERROR,
+            error: Failed to read `--find-links` directory: /path/to/wheels
+              Caused by: No such file or directory (os error 2)
+          ERROR
+          error_context: {}
+        )
+      end
+
+      it "raises PathDependenciesNotReachable with the directory" do
+        expect { handle_uv_error }.to raise_error(Dependabot::PathDependenciesNotReachable) do |raised_error|
+          expect(raised_error.dependencies).to eq(["/path/to/wheels"])
+        end
+      end
+    end
+
     context "when error contains a UV misconfiguration (unknown field)" do
       let(:error) do
         Dependabot::SharedHelpers::HelperSubprocessFailed.new(
