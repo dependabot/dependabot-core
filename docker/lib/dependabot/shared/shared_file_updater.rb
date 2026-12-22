@@ -101,6 +101,7 @@ module Dependabot
             ""
           end
         old_declaration += T.must(dependency).name
+        image = old_declaration
         old_declaration +=
           if specified_with_tag?(old_source)
             ":#{old_tag}"
@@ -127,7 +128,8 @@ module Dependabot
             old_dec = old_dec.gsub("@#{old_digest}", "@#{new_digest}")
           end
 
-          old_dec = old_dec.gsub(":#{old_tag}", ":#{new_tag}") unless old_tag.to_s.empty?
+          # `:tag` alone can also match the registry port or the start of the digest.
+          old_dec = old_dec.sub("#{image}:#{old_tag}", "#{image}:#{new_tag}") unless old_tag.to_s.empty?
 
           # Adding a digest to a tag-only image (digest pinning)
           old_dec = "#{old_dec}@sha256:#{new_digest}" if old_digest.to_s.empty? && !new_digest.to_s.empty?

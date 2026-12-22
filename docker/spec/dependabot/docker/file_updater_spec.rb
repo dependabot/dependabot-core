@@ -889,6 +889,36 @@ RSpec.describe Dependabot::Docker::FileUpdater do
       end
     end
 
+    context "when the old tag also matches the registry port and the start of the new digest" do
+      let(:old_digest) { "18305429afa14ea462f810146ba44d4363ae76e4c8dfc38288cf73aa07485005" }
+      let(:new_digest) { "3ea1ca1aa8483a38081750953ad75046e6cc9f6b86ca97eba880ebf600d68608" }
+      let(:dockerfile_body) { "FROM my.reg:3/app:3@sha256:#{old_digest}\n" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "app",
+          version: "4",
+          previous_version: "3",
+          requirements: [{
+            requirement: nil,
+            groups: [],
+            file: "Dockerfile",
+            source: { registry: "my.reg:3", tag: "4", digest: new_digest }
+          }],
+          previous_requirements: [{
+            requirement: nil,
+            groups: [],
+            file: "Dockerfile",
+            source: { registry: "my.reg:3", tag: "3", digest: old_digest }
+          }],
+          package_manager: "docker"
+        )
+      end
+
+      it "changes only the tag and the digest" do
+        expect(updated_files.first.content).to eq("FROM my.reg:3/app:4@sha256:#{new_digest}\n")
+      end
+    end
+
     context "with global ARG defaults" do
       def requirements(sources)
         sources.map { |source| { requirement: nil, groups: [], file: "Dockerfile", source: source } }
@@ -1010,6 +1040,8 @@ RSpec.describe Dependabot::Docker::FileUpdater do
         end
 
         it "writes each tag update back where the version was declared" do
+          old_digest = "18305429afa14ea462f810146ba44d4363ae76e4c8dfc38288cf73aa07485005"
+          new_digest = "3ea1ca1aa8483a38081750953ad75046e6cc9f6b86ca97eba880ebf600d68608"
           cases = {
             "digits in a prefix before the version" => [
               "ARG APP_VERSION=1.2.3\nFROM app:py3-${APP_VERSION}\n",
@@ -1021,6 +1053,16 @@ RSpec.describe Dependabot::Docker::FileUpdater do
               "gohugoio/hugo",
               { registry: "ghcr.io", tag: "v0.168.0" }, { registry: "ghcr.io", tag: "v0.169.0" },
               "ARG HUGO_VERSION=0.169.0\nFROM ghcr.io/gohugoio/hugo:v${HUGO_VERSION}\n"
+            ],
+            "a tag equal to the registry port" => [
+              "ARG REGISTRY=my.reg:5000\nFROM ${REGISTRY}/app:5000\n",
+              "app", { registry: "my.reg:5000", tag: "5000" }, { registry: "my.reg:5000", tag: "5001" },
+              "ARG REGISTRY=my.reg:5000\nFROM ${REGISTRY}/app:5001\n"
+            ],
+            "a tag equal to the start of the new digest" => [
+              "ARG MAJOR=3\nFROM app:${MAJOR}@sha256:#{old_digest}\n",
+              "app", { tag: "3", digest: old_digest }, { tag: "4", digest: new_digest },
+              "ARG MAJOR=4\nFROM app:${MAJOR}@sha256:#{new_digest}\n"
             ],
             "a segment added between the version in an ARG and the text after it" => [
               "ARG VERSION=1.2.3\nFROM app:${VERSION}-alpine\n",
@@ -1048,14 +1090,6 @@ RSpec.describe Dependabot::Docker::FileUpdater do
         end
 
         it "raises instead of writing an update it cannot place" do
-          # The shared updater rewrites ":5000" in the registry as well as in the tag.
-          body = "ARG REGISTRY=my.reg:5000\nFROM ${REGISTRY}/app:5000\n"
-          old_source = { registry: "my.reg:5000", tag: "5000" }
-          new_source = { registry: "my.reg:5000", tag: "5001" }
-
-          expect { update(body, "app", [old_source], [new_source]) }
-            .to raise_error(RuntimeError, /Dependabot should have skipped this image/)
-
           # A change outside the version digits has no checked place to go.
           expect { update("ARG V=14\nFROM node:${V}-alpine\n", "node", [{ tag: "14-alpine" }], [{ tag: "14-slim" }]) }
             .to raise_error(RuntimeError, /Dependabot should have skipped this image/)
