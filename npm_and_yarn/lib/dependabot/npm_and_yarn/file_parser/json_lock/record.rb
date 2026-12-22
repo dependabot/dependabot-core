@@ -95,6 +95,22 @@ module Dependabot
             entries(object.fetch("dependencies", {}), "#{@context}.dependencies")
           end
 
+          sig { returns(T::Array[[String, String]]) }
+          def legacy_dependency_versions
+            dependencies = object["dependencies"]
+            return [] if dependencies.nil? || dependencies == []
+
+            context = "#{@context}.dependencies"
+            object_value(dependencies, context).filter_map do |name, entry|
+              next unless entry.is_a?(Hash) && entry.key?("version")
+
+              version = T.cast(entry["version"], Object)
+              invalid!("#{context}.#{name}.version must be a string") unless version.is_a?(String)
+
+              [name, version]
+            end
+          end
+
           sig { params(field: String).returns(T::Hash[String, T.nilable(Record)]) }
           def graph_entries(field)
             value = object[field]
