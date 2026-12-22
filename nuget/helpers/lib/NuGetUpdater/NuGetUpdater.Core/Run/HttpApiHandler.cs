@@ -25,15 +25,10 @@ public class HttpApiHandler : IApiHandler, IApiRetryDelayProvider
     }
 
     internal HttpApiHandler(string apiUrl, string jobId, Func<TimeSpan, Task> retryDelay)
-        : this(apiUrl, jobId, Environment.GetEnvironmentVariable("DEPENDABOT_JOB_TOKEN"), retryDelay)
-    {
-    }
-
-    internal HttpApiHandler(string apiUrl, string jobId, string? jobToken, Func<TimeSpan, Task> retryDelay)
     {
         _apiUrl = apiUrl.TrimEnd('/');
         _jobId = jobId;
-        _jobToken = jobToken;
+        _jobToken = Environment.GetEnvironmentVariable("DEPENDABOT_JOB_TOKEN");
         _retryDelay = retryDelay;
     }
 

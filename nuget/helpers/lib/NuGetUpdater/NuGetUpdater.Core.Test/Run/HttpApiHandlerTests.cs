@@ -106,7 +106,8 @@ public class HttpApiHandlerTests
             authorizationHeader = request.Headers["Authorization"];
             return (200, Array.Empty<byte>());
         });
-        var handler = new HttpApiHandler(http.BaseUrl, "TEST-ID", "TEST-TOKEN", static _ => Task.CompletedTask);
+        using var environment = new TemporaryEnvironment([("DEPENDABOT_JOB_TOKEN", "TEST-TOKEN")]);
+        var handler = new HttpApiHandler(http.BaseUrl, "TEST-ID");
 
         // act
         await handler.IncrementMetric(new() { Metric = "test" });
@@ -127,7 +128,8 @@ public class HttpApiHandlerTests
             authorizationHeader = request.Headers["Authorization"];
             return (200, Array.Empty<byte>());
         });
-        var handler = new HttpApiHandler(http.BaseUrl, "TEST-ID", jobToken: null, static _ => Task.CompletedTask);
+        using var environment = new TemporaryEnvironment([("DEPENDABOT_JOB_TOKEN", "")]);
+        var handler = new HttpApiHandler(http.BaseUrl, "TEST-ID");
 
         // act
         await handler.IncrementMetric(new() { Metric = "test" });
