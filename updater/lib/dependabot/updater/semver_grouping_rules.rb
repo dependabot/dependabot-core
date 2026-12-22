@@ -62,7 +62,7 @@ module Dependabot
         return true unless update_types
 
         version_class = Dependabot::Utils.version_class_for_package_manager(job.package_manager)
-        return false unless version_class.correct?(previous) && version_class.correct?(candidate)
+        return false unless version_class.correct?(previous.to_s) && version_class.correct?(candidate)
 
         version = version_class.new(previous.to_s)
         latest_version = version_class.new(candidate)
