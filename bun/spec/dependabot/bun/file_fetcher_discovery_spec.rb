@@ -23,6 +23,9 @@ RSpec.describe Dependabot::Bun::FileFetcher do
 
   sig { returns(String) }
   let(:listing_url) { "https://api.github.com/repos/example/project/contents/?ref=#{'a' * 40}" }
+
+  sig { returns(String) }
+  let(:manifest_content) { '{"workspaces":[false]}' }
   # rubocop:enable RSpec/ScatteredLet
 
   before do
@@ -46,7 +49,7 @@ RSpec.describe Dependabot::Bun::FileFetcher do
         body: {
           "name" => "package.json",
           "type" => "file",
-          "content" => Base64.strict_encode64({ "workspaces" => [false] }.to_json),
+          "content" => Base64.strict_encode64(manifest_content),
           "encoding" => "base64"
         }.to_json,
         headers: { "Content-Type" => "application/json" }
@@ -60,6 +63,28 @@ RSpec.describe Dependabot::Bun::FileFetcher do
     end
 
     expect(a_request(:get, listing_url)).not_to have_been_made
+  end
+
+  context "with an absolute dependency path" do
+    sig { override.returns(String) }
+    let(:manifest_content) { '{"dependencies":{"demo":"/outside"}}' }
+
+    it "rejects the absolute path" do
+      expect { files }.to raise_error(Dependabot::PathDependenciesNotReachable) do |error|
+        expect(error.dependencies).to eq(["demo at /outside"])
+      end
+    end
+  end
+
+  context "with a dependency that traverses above the repository" do
+    sig { override.returns(String) }
+    let(:manifest_content) { '{"dependencies":{"demo":"file:../../outside"}}' }
+
+    it "rejects excessive parent traversal after stripping the file prefix" do
+      expect { files }.to raise_error(Dependabot::PathDependenciesNotReachable) do |error|
+        expect(error.dependencies).to eq(["demo at ../../outside"])
+      end
+    end
   end
 
   it "resolves local links relative to their workspace and skips excluded workspaces" do
