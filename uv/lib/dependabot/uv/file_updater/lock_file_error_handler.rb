@@ -42,7 +42,14 @@ module Dependabot
         USING_CPYTHON_LINE_REGEX = /\AUsing CPython \S+ interpreter at: [^\n]+\n?/
         PYPROJECT_SCHEMA_ERROR_REGEX =
           /missing field `project`|missing.*\[project\].*table|Field `project\.name` is required/i
-        WORKSPACE_MEMBER_ERROR_REGEX = /Failed to find workspace member|No `pyproject\.toml` found in workspace member/i
+        WORKSPACE_MEMBER_ERROR_REGEX = T.let(
+          Regexp.union(
+            /Failed to find workspace member/i,
+            /No `pyproject\.toml` found in workspace member/i,
+            /Workspace member `[^`]+` is missing a `pyproject\.toml`/i
+          ),
+          Regexp
+        )
         PATH_DEPENDENCY_ERROR_REGEX = /Failed to read `(?<path>[^`]+)`|failed to read from file `(?<path>[^`]+)`/i
         HTTP_STATUS_ERROR_REGEX = /HTTP status code: (?<code>\d{3})/i
         UV_MISCONFIGURED_REGEX = T.let(

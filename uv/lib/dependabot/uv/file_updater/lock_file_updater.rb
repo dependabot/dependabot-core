@@ -30,6 +30,9 @@ module Dependabot
 
         REQUIRED_FILES = %w(pyproject.toml uv.lock).freeze # At least one of these files should be present
 
+        # uv rejects local version labels (e.g. "+dev") after ordered comparison operators
+        ORDERED_COMPARISON_LOCAL_LABEL_REGEX = /(?<bound>(?:>=|<=|~=|>|<)\s*[^,+\s]+)\+[a-z0-9._-]+/i
+
         sig { returns(T::Array[Dependency]) }
         attr_reader :dependencies
 
@@ -416,8 +419,8 @@ module Dependabot
               # There is no index to pin a version against: the ref in [tool.uv.sources] has already
               # been rewritten, so re-resolving the package by name is what picks the new tag up.
               base_dep_name
-            elsif target_requirement
-              "#{base_dep_name}#{target_requirement}"
+            elsif (requirement = target_requirement)
+              "#{base_dep_name}#{requirement.gsub(ORDERED_COMPARISON_LOCAL_LABEL_REGEX, '\k<bound>')}"
             elsif dep_version
               "#{base_dep_name}==#{dep_version}"
             else
