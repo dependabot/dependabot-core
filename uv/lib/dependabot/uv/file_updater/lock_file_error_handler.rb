@@ -139,9 +139,10 @@ module Dependabot
           return unless (match = message.match(FIND_LINKS_URL_ERROR_REGEX))
 
           url = T.must(match[:url]).gsub(%r{/$}, "")
-          raise Dependabot::PrivateSourceAuthenticationFailure, url if message.match?(AUTH_ERROR_REGEX)
-          raise Dependabot::PrivateSourceCertificateFailure, url if message.match?(/certificate|SSLError/i)
-          raise Dependabot::PrivateSourceTimedOut, url if message.match?(TIMEOUT_ERROR_REGEX)
+          failure_details = message.gsub(URI::DEFAULT_PARSER.make_regexp(%w(http https)), "")
+          raise Dependabot::PrivateSourceAuthenticationFailure, url if failure_details.match?(AUTH_ERROR_REGEX)
+          raise Dependabot::PrivateSourceCertificateFailure, url if failure_details.match?(/certificate|SSLError/i)
+          raise Dependabot::PrivateSourceTimedOut, url if failure_details.match?(TIMEOUT_ERROR_REGEX)
 
           raise Dependabot::PrivateSourceBadResponse, url
         end

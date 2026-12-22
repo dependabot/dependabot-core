@@ -388,6 +388,59 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileErrorHandler do
       end
     end
 
+    context "when a --find-links URL contains error keywords" do
+      let(:error) do
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+          message: <<~ERROR,
+            error: Failed to read `--find-links` URL: #{url}
+              Caused by: Failed to fetch: `#{url}`
+              Caused by: #{failure} for url (#{url})
+          ERROR
+          error_context: {}
+        )
+      end
+
+      %w(authentication certificates timeout).each do |keyword|
+        context "with #{keyword} in the URL" do
+          let(:url) { "https://index.example.com/#{keyword}/" }
+          let(:failure) { "HTTP status client error (404 Not Found)" }
+
+          it "raises PrivateSourceBadResponse for the index" do
+            expect { handle_uv_error }.to raise_error(Dependabot::PrivateSourceBadResponse) do |raised_error|
+              expect(raised_error.source).to eq(url.delete_suffix("/"))
+            end
+          end
+        end
+      end
+
+      context "with a real authentication failure" do
+        let(:url) { "https://index.example.com/certificates/" }
+        let(:failure) { "HTTP status client error (403 Forbidden)" }
+
+        it "raises PrivateSourceAuthenticationFailure" do
+          expect { handle_uv_error }.to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
+        end
+      end
+
+      context "with a real certificate failure" do
+        let(:url) { "https://index.example.com/authentication/" }
+        let(:failure) { "certificate verify failed" }
+
+        it "raises PrivateSourceCertificateFailure" do
+          expect { handle_uv_error }.to raise_error(Dependabot::PrivateSourceCertificateFailure)
+        end
+      end
+
+      context "with a real timeout" do
+        let(:url) { "https://index.example.com/authentication/" }
+        let(:failure) { "connection timed out" }
+
+        it "raises PrivateSourceTimedOut" do
+          expect { handle_uv_error }.to raise_error(Dependabot::PrivateSourceTimedOut)
+        end
+      end
+    end
+
     context "when a --find-links directory cannot be read" do
       let(:error) do
         Dependabot::SharedHelpers::HelperSubprocessFailed.new(
