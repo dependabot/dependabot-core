@@ -128,6 +128,13 @@ module Dependabot
         @lines.each_with_index.map { |line, index| @expanded[index]&.text || line }.join
       end
 
+      # The lines of `content` without the FROM lines in `skipped`. The parser would read `node:20${VARIANT}` as
+      # `node:20`, which the updater can't find in the file.
+      sig { returns(T::Array[String]) }
+      def lines_with_expanded_args
+        content.lines.each_with_index.filter_map { |line, index| line unless @skipped.key?(index) }
+      end
+
       # Maps `updated`, an edit of `content` that changes only tags and digests of image
       # references, back onto the Dockerfile.
       sig { params(updated: String).returns(String) }

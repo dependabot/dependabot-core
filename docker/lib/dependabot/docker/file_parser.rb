@@ -40,7 +40,11 @@ module Dependabot
         dependency_set = DependencySet.new
 
         dockerfiles.each do |dockerfile|
-          lines_with_expanded_args(dockerfile).each do |line|
+          expansion = GlobalArgExpansion.new(T.must(dockerfile.content), image_spec: IMAGE_SPEC)
+          expansion.skipped.each do |index, reason|
+            Dependabot.logger.info("Skipping the FROM line on line #{index + 1} of #{dockerfile.path}: #{reason}")
+          end
+          expansion.lines_with_expanded_args.each do |line|
             next unless FROM_LINE.match?(line)
 
             parsed_from_line = T.must(FROM_LINE.match(line)).named_captures
@@ -78,17 +82,6 @@ module Dependabot
       def dockerfiles
         # The Docker file fetcher fetches Dockerfiles and yaml files. Reject yaml files.
         dependency_files.reject { |f| f.type == "file" && f.name.match?(YAML_REGEXP) }
-      end
-
-      # A FROM line whose ARGs can't be expanded is left out: FROM_LINE would read `node:20${VARIANT}` as
-      # `node:20`, which the updater can't find in the file.
-      sig { params(dockerfile: Dependabot::DependencyFile).returns(T::Array[String]) }
-      def lines_with_expanded_args(dockerfile)
-        expansion = GlobalArgExpansion.new(T.must(dockerfile.content), image_spec: IMAGE_SPEC)
-        expansion.skipped.each do |index, reason|
-          Dependabot.logger.info("Skipping the FROM line on line #{index + 1} of #{dockerfile.path}: #{reason}")
-        end
-        expansion.content.lines.each_with_index.filter_map { |line, index| line unless expansion.skipped.key?(index) }
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }
