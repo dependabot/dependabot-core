@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "timeout"
 require "dependabot/credential"
 require "dependabot/dependency_file"
 require "dependabot/source"
@@ -817,6 +818,10 @@ RSpec.describe Dependabot::Docker::FileParser do
                 "ARG NODE_VERSION=20.10.0\nFROM node:${NODE_VERSION}-alpine3.20\n",
                 [["node", "20.10.0-alpine3.20", { tag: "20.10.0-alpine3.20" }]]
               ],
+              "digits in a prefix before the version" => [
+                "ARG APP_VERSION=1.2.3\nFROM app:py3-${APP_VERSION}\n",
+                [["app", "py3-1.2.3", { tag: "py3-1.2.3" }]]
+              ],
               "text before the version digits" => [
                 "ARG HUGO_VERSION=0.168.0\nFROM ghcr.io/gohugoio/hugo:v${HUGO_VERSION}\n",
                 [["gohugoio/hugo", "v0.168.0", { registry: "ghcr.io", tag: "v0.168.0" }]]
@@ -849,8 +854,16 @@ RSpec.describe Dependabot::Docker::FileParser do
                 "ARG MAJOR=14\nARG MINOR=19\nFROM node:${MAJOR}.${MINOR}\n",
                 []
               ],
+              "a version split between an ARG and a letter after it" => [
+                "ARG VERSION=1.0.2\nFROM app:${VERSION}k\n",
+                []
+              ],
               "a version ARG shared with another image" => [
                 "ARG VERSION=3.12\nFROM python:${VERSION}\nFROM my-fork/python:${VERSION}\n",
+                []
+              ],
+              "a version ARG shared with an indented FROM line" => [
+                "ARG VERSION=3.12\nFROM python:${VERSION} AS build\n  FROM python:${VERSION}\n",
                 []
               ],
               "a version ARG used with a modifier by another image" => [
@@ -917,6 +930,12 @@ RSpec.describe Dependabot::Docker::FileParser do
               ]
             }
           )
+        end
+
+        it "skips a long image name with an unresolved tag without backtracking" do
+          body = "ARG REGISTRY=ghcr.io\n" \
+                 "FROM ${REGISTRY}/open-telemetry/opentelemetry-collector-contrib:${VERSION}\n"
+          expect(Timeout.timeout(5) { reported(body) }).to be_empty
         end
 
         it "skips unpinned images with a name or tag from an ARG while digests are pinned" do

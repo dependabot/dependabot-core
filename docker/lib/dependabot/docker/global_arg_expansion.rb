@@ -13,7 +13,7 @@ module Dependabot
     # https://docs.docker.com/reference/dockerfile/#understand-how-arg-and-from-interact
     #
     # A FROM line is expanded only when any update to its tag or digest can be written back: the
-    # parser reads the whole reference, the digits of its tag and its digest each come from one
+    # parser reads the whole reference, the version in its tag and its digest each come from one
     # place, and an ARG that place belongs to feeds no other part of the reference and no FROM line
     # with another reference. Nor is it expanded when a FROM line or another global ARG uses that ARG
     # in a way that is not expanded here, such as ${NAME:-word} or --platform=$NAME, or when a digest
@@ -22,7 +22,9 @@ module Dependabot
       extend T::Sig
 
       FROM_INSTRUCTION = /\A\s*FROM\s/i
-      FROM_REFERENCE = /\A\s*FROM\s+(?:--platform=\S+\s+)?(?<reference>\S+)/i
+      # The parser and updater don't read an indented FROM line, so it is not expanded, and an ARG it uses
+      # counts as used elsewhere.
+      FROM_REFERENCE = /\AFROM\s+(?:--platform=\S+\s+)?(?<reference>\S+)/i
       ARG_INSTRUCTION = /\A\s*ARG\s/i
       # Lines are read one at a time, so a file is not expanded when a FROM line continues before its
       # image reference ends (`FROM \` or `FROM image:\`), or when a line before the first FROM continues.
@@ -62,11 +64,6 @@ module Dependabot
         def finish
           start + text.length
         end
-
-        sig { params(from: Integer, to: Integer).returns(T::Boolean) }
-        def covers?(from, to)
-          start <= from && to <= finish
-        end
       end
 
       class ExpandedLine < T::Struct
@@ -103,7 +100,7 @@ module Dependabot
       # example `localhost:5000/app:1.0` as image `localhost` with tag `5000`.
       sig { params(content: String, image_spec: Regexp).void }
       def initialize(content, image_spec:)
-        @image_spec = T.let(/\A(?:#{image_spec})\z/, Regexp)
+        @image_spec = image_spec
         @lines = T.let(content.lines, T::Array[String])
         @expanded = T.let({}, T::Hash[Integer, ExpandedLine])
         @skipped = T.let({}, T::Hash[Integer, String])
@@ -176,7 +173,9 @@ module Dependabot
           .returns(T.nilable(String))
       end
       def skip_reason(line, candidates, unexpanded)
-        return "the parser would not read #{line.reference_text} whole" unless line.reference_text.match?(@image_spec)
+        reference = line.reference_text
+        # Compare the match rather than anchor the pattern, which would backtrack exponentially (ReDoS).
+        return "the parser would not read #{reference} whole" unless reference[@image_spec] == reference
 
         tag_runs, digest_runs = version_runs(line)
         return "its version or digest comes from more than one place" if tag_runs.length > 1 || digest_runs.length > 1
@@ -233,30 +232,25 @@ module Dependabot
         line.runs.select(&:arg).map { |run| [run.arg, run.start - line.reference.begin] }
       end
 
-      # The runs holding the digits of the tag (the whole tag if it has none) and the digest: the
-      # text a version update rewrites. Digits in a suffix that updates keep, like -alpine3.20, don't count;
-      # a sha-suffixed tag counts to its end, since its commit hash changes and may have no digits.
+      # The runs holding the version in the tag and the digest: the text a version update rewrites.
       sig { params(line: ExpandedLine).returns([T::Array[Run], T::Array[Run]]) }
       def version_runs(line)
         reference = line.reference_text
         _, tag, digest = components(reference)
-        tag_text = T.must(reference[tag])
-        suffix = kept_suffix(tag_text)
-        versioned = tag_text.delete_suffix(suffix.to_s)
-        first = versioned.index(/\d/)
-        last = suffix ? versioned.rindex(/\d/) : versioned.length - 1
-        digits = first && last ? (tag.begin + first)...(tag.begin + last + 1) : (tag.begin + 1)...tag.end
-        [runs_in(line, digits), runs_in(line, (digest.begin + 1)...digest.end)]
+        [runs_in(line, version_range(reference, tag)), runs_in(line, (digest.begin + 1)...digest.end)]
       end
 
-      # The suffix of ":tag" that a version update keeps: the update checker only offers tags whose
-      # suffix matches (Tag#comparable_to?). Nil for a sha-suffixed tag, whose commit hash changes.
-      sig { params(tag_text: String).returns(T.nilable(String)) }
-      def kept_suffix(tag_text)
-        return "" if tag_text.empty?
+      # The update checker only offers tags with the same prefix and suffix (Tag#comparable_to?), so they are not
+      # part of the version. The suffix of a sha-suffixed tag is, since its commit hash changes.
+      sig { params(reference: String, tag_range: T::Range[Integer]).returns(T::Range[Integer]) }
+      def version_range(reference, tag_range)
+        return tag_range if tag_range.none?
 
-        tag = Tag.new(T.must(tag_text[1..]))
-        tag.format == :sha_suffixed ? nil : tag.suffix.to_s
+        tag = Tag.new(T.must(reference[tag_range]).delete_prefix(":"))
+        finish = tag_range.end
+        finish -= tag.suffix.to_s.length unless tag.format == :sha_suffixed
+        first_digit = reference.index(/\d/, tag_range.begin + 1 + tag.prefix.to_s.length)
+        first_digit && first_digit < finish ? first_digit...finish : (tag_range.begin + 1)...tag_range.end
       end
 
       # The runs that wrote the characters in `range` of the reference.
@@ -375,22 +369,14 @@ module Dependabot
         new_parts = components(new_reference)
         raise conflict_error(expanded) if old_reference[old_parts[0]] != new_reference[new_parts[0]]
 
-        merge_same_place(
-          version_runs(expanded).each_with_index.filter_map do |runs, index|
-            old_range = T.must(old_parts[index + 1])
-            old_text = T.must(old_reference[old_range])
-            new_text = T.must(new_reference[T.must(new_parts[index + 1])])
-            next if old_text == new_text
+        version_runs(expanded).each_with_index.filter_map do |runs, index|
+          old_range = T.must(old_parts[index + 1])
+          old_text = T.must(old_reference[old_range])
+          new_text = T.must(new_reference[T.must(new_parts[index + 1])])
+          next if old_text == new_text
 
-            edit(expanded, expanded.reference.begin + old_range.begin, old_text, new_text, runs.first)
-          end
-        )
-      end
-
-      # A tag extended at its end and a digest added after it insert at the same place, tag first.
-      sig { params(edits: T::Array[Edit]).returns(T::Array[Edit]) }
-      def merge_same_place(edits)
-        edits.group_by(&:first).map { |key, same_place| [key, same_place.map(&:last).join] }
+          edit(expanded, expanded.reference.begin + old_range.begin, old_text, new_text, runs.first)
+        end
       end
 
       # The image reference in `new_line`, which may differ from the expanded line only there.
@@ -414,30 +400,24 @@ module Dependabot
         [0...tag_start, tag_start...at, at...reference.length]
       end
 
-      # The smallest edit that turns `old_text` at `offset` into `new_text`. Only text skip_reason checked
-      # may change: the version run or, for a digest added where there was none, the text after the
-      # reference, which is the line's last run.
+      # The edit that turns `old_text` at `offset` into `new_text`. Only text skip_reason checked may change:
+      # the version run or, for a digest added where there was none, the text after the reference, which is
+      # the line's last run. The parts of `old_text` written elsewhere must be the same in `new_text`.
       sig do
         params(
           expanded: ExpandedLine, offset: Integer, old_text: String, new_text: String, version_run: T.nilable(Run)
         ).returns(Edit)
       end
       def edit(expanded, offset, old_text, new_text, version_run)
-        prefix = common_prefix_length(old_text, new_text)
-        suffix = common_prefix_length(T.must(old_text[prefix..]).reverse, T.must(new_text[prefix..]).reverse)
-        from = offset + prefix
-        to = offset + old_text.length - suffix
         run = version_run || T.must(expanded.runs.last)
-        raise conflict_error(expanded) unless run.covers?(from, to)
+        from = [run.start, offset].max
+        to = [run.finish, offset + old_text.length].min
+        before = T.must(old_text[0...(from - offset)])
+        after = T.must(old_text[(to - offset)..])
+        replacement = new_text[/\A#{Regexp.escape(before)}(.*)#{Regexp.escape(after)}\z/, 1]
+        raise conflict_error(expanded) unless replacement
 
-        [[run.line, run.column + from - run.start, to - from], T.must(new_text[prefix...(new_text.length - suffix)])]
-      end
-
-      sig { params(left: String, right: String).returns(Integer) }
-      def common_prefix_length(left, right)
-        length = 0
-        length += 1 while length < left.length && length < right.length && left[length] == right[length]
-        length
+        [[run.line, run.column + from - run.start, to - from], replacement]
       end
 
       sig { params(lines: T::Array[String], edits: T::Hash[EditKey, String]).returns(String) }

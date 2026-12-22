@@ -910,6 +910,15 @@ RSpec.describe Dependabot::Docker::FileUpdater do
         ).updated_dependency_files.fetch(0).content
       end
 
+      def expect_written_back(cases)
+        updated = cases.transform_values do |body, name, old, new, _|
+          update(body, name, [old], [new])
+        rescue StandardError => e
+          e.inspect
+        end
+        expect(updated).to eq(cases.transform_values(&:last))
+      end
+
       it "leaves ARG references alone while the experiment is off" do
         body = "ARG REGISTRY=docker.io\nFROM ${REGISTRY}/ubuntu:17.04\nFROM ubuntu:17.04\n"
         expect(update(body, "ubuntu", [{ tag: "17.04" }], [{ tag: "17.10" }]))
@@ -997,12 +1006,45 @@ RSpec.describe Dependabot::Docker::FileUpdater do
             ]
           }
 
-          updated = cases.transform_values do |body, name, old, new, _|
-            update(body, name, [old], [new])
-          rescue StandardError => e
-            e.inspect
-          end
-          expect(updated).to eq(cases.transform_values(&:last))
+          expect_written_back(cases)
+        end
+
+        it "writes each tag update back where the version was declared" do
+          cases = {
+            "digits in a prefix before the version" => [
+              "ARG APP_VERSION=1.2.3\nFROM app:py3-${APP_VERSION}\n",
+              "app", { tag: "py3-1.2.3" }, { tag: "py3-1.3.0" },
+              "ARG APP_VERSION=1.3.0\nFROM app:py3-${APP_VERSION}\n"
+            ],
+            "a v before the version" => [
+              "ARG HUGO_VERSION=0.168.0\nFROM ghcr.io/gohugoio/hugo:v${HUGO_VERSION}\n",
+              "gohugoio/hugo",
+              { registry: "ghcr.io", tag: "v0.168.0" }, { registry: "ghcr.io", tag: "v0.169.0" },
+              "ARG HUGO_VERSION=0.169.0\nFROM ghcr.io/gohugoio/hugo:v${HUGO_VERSION}\n"
+            ],
+            "a segment added between the version in an ARG and the text after it" => [
+              "ARG VERSION=1.2.3\nFROM app:${VERSION}-alpine\n",
+              "app", { tag: "1.2.3-alpine" }, { tag: "1.2.3-1-alpine" },
+              "ARG VERSION=1.2.3-1\nFROM app:${VERSION}-alpine\n"
+            ],
+            "an ARG after the version" => [
+              "ARG ALPINE_VERSION=3.20\nFROM node:20-alpine${ALPINE_VERSION}\n",
+              "node", { tag: "20-alpine3.20" }, { tag: "22-alpine3.20" },
+              "ARG ALPINE_VERSION=3.20\nFROM node:22-alpine${ALPINE_VERSION}\n"
+            ],
+            "an ARG with an empty default after the version" => [
+              "ARG VARIANT=\"\"\nFROM node:20${VARIANT}\n",
+              "node", { tag: "20" }, { tag: "22" },
+              "ARG VARIANT=\"\"\nFROM node:22${VARIANT}\n"
+            ],
+            "an ARG redeclared with a new default, then without one" => [
+              "ARG TAG=17.04\nARG TAG=17.10\nARG TAG\nFROM ubuntu:${TAG}\n",
+              "ubuntu", { tag: "17.10" }, { tag: "18.04" },
+              "ARG TAG=17.04\nARG TAG=18.04\nARG TAG\nFROM ubuntu:${TAG}\n"
+            ]
+          }
+
+          expect_written_back(cases)
         end
 
         it "raises instead of writing an update it cannot place" do
