@@ -20,17 +20,6 @@ module Dependabot
       extend T::Sig
       extend T::Helpers
 
-      # Npm always prefixes file paths in the lockfile "version" with "file:"
-      # even when a naked path is used (e.g. "../dep")
-      NPM_PATH_DEPENDENCY_STARTS = T.let(%w(file:).freeze, [String])
-      # "link:" is only supported by Yarn but is interchangeable with "file:"
-      # when it specifies a path. Only include Yarn "link:"'s that start with a
-      # path and ignore symlinked package names that have been registered with
-      # "yarn link", e.g. "link:react"
-      PATH_DEPENDENCY_STARTS = T.let(
-        %w(file: link:. link:/ link:~/ / ./ ../ ~/).freeze,
-        [String, String, String, String, String, String, String, String]
-      )
       PATH_DEPENDENCY_CLEAN_REGEX = /^file:|^link:/
       DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org"
 
@@ -62,7 +51,7 @@ module Dependabot
         end
       end
 
-      sig { override.returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+      sig { override.returns({ package_managers: T::Hash[String, T.any(Integer, String)] }) }
       def ecosystem_versions
         package_managers = {}
 
@@ -232,8 +221,6 @@ module Dependabot
         [*package_json_path_deps].uniq
       end
 
-      # rubocop:disable Metrics/PerceivedComplexity
-      # rubocop:disable Metrics/AbcSize
       sig { params(file: DependencyFile).returns(T::Array[[String, String]]) }
       def path_dependency_details_from_manifest(file)
         return [] unless file.name.end_with?(MANIFEST_FILENAME)
@@ -244,69 +231,25 @@ module Dependabot
         current_depth = File.join(directory, file.name).split("/").count { |path| !path.empty? }
         path_to_directory = "../" * current_depth
 
-        manifest = Dependabot::Package::NpmPackageJson.from_file(file)
-        dependencies = FileParser::DEPENDENCY_TYPES.flat_map { |type| manifest.dependency_requirements(type).to_a }
-        resolution_deps = manifest.resolutions.map do |path, value|
-          convert_dependency_path_to_name(path, value)
+        Dependabot::Package::NpmPackageJson.from_file(file).path_dependencies.map do |name, path|
+          path = path.gsub(PATH_DEPENDENCY_CLEAN_REGEX, "")
+          raise PathDependenciesNotReachable, "#{name} at #{path}" if path.start_with?("/", "#{path_to_directory}..")
+
+          path = File.join(current_dir, path) unless current_dir.nil?
+          [name, Pathname.new(path).cleanpath.to_path]
         end
-
-        path_starts = PATH_DEPENDENCY_STARTS
-        (dependencies + resolution_deps)
-          .select { |_, value| value.start_with?(*path_starts) }
-          .map do |name, path|
-            path = path.gsub(PATH_DEPENDENCY_CLEAN_REGEX, "")
-            raise PathDependenciesNotReachable, "#{name} at #{path}" if path.start_with?("/", "#{path_to_directory}..")
-
-            path = File.join(current_dir, path) unless current_dir.nil?
-            [name, Pathname.new(path).cleanpath.to_path]
-          end
       rescue JSON::ParserError, TypeError => e
         raise Dependabot::DependencyFileNotParseable.new(file.path, e.message)
-      end
-      # rubocop:enable Metrics/AbcSize
-      # rubocop:enable Metrics/PerceivedComplexity
-
-      sig { params(parsed_lockfile: T.untyped).returns(T::Array[[String, String]]) }
-      def path_dependency_details_from_npm_lockfile(parsed_lockfile)
-        path_starts = NPM_PATH_DEPENDENCY_STARTS
-        parsed_lockfile.fetch("dependencies", []).to_a
-                       .select { |_, v| v.is_a?(Hash) }
-                       .select { |_, v| v.fetch("version", "").start_with?(*path_starts) }
-                       .map { |k, v| [k, v.fetch("version")] }
-      end
-
-      # Re-write the glob name to the targeted dependency name (which is used
-      # in the lockfile), for example "parent-package/**/sub-dep/target-dep" >
-      # "target-dep"
-      sig { params(path: String, value: String).returns([String, String]) }
-      def convert_dependency_path_to_name(path, value)
-        # Picking the last two parts that might include a scope
-        parts = path.split("/").last(2)
-        parts.shift if parts.count == 2 && !T.must(parts.first).start_with?("@")
-        [parts.join("/"), value]
       end
 
       sig { params(patterns: T::Array[String]).returns(T::Array[DependencyFile]) }
       def fetch_workspace_package_jsons(patterns)
-        workspace_paths(patterns).filter_map do |workspace|
+        patterns.flat_map { |pattern| recursive_find_directories(pattern) }.filter_map do |workspace|
           # Skip excluded workspace directories
           next if Dependabot::FileFiltering.should_exclude_path?(workspace, "workspace directory", @exclude_paths)
 
           fetch_package_json_if_present(workspace)
         end
-      end
-
-      sig { params(workspace_object: T.untyped).returns(T::Array[String]) }
-      def workspace_paths(workspace_object)
-        paths_array =
-          if workspace_object.is_a?(Hash)
-            workspace_object.values_at("packages", "nohoist").flatten.compact
-          elsif workspace_object.is_a?(Array) then workspace_object
-          else
-            [] # Invalid lerna.json, which must not be in use
-          end
-
-        paths_array.flat_map { |path| recursive_find_directories(path) }
       end
 
       sig { params(glob: String).returns(T::Array[String]) }
