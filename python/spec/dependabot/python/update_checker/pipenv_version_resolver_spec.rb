@@ -439,6 +439,7 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipenvVersionResolver do
 
     context "when pipenv fails with a stubbed error" do
       let(:pipenv_runner) { instance_double(Dependabot::Python::PipenvRunner) }
+      let(:error_message) { "" }
       let(:language_version_manager) do
         instance_double(
           Dependabot::Python::LanguageVersionManager,
