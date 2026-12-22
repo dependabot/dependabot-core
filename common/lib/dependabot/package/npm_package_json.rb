@@ -16,6 +16,11 @@ module Dependabot
       ObjectHash = T.type_alias { T::Hash[String, Object] }
       CatalogEntries = T.type_alias { T::Hash[String, String] }
       DEPENDENCY_TYPES = %w(dependencies devDependencies optionalDependencies).freeze
+      # A link to a registered package (e.g. link:react) is not a local path.
+      PATH_DEPENDENCY_STARTS = T.let(
+        %w(file: link:. link:/ link:~/ / ./ ../ ~/).freeze,
+        [String, String, String, String, String, String, String, String]
+      )
       CATALOG_FIELDS = %w(catalog catalogs).freeze
 
       # Updaters edit the original sections while iterating and need even non-string values.
@@ -91,6 +96,18 @@ module Dependabot
           end
         end
         result
+      end
+
+      sig { returns(T::Array[[String, String]]) }
+      def path_dependencies
+        dependencies = DEPENDENCY_TYPES.flat_map { |type| dependency_requirements(type).to_a }
+        targets = resolutions.map do |glob, value|
+          parts = glob.split("/").last(2)
+          parts.shift if parts.count == 2 && !T.must(parts.first).start_with?("@")
+          [parts.join("/"), value]
+        end
+
+        (dependencies + targets).select { |_, value| value.start_with?(*PATH_DEPENDENCY_STARTS) }
       end
 
       sig { returns(T::Array[String]) }

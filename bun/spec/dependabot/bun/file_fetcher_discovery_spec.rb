@@ -3,6 +3,7 @@
 
 require "spec_helper"
 require "base64"
+require "tmpdir"
 require "dependabot/bun/file_fetcher"
 
 RSpec.describe Dependabot::Bun::FileFetcher do
@@ -59,6 +60,22 @@ RSpec.describe Dependabot::Bun::FileFetcher do
     end
 
     expect(a_request(:get, listing_url)).not_to have_been_made
+  end
+
+  it "resolves local links relative to their workspace and skips excluded workspaces" do
+    Dir.mktmpdir do |directory|
+      local = described_class.new(source: fetcher.source, credentials: [], repo_contents_path: directory)
+      allow(local).to receive(:clone_repo_contents).and_return(directory)
+      local.exclude_paths = ["ignored"]
+      File.write(File.join(directory, "package.json"), '{"workspaces":["app","ignored"]}')
+      %w(app ignored shared).each { |name| Dir.mkdir(File.join(directory, name)) }
+      File.write(File.join(directory, "app/package.json"), '{"resolutions":{"**/@org/demo":"link:../shared"}}')
+      File.write(File.join(directory, "ignored/package.json"), '{"dependencies":{"bad":"/outside"}}')
+      File.write(File.join(directory, "shared/package.json"), "{}")
+
+      expect(local.files.map { |file| [file.name, file.support_file?] })
+        .to eq([["package.json", false], ["app/package.json", false], ["shared/package.json", true]])
+    end
   end
 
   context "when the support-file directory listing is rate limited" do
