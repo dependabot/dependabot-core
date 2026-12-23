@@ -562,7 +562,7 @@ module Dependabot
       def pomfiles
         @pomfiles ||= T.let(
           dependency_files.select do |f|
-            f.name.end_with?(".xml") && !f.name.end_with?("extensions.xml")
+            !f.support_file? && f.name.end_with?(".xml") && !f.name.end_with?("extensions.xml")
           end,
           T.nilable(T::Array[Dependabot::DependencyFile])
         )
