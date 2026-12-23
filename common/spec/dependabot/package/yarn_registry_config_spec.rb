@@ -5,6 +5,26 @@ require "spec_helper"
 require "dependabot/package/yarn_registry_config"
 
 RSpec.describe Dependabot::Package::YarnRegistryConfig do
+  it "logs the file path and falls back without logging invalid YAML" do
+    file = Dependabot::DependencyFile.new(name: ".yarnrc.yml", content: "npmScopes: [")
+    allow(Dependabot.logger).to receive(:error)
+
+    expect(described_class.registry_and_token(file)).to eq({})
+    expect(Dependabot.logger).to have_received(:error).with("YAML parsing error in /.yarnrc.yml")
+  end
+
+  it "keeps a global token when a scope provides the registry" do
+    file = Dependabot::DependencyFile.new(name: ".yarnrc.yml", content: <<~YAML)
+      npmAuthToken: ${NPM_TOKEN}
+      npmScopes:
+        demo:
+          npmRegistryServer: https://example.org/
+          npmAuthToken: 42
+    YAML
+
+    expect(described_class.registry_and_token(file)).to eq(registry: "https://example.org/", auth_token: "${NPM_TOKEN}")
+  end
+
   it "distinguishes an explicit null global registry from a missing setting" do
     missing = described_class.new({}, ".yarnrc.yml")
     configured = described_class.new({ "npmRegistryServer" => nil }, ".yarnrc.yml")
