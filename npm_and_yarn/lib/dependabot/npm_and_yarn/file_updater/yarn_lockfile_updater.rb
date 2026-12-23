@@ -895,6 +895,8 @@ module Dependabot
     class YarnErrorHandler
       extend T::Sig
 
+      ErrorParams = T.type_alias { { yarn_lock: Dependabot::DependencyFile } }
+
       # Initializes the YarnErrorHandler with dependencies and dependency files
       sig do
         params(
@@ -929,7 +931,7 @@ module Dependabot
       end
 
       # Main error handling method
-      sig { params(error: SharedHelpers::HelperSubprocessFailed, params: T::Hash[Symbol, String]).void }
+      sig { params(error: SharedHelpers::HelperSubprocessFailed, params: ErrorParams).void }
       def handle_error(error, params)
         error_message = error.message
 
@@ -945,7 +947,7 @@ module Dependabot
       end
 
       # Handles errors with specific to yarn error codes
-      sig { params(error: SharedHelpers::HelperSubprocessFailed, params: T::Hash[Symbol, String]).void }
+      sig { params(error: SharedHelpers::HelperSubprocessFailed, params: ErrorParams).void }
       def handle_yarn_error(error, params)
         ## Clean error message from ANSI escape codes
         error_message = error.message.gsub(/\e\[\d+(;\d+)*m/, "")
@@ -979,7 +981,7 @@ module Dependabot
         params(
           error: SharedHelpers::HelperSubprocessFailed,
           usage_error_message: String,
-          params: T::Hash[Symbol, String]
+          params: ErrorParams
         ).void
       end
       def handle_group_patterns(error, usage_error_message, params) # rubocop:disable Metrics/PerceivedComplexity
@@ -1009,7 +1011,7 @@ module Dependabot
           handler: ErrorHandler,
           message: String,
           error: SharedHelpers::HelperSubprocessFailed,
-          params: T::Hash[Symbol, String]
+          params: ErrorParams
         ).returns(Dependabot::DependabotError)
       end
       def create_error(handler, message, error, params)
@@ -1019,7 +1021,7 @@ module Dependabot
           {
             dependencies: dependencies,
             dependency_files: dependency_files,
-            **params
+            yarn_lock: params.fetch(:yarn_lock)
           }
         )
       end
