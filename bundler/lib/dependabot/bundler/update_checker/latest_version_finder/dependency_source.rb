@@ -114,6 +114,11 @@ module Dependabot
             source_type == GIT
           end
 
+          sig { returns(T::Boolean) }
+          def public_rubygems?
+            replaces_base_host.nil? && (dependency.name == "bundler" || source_type == RUBYGEMS)
+          end
+
           private
 
           sig { returns(T::Array[Dependabot::Bundler::Version]) }
