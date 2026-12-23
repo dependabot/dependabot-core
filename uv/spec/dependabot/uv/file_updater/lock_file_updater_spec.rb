@@ -1742,6 +1742,20 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
       end
     end
 
+    context "with local version labels in the target requirement" do
+      let(:target_requirement) { ">=0.0.1.dev0+dev,<=0.0.1,!=0.0.1+skip" }
+
+      it "drops them only from ordered comparisons" do
+        run_update_command
+
+        expect(updater).to have_received(:run_command).with(
+          a_string_including("--upgrade-package requests>=0.0.1.dev0,<=0.0.1,!=0.0.1+skip "),
+          fingerprint: anything,
+          env: {}
+        )
+      end
+    end
+
     context "with setuptools-scm dynamic versioning" do
       let(:pyproject_content) { fixture("pyproject_files", "setuptools_scm_version_file.toml") }
       let(:credentials) { [] }
