@@ -87,9 +87,9 @@ RSpec.describe Dependabot::Pub::UpdateChecker do
   before do
     # Because we do the networking in dependency_services we have to run an
     # actual web server.
-    Thread.new do
-      server.start
-    end
+    # Resolve `server` on this thread: RSpec lets share one mutex per example, so the
+    # server thread can deadlock if it resolves `server` while another let is running.
+    Thread.new(server, &:start)
     sample_files.each do |f|
       package = File.basename(f, ".json")
       server.mount_proc "/api/packages/#{package}" do |_req, res|
