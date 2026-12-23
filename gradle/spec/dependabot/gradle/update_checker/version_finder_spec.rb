@@ -90,6 +90,19 @@ RSpec.describe Dependabot::Gradle::UpdateChecker::VersionFinder do
       end
     end
 
+    context "when a pre-release with build metadata is used and the final version is available" do
+      let(:dependency_version) { "1.0.0-rc.1+build.5" }
+      let(:maven_central_releases) do
+        <<~XML
+          <metadata><versioning><versions>
+          <version>1.0.0-rc.1+build.5</version><version>1.0.0-rc.2+build.6</version><version>1.0.0</version>
+          </versions></versioning></metadata>
+        XML
+      end
+
+      its([:version]) { is_expected.to eq(version_class.new("1.0.0")) }
+    end
+
     context "when there are date-based versions" do
       let(:maven_central_releases) do
         fixture("maven_central_metadata", "with_date_releases.xml")

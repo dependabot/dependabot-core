@@ -81,6 +81,13 @@ RSpec.describe Dependabot::Gradle::UpdateChecker::RequirementsUpdater do
         its([:requirement]) { is_expected.to eq("[23.6-jre]") }
       end
 
+      context "when a requirement with build metadata was previously specified" do
+        let(:pom_req_string) { "0.92.2+1.20.1" }
+        let(:latest_version) { version_class.new("0.92.10+1.20.1") }
+
+        its([:requirement]) { is_expected.to eq("0.92.10+1.20.1") }
+      end
+
       context "when a dynamic requirement was previously specified" do
         let(:pom_req_string) { "22.+" }
 

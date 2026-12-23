@@ -39,7 +39,9 @@ module Dependabot
                 DEV | PREVIEW | PRERELEASE | EXPERIMENTAL | UNSTABLE
               )
               (?:[-._]?\d+)?
-            )$
+            )
+            # Must be at end OR followed by build metadata (e.g., 1.0.0-RC1+build.5)
+            (?=\+|$)
           /ix
 
         MAVEN_SNAPSHOT_QUALIFIER = /-SNAPSHOT$/i
