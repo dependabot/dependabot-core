@@ -26,4 +26,6 @@ ignore:
   # TODO: VCR seems to be putting in bad indentation... need to track down why
   - "*/spec/fixtures/vcr_cassettes/*"
   - "helm/spec/fixtures/helm/*"
+  # pnpm's v13 lockfile format is tab-indented JSON saved as pnpm-lock.yaml
+  - "npm_and_yarn/**/lockfile_v13/pnpm-lock.yaml"
   - "pre_commit/spec/fixtures/pre_commit_configs/*"

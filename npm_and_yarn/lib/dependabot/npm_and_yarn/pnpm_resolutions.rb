@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
-require "yaml"
+require "dependabot/npm_and_yarn/pnpm_lockfile_document"
 
 module Dependabot
   module NpmAndYarn
@@ -23,15 +23,12 @@ module Dependabot
       # whether the edge changed version or is new.
       sig { params(before: String, after: String, name: String).returns(T::Array[String]) }
       def self.changed_versions(before, after, name)
-        previous = new(before).edges(name)
-        new(after).edges(name).reject { |edge, version| previous[edge] == version }.values.uniq
+        new(after).changed_versions_since(new(before), name)
       end
 
       sig { params(content: String).void }
       def initialize(content)
-        # pnpm 11+ can write an env document ahead of the project one.
-        document = YAML.safe_load_stream(content).last
-        @document = T.let(document.is_a?(Hash) ? document : {}, T::Hash[String, Object])
+        @document = T.let(PnpmLockfileDocument.read(content), T::Hash[String, Object])
       end
 
       # `dependent => version` for every edge to `name`.
@@ -47,6 +44,12 @@ module Dependabot
           entries.each { |dependent, entry| collect(edges, section, dependent.to_s, entry, name) }
         end
         edges
+      end
+
+      sig { params(before: PnpmResolutions, name: String).returns(T::Array[String]) }
+      def changed_versions_since(before, name)
+        previous = before.edges(name)
+        edges(name).reject { |edge, version| previous[edge] == version }.values.uniq
       end
 
       sig { params(name: String).returns(T::Array[String]) }
