@@ -1427,6 +1427,17 @@ RSpec.describe Dependabot::Uv::FileParser do
           }]
         )
       end
+
+      context "when a previous update in the same group rewrote the member manifest" do
+        let(:workspace_member_pyproject) { super().tap { |file| file.support_file = false } }
+
+        it "still parses it as a workspace member" do
+          dependency = dependencies.find { |dep| dep.name == "click" }
+
+          expect(parsed_files).to contain_exactly("pyproject.toml", "packages/my-package/pyproject.toml")
+          expect(dependency&.requirements&.first&.fetch(:file)).to eq("packages/my-package/pyproject.toml")
+        end
+      end
     end
 
     context "with an editable path dependency that is not a workspace member" do
