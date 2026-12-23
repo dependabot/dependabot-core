@@ -8,6 +8,7 @@ require "uri"
 require "dependabot/experiments"
 require "dependabot/dependency_graphers"
 require "dependabot/dependency_graphers/base"
+require "dependabot/package/npm_package_json"
 require "dependabot/npm_and_yarn/file_parser"
 require "dependabot/npm_and_yarn/package/registry_finder"
 require "dependabot/npm_and_yarn/package_manager"
@@ -115,14 +116,11 @@ module Dependabot
         )
       end
 
-      sig { returns(T::Hash[String, T.untyped]) }
-      def parsed_package_json
-        @parsed_package_json ||= T.let(
-          JSON.parse(T.must(package_json.content)),
-          T.nilable(T::Hash[String, T.untyped])
-        )
+      sig { returns(Dependabot::Package::NpmPackageManagerConfig) }
+      def package_manager_config
+        Dependabot::Package::NpmPackageJson.from_file(package_json).package_manager_config
       rescue JSON::ParserError
-        {}
+        Dependabot::Package::NpmPackageManagerConfig.new
       end
 
       sig { returns(T::Hash[Symbol, T.nilable(Dependabot::DependencyFile)]) }
@@ -140,10 +138,7 @@ module Dependabot
       sig { returns(String) }
       def detected_package_manager
         @detected_package_manager ||= T.let(
-          PackageManagerDetector.new(
-            lockfiles_hash,
-            Dependabot::Package::NpmPackageManagerConfig.from_package_json(parsed_package_json)
-          ).detect_package_manager,
+          PackageManagerDetector.new(lockfiles_hash, package_manager_config).detect_package_manager,
           T.nilable(String)
         )
       end
