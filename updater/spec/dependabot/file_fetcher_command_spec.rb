@@ -868,6 +868,20 @@ RSpec.describe Dependabot::FileFetcherCommand do
         expect(command.job.source.directory).to be_nil
         expect(command.job.source.directories).to eq(["/tests"])
       end
+
+      it "passes graph mode to the directory fetcher" do
+        allow(DummyPackageManager::FileFetcher).to receive(:new).and_call_original
+        allow_any_instance_of(DummyPackageManager::FileFetcher).to receive(:clone_repo_contents)
+        allow(Dependabot::GitMetadataFetcher).to receive(:new).and_return(
+          instance_double(Dependabot::GitMetadataFetcher, ref_names: [])
+        )
+
+        perform_job
+
+        expect(DummyPackageManager::FileFetcher).to have_received(:new).with(
+          hash_including(source: have_attributes(directory: "/tests"), options: hash_including(graph_job: true))
+        )
+      end
     end
   end
 

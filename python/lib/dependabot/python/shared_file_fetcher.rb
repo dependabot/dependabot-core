@@ -163,25 +163,31 @@ module Dependabot
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def req_txt_and_in_files
         @req_txt_and_in_files ||= T.let(
-          begin
-            files = T.let([], T::Array[Dependabot::DependencyFile])
-
-            repo_contents
-              .select { |f| f.type == "file" }
-              .select { |f| f.name.end_with?(".txt", ".in") }
-              .reject { |f| f.size > MAX_FILE_SIZE }
-              .map { |f| fetch_file_from_host(f.name) }
-              .select { |f| requirements_file?(f) }
-              .each { |f| files << f }
-
-            repo_contents
-              .select { |f| f.type == "dir" }
-              .each { |f| files.concat(req_files_for_dir(f)) }
-
-            files
-          end,
+          discover_requirement_files,
           T.nilable(T::Array[Dependabot::DependencyFile])
         )
+      end
+
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      def discover_requirement_files
+        files = repo_contents
+                .select { |f| f.type == "file" }
+                .select { |f| f.name.end_with?(".txt", ".in") }
+                .reject { |f| f.size > MAX_FILE_SIZE }
+                .map { |f| fetch_file_from_host(f.name) }
+                .select { |f| requirements_file?(f) }
+
+        if directory_local_requirements?
+          files.each { |file| RequirementReferences.remove_cross_directory_references!(file) }
+          return files
+        end
+
+        files + repo_contents.select { |f| f.type == "dir" }.flat_map { |f| req_files_for_dir(f) }
+      end
+
+      sig { overridable.returns(T::Boolean) }
+      def directory_local_requirements?
+        false
       end
 
       sig { params(requirements_dir: Dependabot::FileFetchers::RepositoryContent).returns(T::Array[DependencyFile]) }
@@ -256,6 +262,7 @@ module Dependabot
           end
 
           fetched_file = fetch_file_from_host(path)
+          RequirementReferences.remove_cross_directory_references!(fetched_file) if directory_local_requirements?
           grandchild_requirement_files = fetch_child_requirement_files(
             file: fetched_file,
             previously_fetched_files: previously_fetched_files + [file]
