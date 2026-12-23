@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "sorbet-runtime"
@@ -15,24 +15,37 @@ module Dependabot
       class BerryLockfileHandler
         extend T::Sig
 
-        # Parses a yarn berry lockfile (YAML format). Returns nil if unparseable.
-        sig { params(lockfile_path: String).returns(T.nilable(T::Hash[String, T.untyped])) }
+        Lockfile = T.type_alias { T::Hash[Object, Object] }
+        ResolvedVersions = T.type_alias { T::Set[[String, String]] }
+
+        # Missing files and non-mapping roots have no entries. YAML syntax errors propagate.
+        sig { params(lockfile_path: String).returns(T.nilable(Lockfile)) }
         def self.parse(lockfile_path)
           return unless File.exist?(lockfile_path)
 
-          parsed = YAML.safe_load_file(lockfile_path)
+          parsed = T.cast(YAML.safe_load_file(lockfile_path), Object)
           parsed.is_a?(Hash) ? parsed : nil
         end
 
-        # Checks if the parsed lockfile has the target version for a dependency.
-        sig { params(parsed: T::Hash[String, T.untyped], dep_name: String, version: String).returns(T::Boolean) }
-        def self.version_matches?(parsed, dep_name, version)
-          parsed.any? do |key, value|
-            next false unless value.is_a?(Hash)
+        sig { params(parsed: Lockfile).returns(ResolvedVersions) }
+        def self.resolved_versions(parsed)
+          versions = T.let(Set.new, ResolvedVersions)
+          parsed.each do |key, value|
+            next unless value.is_a?(Hash)
 
-            key.to_s.split(", ").any? { |part| split_descriptor(part)[0] == dep_name } &&
-              value["version"] == version
+            version = T.cast(value["version"], Object)
+            next unless version.is_a?(String)
+
+            key.to_s.split(", ").each do |part|
+              versions << [split_descriptor(part).first, version] unless part.empty?
+            end
           end
+          versions
+        end
+
+        sig { params(parsed: Lockfile, dep_name: String, version: String).returns(T::Boolean) }
+        def self.version_matches?(parsed, dep_name, version)
+          resolved_versions(parsed).include?([dep_name, version])
         end
 
         # Rewrites a lockfile descriptor key from exact version to range.
@@ -65,16 +78,17 @@ module Dependabot
 
         # Finds the lockfile key containing the given dep name with exact version.
         # Handles composite keys (e.g., "a@npm:1.0, a@npm:^1.0").
-        sig { params(parsed: T::Hash[String, T.untyped], dep_name: String, version: String).returns(T.nilable(String)) }
+        sig { params(parsed: Lockfile, dep_name: String, version: String).returns(T.nilable(String)) }
         def self.find_exact_key(parsed, dep_name, version)
-          parsed.keys.find do |key|
-            next false unless key.is_a?(String)
+          parsed.each_key do |key|
+            next unless key.is_a?(String)
 
-            key.split(", ").any? do |part|
+            key.split(", ").each do |part|
               name, desc = split_descriptor(part)
-              name == dep_name && (desc&.end_with?(version) || false)
+              return key if name == dep_name && desc&.end_with?(version)
             end
           end
+          nil
         end
 
         # Splits a yarn berry descriptor into [package_name, version/range].

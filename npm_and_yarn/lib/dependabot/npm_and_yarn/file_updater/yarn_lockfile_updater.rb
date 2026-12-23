@@ -277,8 +277,9 @@ module Dependabot
           parsed = BerryLockfileHandler.parse(yarn_lock.name)
           return unless parsed
 
+          versions = BerryLockfileHandler.resolved_versions(parsed)
           top_level_dependency_updates.each do |dep|
-            pin_berry_version_if_needed(dep, yarn_lock, parsed)
+            pin_berry_version_if_needed(dep, yarn_lock, versions)
           end
         end
 
@@ -286,10 +287,10 @@ module Dependabot
           params(
             dep: T::Hash[Symbol, T.untyped],
             yarn_lock: Dependabot::DependencyFile,
-            parsed_lockfile: T::Hash[String, T.untyped]
+            versions: BerryLockfileHandler::ResolvedVersions
           ).void
         end
-        def pin_berry_version_if_needed(dep, yarn_lock, parsed_lockfile)
+        def pin_berry_version_if_needed(dep, yarn_lock, versions)
           version = dep[:version]
           return unless version
 
@@ -297,7 +298,7 @@ module Dependabot
           reqs = T.cast(dep[:requirements], T.nilable(T::Array[Dependabot::DependencyRequirement]))
           return if reqs.nil? || reqs.empty?
           return if reqs.any? { |req| req.source_string("type") == "git" }
-          return if BerryLockfileHandler.version_matches?(parsed_lockfile, dep_name, T.cast(version, String))
+          return if versions.include?([dep_name, T.cast(version, String)])
 
           saved_package_jsons = save_package_jsons
 

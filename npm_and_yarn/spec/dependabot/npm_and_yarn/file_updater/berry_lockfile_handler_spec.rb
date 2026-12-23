@@ -24,6 +24,20 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::BerryLockfileHandler do
     end
   end
 
+  describe ".resolved_versions" do
+    it "keeps every version for a scoped package and ignores non-version entries" do
+      versions = described_class.resolved_versions(
+        "__metadata" => { "version" => 8 },
+        "other@npm:1" => false,
+        "missing@npm:1" => {},
+        "@org/demo@npm:1.0.0, @org/demo@npm:^1" => { "version" => "1.0.0" },
+        "@org/demo@npm:^2" => { "version" => "2.1.0" }
+      )
+
+      expect(versions).to contain_exactly(["@org/demo", "1.0.0"], ["@org/demo", "2.1.0"])
+    end
+  end
+
   describe ".split_descriptor" do
     it "splits a simple descriptor" do
       name, version = described_class.split_descriptor("axios@npm:^1.15.0")
@@ -162,6 +176,22 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::BerryLockfileHandler do
       expect(content).not_to include('"axios@npm:1.15.2":')
       expect(content).to include("version: 1.15.2")
       expect(content).to include('resolution: "axios@npm:1.15.2"')
+    end
+
+    it "preserves comments, metadata and checksums when rewriting a composite key" do
+      content = <<~YAML
+        # Yarn lockfile
+        __metadata:
+          version: 8
+        "demo@npm:1.0.0, demo@npm:^1":
+          version: 1.0.0
+          checksum: abc123
+      YAML
+      File.write(lockfile_path, content)
+
+      described_class.replace_declaration(lockfile_path, "demo", "1.0.0", "~1.0.0")
+
+      expect(File.read(lockfile_path)).to eq(content.sub("demo@npm:1.0.0, demo@npm:^1", "demo@npm:~1.0.0"))
     end
 
     it "handles tilde ranges" do
