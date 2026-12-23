@@ -1,9 +1,10 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "sorbet-runtime"
 
 require "dependabot/npm_and_yarn/file_updater"
+require "dependabot/package/npm_package_json"
 
 module Dependabot
   module NpmAndYarn
@@ -208,12 +209,10 @@ module Dependabot
           ).returns(String)
         end
         def update_overrides_for_subdependency(package_json_content:, dependency:)
-          parsed = JSON.parse(package_json_content)
-          entries = resolution_entries(parsed)
+          entries = resolution_entries(package_json_content)
           return package_json_content unless entries.any?
 
           matching = entries
-                     .select { |_, v| v.is_a?(String) }
                      .select { |k, _| k == dependency.name || k.end_with?("/#{dependency.name}") }
                      .select { |_, v| v.include?(T.must(dependency.previous_version)) }
           return package_json_content unless matching.any?
@@ -250,21 +249,16 @@ module Dependabot
             .returns(T::Hash[String, String])
         end
         def matching_resolutions(package_json_content, dep, old_req)
-          parsed = JSON.parse(package_json_content)
           old_requirement = old_req&.requirement
 
-          resolution_entries(parsed)
-            .select { |_, v| v.is_a?(String) }
+          resolution_entries(package_json_content)
             .select { |_, v| v == old_requirement || v == dep.previous_version }
             .select { |k, _| k == dep.name || k.end_with?("/#{dep.name}") }
         end
 
-        sig { params(parsed: T::Hash[String, T.untyped]).returns(T::Hash[String, T.untyped]) }
-        def resolution_entries(parsed)
-          parsed["resolutions"] ||
-            parsed["overrides"] ||
-            parsed.dig("pnpm", "overrides") ||
-            {}
+        sig { params(content: String).returns(T::Hash[String, String]) }
+        def resolution_entries(content)
+          Dependabot::Package::NpmPackageJson.from_json(content, path: package_json.path).resolution_entries
         end
 
         sig do
