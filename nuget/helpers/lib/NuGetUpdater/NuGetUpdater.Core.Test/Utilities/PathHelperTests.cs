@@ -55,6 +55,13 @@ public class PathHelperTests
 
                 // assert
                 AssertEx.Equal(expectedDirectories, actualDirectories);
+
+                // the check that doesn't read from disk agrees for every directory, including the root
+                string[] allDirectories = ["/", .. Directory.EnumerateDirectories(tempDir.DirectoryPath, "*", SearchOption.AllDirectories)
+                    .Select(d => Path.GetRelativePath(tempDir.DirectoryPath, d).NormalizePathToUnix().EnsurePrefix("/"))];
+                AssertEx.Equal(
+                    expectedDirectories.Order(StringComparer.Ordinal),
+                    allDirectories.Where(d => PathHelper.MatchesDirectorySearchPattern(d, searchPattern, caseSensitive)).Order(StringComparer.Ordinal));
             }
         }
     }

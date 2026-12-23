@@ -24,7 +24,8 @@ public class UpdateHandlersTestsBase : TestBase
         IDiscoveryWorker? discoveryWorker = null,
         IAnalyzeWorker? analyzeWorker = null,
         IUpdaterWorker? updaterWorker = null,
-        ExperimentsManager? experimentsManager = null
+        ExperimentsManager? experimentsManager = null,
+        string? repoContentsPath = null
     )
     {
         // first ensure we're using the correct updater
@@ -32,6 +33,6 @@ public class UpdateHandlersTestsBase : TestBase
         Assert.Equal(actualUpdateHandler.GetType(), expectedUpdateHandler.GetType());
 
         experimentsManager ??= new ExperimentsManager();
-        return EndToEndTests.RunAsync(job, files, discoveryWorker, analyzeWorker, updaterWorker, expectedApiMessages, packages, experimentsManager);
+        return EndToEndTests.RunAsync(job, files, discoveryWorker, analyzeWorker, updaterWorker, expectedApiMessages, packages, experimentsManager, repoContentsPath);
     }
 }
