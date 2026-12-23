@@ -11,17 +11,13 @@ RSpec.describe Dependabot::GitCooldownDateResolver do
     Class.new do
       include Dependabot::GitCooldownDateResolver
 
+      attr_reader :github_releases_lookup
+
       def initialize(source_url:, credentials:)
-        @source_url = source_url
-        @credentials = credentials
-      end
-
-      def cooldown_source_url
-        @source_url
-      end
-
-      def cooldown_credentials
-        @credentials
+        @github_releases_lookup = Dependabot::GithubReleasesLookup.new(
+          source_url: source_url,
+          credentials: credentials
+        )
       end
     end
   end
@@ -50,20 +46,6 @@ RSpec.describe Dependabot::GitCooldownDateResolver do
       agent,
       { tag_name: tag_name, published_at: published_at, prerelease: false }
     )
-  end
-
-  describe "#normalize_tag_name" do
-    it "strips tags/ prefix" do
-      expect(resolver.normalize_tag_name("tags/v1.0.0")).to eq("v1.0.0")
-    end
-
-    it "leaves normal tag names unchanged" do
-      expect(resolver.normalize_tag_name("v1.0.0")).to eq("v1.0.0")
-    end
-
-    it "only strips the first tags/ prefix" do
-      expect(resolver.normalize_tag_name("tags/tags/v1.0.0")).to eq("tags/v1.0.0")
-    end
   end
 
   describe "#tag_creation_date" do
@@ -142,74 +124,6 @@ RSpec.describe Dependabot::GitCooldownDateResolver do
 
       result = resolver.resolve_candidate_date("v1.0.0", "abc123")
       expect(result).to eq(Time.parse(tag_date))
-    end
-  end
-
-  describe "#cached_github_releases" do
-    it "fetches releases from GitHub" do
-      published_at = Time.now
-      mock_release = github_release_resource(sawyer_agent, tag_name: "v1.0.0", published_at: published_at)
-      mock_client = instance_double(Octokit::Client, releases: [mock_release])
-      allow(Dependabot::Clients::GithubWithRetries).to receive(:for_source).and_return(mock_client)
-
-      result = resolver.cached_github_releases
-      expect(result).to contain_exactly(
-        have_attributes(tag_name: "v1.0.0", published_at: published_at)
-      )
-    end
-
-    it "returns an empty array for a nil releases response" do
-      mock_client = instance_double(Octokit::Client, releases: nil)
-      allow(Dependabot::Clients::GithubWithRetries).to receive(:for_source).and_return(mock_client)
-
-      expect(resolver.cached_github_releases).to eq([])
-    end
-
-    it "returns empty array for non-GitHub sources" do
-      non_github_resolver = test_class.new(
-        source_url: "https://gitlab.com/owner/repo",
-        credentials: credentials
-      )
-
-      result = non_github_resolver.cached_github_releases
-      expect(result).to eq([])
-    end
-
-    it "caches the result across multiple calls" do
-      mock_client = instance_double(Octokit::Client, releases: [])
-      allow(Dependabot::Clients::GithubWithRetries).to receive(:for_source).and_return(mock_client)
-
-      resolver.cached_github_releases
-      resolver.cached_github_releases
-
-      expect(Dependabot::Clients::GithubWithRetries).to have_received(:for_source).once
-    end
-
-    it "caches empty results (non-GitHub sources)" do
-      non_github_resolver = test_class.new(
-        source_url: "https://gitlab.com/owner/repo",
-        credentials: credentials
-      )
-      allow(Dependabot::Clients::GithubWithRetries).to receive(:for_source)
-
-      non_github_resolver.cached_github_releases
-      non_github_resolver.cached_github_releases
-
-      # Should never try to create a client for non-GitHub sources
-      expect(Dependabot::Clients::GithubWithRetries).not_to have_received(:for_source)
-    end
-
-    it "returns empty array and caches on API error" do
-      allow(Dependabot::Clients::GithubWithRetries).to receive(:for_source)
-        .and_raise(StandardError.new("API rate limit"))
-
-      result = resolver.cached_github_releases
-      expect(result).to eq([])
-
-      # Second call should not hit the API again
-      result2 = resolver.cached_github_releases
-      expect(result2).to eq([])
-      expect(Dependabot::Clients::GithubWithRetries).to have_received(:for_source).once
     end
   end
 end
