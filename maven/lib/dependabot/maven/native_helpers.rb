@@ -7,6 +7,7 @@ require "dependabot/errors"
 require "dependabot/command_helpers"
 require "dependabot/shared_helpers"
 require "dependabot/maven/shared/maven_settings"
+require "dependabot/maven/shared/shared_package_details_fetcher"
 
 module Dependabot
   module Maven
@@ -22,6 +23,12 @@ module Dependabot
       # detect when the wrapper plugin itself is unavailable behind the proxy.
       WRAPPER_PLUGIN_UNRESOLVED_REGEX =
         /Plugin org\.apache\.maven\.plugins:maven-wrapper-plugin[^ ]* .*could not be resolved/
+
+      HTTP_BLOCKER_REGEX =
+        %r{Blocked mirror for repositories:[^\r\n]*?\((?<repository_url>http://[^,\s)]+)}
+
+      POM_PARSE_FAILURE_REGEX =
+        /\[FATAL\]\s+Non-parseable POM (?<pom_path>.+?): (?<reason>.+)/
 
       # Upper bound on the length of the Maven error summary included in raised errors,
       # to avoid oversized error payloads while retaining the relevant failure detail.
@@ -50,10 +57,6 @@ module Dependabot
       # artifact download as it starts and finishes, and the tree only fetches small POMs,
       # so this only trips when Maven is stuck (e.g. an unreachable registry).
       DEPENDENCY_TREE_TIMEOUT = CommandHelpers::TIMEOUTS::DEFAULT
-
-      WRAPPER_MIRROR_ID = "dependabot-wrapper-mirror"
-      # Every remote repository except localhost and file-based ones.
-      WRAPPER_MIRROR_OF = "external:*"
 
       # Runs `mvn dependency:tree` in the current directory, writing one JSON tree per module
       # to `output_file`. Registries are set through a generated settings file.
@@ -104,6 +107,7 @@ module Dependabot
           env: T::Hash[String, String],
           distribution_type: String,
           registry_base: T.nilable(String),
+          replacement_registry: T.nilable(String),
           extra_args: T::Array[String],
           cwd: T.nilable(String)
         ).void
@@ -114,6 +118,7 @@ module Dependabot
         env:,
         distribution_type:,
         registry_base: nil,
+        replacement_registry: nil,
         extra_args: [],
         cwd: nil
       )
@@ -139,10 +144,9 @@ module Dependabot
         cmd = ["mvn"] + standard_args
         run_cwd = cwd && cwd != "." ? cwd : nil
 
-        # Route the native `mvn`'s plugin/distribution resolution to the registry that served the
-        # resolved version via a generated settings mirror; without it `mvn` falls back to Central
-        # and hangs behind a no-egress registry. Absent when no version resolved, leaving the baked
-        # Central default. The bounded timeout is explained on WRAPPER_DOWNLOAD_TIMEOUT.
+        # Maven prioritizes active settings-profile repositories over project POM repositories,
+        # making the resolved registry available to every project model. The bounded timeout is
+        # explained on WRAPPER_DOWNLOAD_TIMEOUT.
         run = lambda do |settings_args|
           SharedHelpers.run_shell_command(
             cmd + settings_args,
@@ -151,10 +155,12 @@ module Dependabot
             timeout: WRAPPER_DOWNLOAD_TIMEOUT
           )
         end
-        output = if registry_base
-                   Shared::MavenSettings.with_file(mirror: wrapper_mirror(registry_base)) do |path|
-                     run.call(["-s", path])
-                   end
+        output = if registry_base || replacement_registry
+                   Shared::MavenSettings.with_file(
+                     mirror: wrapper_registry_mirror(replacement_registry),
+                     repository_urls: wrapper_repository_urls(registry_base, replacement_registry),
+                     proxy: env.key?("PROXY_HOST")
+                   ) { |settings_path| run.call(["-s", settings_path]) }
                  else
                    run.call([])
                  end
@@ -169,12 +175,29 @@ module Dependabot
         handle_wrapper_error(e)
       end
 
-      # The wrapper has no repositories of its own, so every external repository (plugin,
-      # transitive POMs and the distribution) is routed to the registry that served the version.
-      sig { params(registry_base: String).returns(Shared::MavenSettings::Mirror) }
-      def self.wrapper_mirror(registry_base)
-        Shared::MavenSettings::Mirror.new(id: WRAPPER_MIRROR_ID, url: registry_base, mirror_of: WRAPPER_MIRROR_OF)
+      sig { params(replacement_registry: T.nilable(String)).returns(T.nilable(Shared::MavenSettings::Mirror)) }
+      def self.wrapper_registry_mirror(replacement_registry)
+        return unless replacement_registry
+
+        Shared::MavenSettings::Mirror.new(
+          id: "dependabot-registry-mirror", url: replacement_registry, mirror_of: "external:*,!dependabot-registry-1"
+        )
       end
+      private_class_method :wrapper_registry_mirror
+
+      sig do
+        params(registry_base: T.nilable(String), replacement_registry: T.nilable(String)).returns(T::Array[String])
+      end
+      def self.wrapper_repository_urls(registry_base, replacement_registry)
+        return [] unless registry_base
+
+        central_url = Shared::SharedPackageDetailsFetcher::DEFAULT_CENTRAL_REPO_URL
+        central_urls = [central_url, central_url.sub("https://", "http://")]
+        return [] if replacement_registry && central_urls.include?(registry_base.chomp("/"))
+
+        [registry_base]
+      end
+      private_class_method :wrapper_repository_urls
 
       # Classifies a failed Maven Wrapper invocation into an actionable Dependabot
       # error. Known auth and plugin-resolution failures are mapped to their specific
@@ -188,6 +211,21 @@ module Dependabot
         # Strip ANSI color codes up front so classification and the surfaced summary see
         # plain text even when Maven is configured to emit colored output.
         output = error.message.gsub(ANSI_ESCAPE_REGEX, "")
+
+        if (match = output.match(POM_PARSE_FAILURE_REGEX))
+          diagnostic = "Could not parse Maven build file #{match[:pom_path]}: #{match[:reason]}"
+          diagnostic = "#{diagnostic[0, MAX_ERROR_SUMMARY_LENGTH]}..." if diagnostic.length > MAX_ERROR_SUMMARY_LENGTH
+          raise Dependabot::DependencyFileNotResolvable,
+                diagnostic
+        end
+
+        if (match = output.lines.grep(/^\[(?:ERROR|FATAL)\]/).join.match(HTTP_BLOCKER_REGEX))
+          raise Dependabot::MisconfiguredTooling.new(
+            "Maven Wrapper",
+            "Maven's default HTTP blocker rejected #{match[:repository_url]}. " \
+            "Configure this registry with an HTTPS URL when available."
+          )
+        end
 
         if (match = output.match(TRANSFER_FAILURE_REGEX)) &&
            (match[:status_code] == "403" || match[:status_code] == "401")
