@@ -24,6 +24,31 @@ RSpec.describe Dependabot::Swift::FileParser::ManifestParser do
   describe "#requirements" do
     subject(:requirements) { manifest_parser.requirements }
 
+    context "with an inline dependency array followed by targets" do
+      let(:url) { "https://github.com/apple/swift-log.git" }
+
+      let(:content) do
+        <<~SWIFT
+          // swift-tools-version: 6.2
+          import PackageDescription
+
+          let package = Package(
+              name: "InlineArrayRepro",
+              dependencies: [.package(url: "#{url}", exact: "1.6.0")],
+              targets: [.executableTarget(name: "Repro", dependencies: [
+                  .product(name: "Logging", package: "swift-log"),
+              ])]
+          )
+        SWIFT
+      end
+
+      it "reads the exact pin and only captures the package declaration" do
+        expect(requirements.map { |entry| entry.fetch(:requirement) }).to eq(["= 1.6.0"])
+        expect(requirements.first[:metadata][:declaration_string])
+          .to eq(%(.package(url: "#{url}", exact: "1.6.0")))
+      end
+    end
+
     context "with a single-line declaration and additional arguments" do
       let(:content) do
         <<~SWIFT

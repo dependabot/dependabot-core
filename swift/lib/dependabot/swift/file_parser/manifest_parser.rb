@@ -53,8 +53,8 @@ module Dependabot
 
           return [] unless found
 
-          declaration = T.cast(found, T::Array[String]).first
-          requirement = NativeRequirement.new(T.must(T.cast(found, T::Array[String]).last))
+          declaration, _url, requirement_string = T.cast(found, T::Array[T.nilable(String)])
+          requirement = NativeRequirement.new(T.must(requirement_string))
 
           [
             {
