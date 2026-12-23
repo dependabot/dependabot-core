@@ -26,10 +26,17 @@ module Dependabot
       class PnpmTransitiveUpdate
         extend T::Sig
 
-        sig { params(dependency: Dependency, latest_allowable_version: T.nilable(Gem::Version)).void }
-        def initialize(dependency:, latest_allowable_version:)
+        sig do
+          params(
+            dependency: Dependency,
+            latest_allowable_version: T.nilable(Gem::Version),
+            recursive: T::Boolean
+          ).void
+        end
+        def initialize(dependency:, latest_allowable_version:, recursive: false)
           @dependency = dependency
           @latest_allowable_version = latest_allowable_version
+          @recursive = recursive
           @pin_dropped = T.let(false, T::Boolean)
         end
 
@@ -45,8 +52,8 @@ module Dependabot
           Dependabot.logger.info("pnpm refused to pin #{@dependency.name}; retrying the update without a version")
           @pin_dropped = true
           Helpers.run_pnpm_command(
-            "update #{@dependency.name} --lockfile-only --no-save -r",
-            fingerprint: "update <dependency_name> --lockfile-only --no-save -r"
+            "update #{@dependency.name} --lockfile-only --no-save#{recursive_flag}",
+            fingerprint: "update <dependency_name> --lockfile-only --no-save#{recursive_flag}"
           )
         end
 
@@ -88,7 +95,7 @@ module Dependabot
         sig { returns(String) }
         def command
           if @latest_allowable_version
-            "update #{@dependency.name}@#{@latest_allowable_version} --lockfile-only --no-save -r"
+            "update #{@dependency.name}@#{@latest_allowable_version} --lockfile-only --no-save#{recursive_flag}"
           else
             "update #{@dependency.name} --lockfile-only"
           end
@@ -97,10 +104,16 @@ module Dependabot
         sig { returns(String) }
         def fingerprint
           if @latest_allowable_version
-            "update <dependency_name>@<latest_allowable_version> --lockfile-only --no-save -r"
+            "update <dependency_name>@<latest_allowable_version> --lockfile-only --no-save#{recursive_flag}"
           else
             "update <dependency_name> --lockfile-only"
           end
+        end
+
+        # `-r` silently no-ops in standalone pnpm 9-11 projects without a workspace.
+        sig { returns(String) }
+        def recursive_flag
+          @recursive ? " -r" : ""
         end
       end
     end

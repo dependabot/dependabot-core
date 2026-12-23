@@ -147,7 +147,11 @@ module Dependabot
 
         sig { returns(PnpmTransitiveUpdate) }
         def pnpm_update
-          @pnpm_update ||= PnpmTransitiveUpdate.new(dependency: dependency, latest_allowable_version: allowable_version)
+          @pnpm_update ||= PnpmTransitiveUpdate.new(
+            dependency: dependency,
+            latest_allowable_version: allowable_version,
+            recursive: Helpers.pnpm_workspace?(dependency_files)
+          )
         end
 
         sig { returns(T.nilable(Gem::Version)) }
