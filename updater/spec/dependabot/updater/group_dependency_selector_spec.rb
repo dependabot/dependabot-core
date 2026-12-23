@@ -223,6 +223,79 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
       )
     end
 
+    context "when a name subgroup does not allow the update type" do
+      let(:updated_dep) { create_dependency("example", "2.0.0") }
+      let(:original_dep) { create_dependency("example", "1.0.0") }
+      let(:major_group) do
+        Dependabot::DependencyGroup.new(name: "major", rules: { "patterns" => ["*"], "update-types" => ["major"] })
+      end
+      let(:subgroup) do
+        Dependabot::DependencyGroup.new(
+          name: "per-dependency/example",
+          rules: { "group-by" => "dependency-name", "patterns" => ["example"], "update-types" => %w(minor patch) }
+        )
+      end
+      let(:snapshot) do
+        instance_double(Dependabot::DependencySnapshot, ecosystem: "bundler", groups: [major_group, subgroup])
+      end
+      let(:change) { instance_double(Dependabot::DependencyChange, job: job, updated_dependencies: [updated_dep]) }
+
+      it "keeps a major update in its group" do
+        major_group.dependencies << original_dep
+        subgroup.dependencies << original_dep
+        allow(job).to receive_messages(ignore_conditions_for: [], allowed_update?: true)
+        selector = described_class.new(group: major_group, dependency_snapshot: snapshot)
+        allow(selector).to receive(:update_type_for_dependency).and_return("major")
+
+        selector.filter_to_group!(change)
+
+        expect(change.updated_dependencies).to eq([updated_dep])
+      end
+    end
+
+    context "when a patternless group follows a matching pattern group" do
+      let(:aws_dep) { create_dependency("@aws-sdk/client-dynamodb", "3.1000.0") }
+      let(:other_dep) { create_dependency("@apollo/client", "4.0.0") }
+      let(:aws_group) do
+        Dependabot::DependencyGroup.new(name: "aws", rules: { "patterns" => ["@aws-sdk/*"] })
+      end
+      let(:catch_all) do
+        Dependabot::DependencyGroup.new(name: "minor-and-patch", rules: { "update-types" => %w(minor patch) })
+      end
+      let(:snapshot) do
+        instance_double(Dependabot::DependencySnapshot, ecosystem: "npm_and_yarn", groups: [aws_group, catch_all])
+      end
+      let(:change) do
+        instance_double(Dependabot::DependencyChange, job: job, updated_dependencies: [aws_dep, other_dep])
+      end
+
+      it "filters out the dependency already matched by the earlier group" do
+        allow(job).to receive_messages(ignore_conditions_for: [], allowed_update?: true)
+
+        described_class.new(group: catch_all, dependency_snapshot: snapshot).filter_to_group!(change)
+
+        expect(change.updated_dependencies).to eq([other_dep])
+      end
+
+      context "when the earlier group does not allow the update type" do
+        let(:aws_group) do
+          Dependabot::DependencyGroup.new(
+            name: "aws", rules: { "patterns" => ["@aws-sdk/*"], "update-types" => ["major"] }
+          )
+        end
+
+        it "keeps the dependency in the catch-all" do
+          allow(job).to receive_messages(ignore_conditions_for: [], allowed_update?: true)
+          selector = described_class.new(group: catch_all, dependency_snapshot: snapshot)
+          allow(selector).to receive(:update_type_for_dependency).and_return("minor")
+
+          selector.filter_to_group!(change)
+
+          expect(change.updated_dependencies).to eq([aws_dep, other_dep])
+        end
+      end
+    end
+
     context "when filtering dependencies" do
       before do
         allow(Dependabot::Utils).to receive(:version_class_for_package_manager).and_return(Dependabot::Version)
@@ -622,7 +695,7 @@ RSpec.describe Dependabot::Updater::GroupDependencySelector do
 
       it "logs dependencies filtered due to more specific groups" do
         expect(generic_selector).to receive(:log_filtered_dependencies) do |filtered_deps|
-          expect(filtered_deps.length).to be > 0
+          expect(filtered_deps.length).to be_positive
         end
 
         generic_selector.filter_to_group!(dependency_change)

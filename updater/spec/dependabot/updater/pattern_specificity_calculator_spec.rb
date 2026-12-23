@@ -79,6 +79,20 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
       end
     end
 
+    it "retains an earlier patternless group's refreshed dependency against a later wildcard" do
+      original = create_dependency("docker-compose", "1.0.0")
+      current_group = Dependabot::DependencyGroup.new(name: "first", rules: {})
+      wildcard_group = Dependabot::DependencyGroup.new(name: "later", rules: { "patterns" => ["*"] })
+      current_group.dependencies << original
+      checker = proc { |group, dep, _dir| group.contains?(dep) }
+
+      expect(
+        calculator.dependency_belongs_to_more_specific_group?(
+          wildcard_group, dependency, [current_group, wildcard_group], checker, directory
+        )
+      ).to be true
+    end
+
     context "when current group has universal wildcard pattern" do
       it "returns true when dependency belongs to more specific pattern group" do
         result = calculator.dependency_belongs_to_more_specific_group?(
@@ -530,6 +544,42 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
         expect(result).to be false
       end
     end
+
+    context "when a later catch-all group also contains the dependency" do
+      let(:dependency) { create_dependency("@aws-sdk/client-dynamodb", "3.1000.0") }
+      let(:aws_group) do
+        group_double(
+          name: "aws",
+          dependencies: [],
+          rules: { "patterns" => ["@aws-sdk/*"] }
+        )
+      end
+      let(:minor_and_patch_group) do
+        group_double(
+          name: "minor-and-patch-updates",
+          dependencies: [],
+          rules: { "dependency-type" => "production", "update-types" => %w(minor patch) }
+        )
+      end
+      let(:contains_checker) do
+        proc do |group, _dep, _directory|
+          [aws_group, minor_and_patch_group].include?(group)
+        end
+      end
+
+      it "keeps the dependency in the first matching group" do
+        result = calculator.dependency_belongs_to_more_specific_group?(
+          aws_group,
+          dependency,
+          [aws_group, minor_and_patch_group],
+          contains_checker,
+          directory,
+          update_type: "minor"
+        )
+
+        expect(result).to be false
+      end
+    end
   end
 
   private
@@ -538,7 +588,8 @@ RSpec.describe Dependabot::Updater::PatternSpecificityCalculator do
     instance_double(
       Dependabot::Dependency,
       name: name,
-      version: version
+      version: version,
+      directory: "/api"
     )
   end
 end

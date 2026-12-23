@@ -194,7 +194,7 @@ module Dependabot
       # Filter out groups with non-overlapping update-types so they don't
       # prevent each other from receiving dependencies during assignment.
       current_update_types = group.update_types
-      eligible_groups = if current_update_types
+      eligible_groups = if current_update_types && group.patterns
                           @dependency_groups.reject do |other|
                             other_update_types = other.update_types
                             next false unless other_update_types
@@ -227,9 +227,12 @@ module Dependabot
     sig { params(dependencies: T::Array[Dependabot::Dependency]).void }
     def create_dynamic_subgroups_for_dependency_name_groups(dependencies)
       parent_groups = @dependency_groups.select { |g| @group_by_name_parent_names.include?(g.name) }
+      specificity_calculator = Dependabot::Updater::PatternSpecificityCalculator.new
 
       parent_groups.each do |parent_group|
-        matching_deps = dependencies.select { |dep| parent_group.contains?(dep) }
+        matching_deps = dependencies.select do |dep|
+          subgroup_parent_owner?(parent_group, dep, parent_groups, specificity_calculator)
+        end
 
         matching_deps.group_by(&:name).each do |dep_name, deps|
           subgroup_name = Dependabot::DependencyGroup.subgroup_name(
@@ -250,10 +253,48 @@ module Dependabot
             )
             subgroup.dependencies.concat(deps)
             @dependency_groups << subgroup
+            existing_subgroup = subgroup
           end
+
+          remove_subgroup_dependencies_from_other_groups(parent_group, existing_subgroup, deps, specificity_calculator)
         end
 
         parent_group.dependencies.clear
+      end
+    end
+
+    sig do
+      params(
+        parent: Dependabot::DependencyGroup,
+        dependency: Dependabot::Dependency,
+        parents: T::Array[Dependabot::DependencyGroup],
+        calculator: Dependabot::Updater::PatternSpecificityCalculator
+      ).returns(T::Boolean)
+    end
+    def subgroup_parent_owner?(parent, dependency, parents, calculator)
+      return false unless parent.contains?(dependency)
+
+      candidates = parents.select do |other|
+        other.contains?(dependency) && calculator.update_types_cover_group?(other, parent)
+      end
+      owner = candidates.max_by { |other| calculator.pattern_score(other, dependency) }
+      owner == parent
+    end
+
+    sig do
+      params(
+        parent_group: Dependabot::DependencyGroup,
+        subgroup: Dependabot::DependencyGroup,
+        dependencies: T::Array[Dependabot::Dependency],
+        calculator: Dependabot::Updater::PatternSpecificityCalculator
+      ).void
+    end
+    def remove_subgroup_dependencies_from_other_groups(parent_group, subgroup, dependencies, calculator)
+      @dependency_groups.each do |group|
+        next if group == parent_group || group == subgroup
+        next unless calculator.update_types_cover_group?(subgroup, group)
+
+        group.dependencies.reject! { |dependency| dependencies.include?(dependency) }
       end
     end
   end
