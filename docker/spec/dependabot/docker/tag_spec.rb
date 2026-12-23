@@ -112,6 +112,12 @@ RSpec.describe Dependabot::Docker::Tag do
         expect(described_class.new("1.0.0.dev0").looks_like_prerelease?).to be true
         expect(described_class.new("2.1.0.DEV1").looks_like_prerelease?).to be true
       end
+
+      it "still detects pre-release words in the suffix next to a variant" do
+        expect(described_class.new("7.0.0rc3-py311").looks_like_prerelease?).to be true
+        expect(described_class.new("1.0.0-beta2-alpine").looks_like_prerelease?).to be true
+        expect(described_class.new("1.0-rc.1-slim").looks_like_prerelease?).to be true
+      end
     end
 
     context "with stable tags" do
@@ -125,6 +131,13 @@ RSpec.describe Dependabot::Docker::Tag do
         expect(described_class.new("3.14.1-slim-trixie").looks_like_prerelease?).to be false
         expect(described_class.new("3.6.3-alpine").looks_like_prerelease?).to be false
         expect(described_class.new("2.7.14-stretch").looks_like_prerelease?).to be false
+      end
+
+      it "does not detect variant suffixes that end in digits as prereleases" do
+        expect(described_class.new("6.1.0-py311").looks_like_prerelease?).to be false
+        expect(described_class.new("22.11.0-node20").looks_like_prerelease?).to be false
+        expect(described_class.new("4.8-windowsservercore-ltsc2022").looks_like_prerelease?).to be false
+        expect(described_class.new("12.4.1-devel").looks_like_prerelease?).to be false
       end
     end
   end
