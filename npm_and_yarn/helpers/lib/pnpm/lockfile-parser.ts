@@ -186,12 +186,22 @@ function nameVerDevFromPkgSnapshot(
   return {
     name: name,
     version: version,
-    resolved:
-      "tarball" in pkgSnapshot.resolution
-        ? pkgSnapshot.resolution.tarball
-        : undefined,
+    resolved: resolvedFrom(pkgSnapshot.resolution),
     dev: "dev" in pkgSnapshot && pkgSnapshot.dev === true,
     specifiers: specifiers,
     aliased: aliased,
   };
+}
+
+// When pnpm cannot fetch a git dependency anonymously as a tarball (e.g.,
+// private repos or hosts without archive URLs), it records `type: git`
+// without a tarball URL. Return `<repo>#<commit>` to match npm's format.
+function resolvedFrom(
+  resolution: PackageSnapshot["resolution"]
+): string | undefined {
+  if ("tarball" in resolution) return resolution.tarball;
+  if ("type" in resolution && resolution.type === "git") {
+    return `${resolution.repo}#${resolution.commit}`;
+  }
+  return undefined;
 }
