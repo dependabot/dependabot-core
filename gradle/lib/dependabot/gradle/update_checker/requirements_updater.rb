@@ -89,7 +89,7 @@ module Dependabot
 
         sig { params(req_string: String).returns(String) }
         def update_requirement(req_string)
-          if req_string.include?("+")
+          if req_string.end_with?("+")
             update_dynamic_requirement(req_string)
           else
             # Since range requirements are excluded this must be exact

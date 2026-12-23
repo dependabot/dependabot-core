@@ -30,6 +30,18 @@ RSpec.describe Dependabot::Gradle::Version do
 
       it { is_expected.to be(true) }
     end
+
+    context "with build metadata" do
+      let(:version_string) { "1.0.0+build.5" }
+
+      it { is_expected.to be(true) }
+    end
+
+    context "with a pre-release and build metadata" do
+      let(:version_string) { "1.0.0-rc.1+build.5" }
+
+      it { is_expected.to be(true) }
+    end
   end
 
   describe "#to_s" do
@@ -145,6 +157,24 @@ RSpec.describe Dependabot::Gradle::Version do
       let(:version_string) { "1.0.0-unstable" }
 
       it { is_expected.to be(true) }
+    end
+
+    context "with a pre-release and build metadata" do
+      let(:version_string) { "1.0.0-rc.1+build.5" }
+
+      it { is_expected.to be(true) }
+    end
+
+    context "with build metadata that looks like a pre-release" do
+      let(:version_string) { "1.0.0+a1" }
+
+      it { is_expected.to be(false) }
+    end
+
+    context "with an empty version" do
+      let(:version_string) { "" }
+
+      it { is_expected.to be(false) }
     end
   end
 
@@ -352,6 +382,27 @@ RSpec.describe Dependabot::Gradle::Version do
         context "when using a numeric token after underscore" do
           let(:version) { described_class.new("1.0.0_100") }
           let(:other_version) { described_class.new("1.0.0_99") }
+
+          it { is_expected.to eq(1) }
+        end
+
+        context "when only the greater version has build metadata" do
+          let(:version) { described_class.new("0.0.6+3.2.1") }
+          let(:other_version) { described_class.new("0.0.4") }
+
+          it { is_expected.to eq(1) }
+        end
+
+        context "when both versions have build metadata" do
+          let(:version) { described_class.new("0.92.10+1.20.1") }
+          let(:other_version) { described_class.new("0.92.2+1.20.1") }
+
+          it { is_expected.to eq(1) }
+        end
+
+        context "when both versions are pre-releases with build metadata" do
+          let(:version) { described_class.new("1.0.0-rc.10+build.1") }
+          let(:other_version) { described_class.new("1.0.0-rc.9+build.5") }
 
           it { is_expected.to eq(1) }
         end
