@@ -328,7 +328,7 @@ module Dependabot
         def resolve_commit_metadata_details
           # First, try GitHub Release published_at via Octokit
           tag_name = latest_version_tag&.tag
-          normalized_tag = tag_name ? Dependabot::GitCommitChecker.normalize_tag_name(tag_name) : nil
+          normalized_tag = tag_name ? @git_helper.git_commit_checker.release_tag_name(tag_name) : nil
           if normalized_tag
             release_date = github_release_published_at(normalized_tag)
             if release_date
