@@ -278,5 +278,28 @@ RSpec.describe Dependabot::Devcontainers::UpdateChecker do
         expect(updated_requirements.first[:requirement]).to be_nil
       end
     end
+
+    ["latest", "dev-3.12"].each do |tag|
+      context "when the feature is referenced with the non-version tag #{tag}" do
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: "ghcr.io/devcontainers/features/docker-outside-of-docker",
+            version: nil,
+            requirements: [{
+              file: ".devcontainer/devcontainer.json",
+              requirement: tag,
+              groups: ["feature"],
+              source: nil
+            }],
+            package_manager: "devcontainers"
+          )
+        end
+
+        it "leaves the tag unchanged without raising" do
+          expect(checker.up_to_date?).to be(true)
+          expect(updated_requirements.first[:requirement]).to eq(tag)
+        end
+      end
+    end
   end
 end
