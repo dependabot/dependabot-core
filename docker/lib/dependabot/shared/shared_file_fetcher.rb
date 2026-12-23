@@ -26,19 +26,10 @@ module Dependabot
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def correctly_encoded_yamlfiles
-        candidate_files = yamlfiles.select { |f| f.content&.valid_encoding? }
-        candidate_files.select do |f|
-          if f.type == "file" && Utils.likely_helm_chart?(f)
-            true
-          else
-            # This doesn't handle multi-resource files, but it shouldn't matter, since the first resource
-            # in a multi-resource file had better be a valid k8s resource
-            content = YAML.safe_load(T.must(f.content), aliases: true)
-            likely_kubernetes_resource?(content)
-          end
-        rescue ::Psych::Exception
-          false
-        end
+        @correctly_encoded_yamlfiles ||= T.let(
+          yamlfiles.select { |f| f.content&.valid_encoding? },
+          T.nilable(T::Array[DependencyFile])
+        )
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -84,10 +75,48 @@ module Dependabot
       sig { override.returns(T::Array[DependencyFile]) }
       def fetch_files
         fetched_files = []
-        fetched_files + correctly_encoded_yamlfiles
+        fetched_files + manifest_files
       end
 
       private
+
+      sig { returns(T::Array[DependencyFile]) }
+      def manifest_files
+        correctly_encoded_yamlfiles.select do |f|
+          if likely_kamal_config?(f) || (f.type == "file" && Utils.likely_helm_chart?(f))
+            true
+          else
+            # This doesn't handle multi-resource files, but it shouldn't matter, since the first resource
+            # in a multi-resource file had better be a valid k8s resource
+            content = YAML.safe_load(T.must(f.content), aliases: true)
+            likely_kubernetes_resource?(content)
+          end
+        rescue ::Psych::Exception
+          false
+        end
+      end
+
+      sig { returns(T::Array[DependencyFile]) }
+      def kamal_configs
+        @kamal_configs ||= T.let(
+          correctly_encoded_yamlfiles.select { |f| f.name.match?(/\Adeploy(\.[\w-]+)?\.ya?ml\z/) },
+          T.nilable(T::Array[DependencyFile])
+        )
+      end
+
+      # Kamal requires a deploy.yml and merges a destination config (deploy.<destination>.yml) over it before
+      # checking for the required service key, so the key can be in either file.
+      sig { params(file: DependencyFile).returns(T::Boolean) }
+      def likely_kamal_config?(file)
+        kamal_configs.include?(file) &&
+          kamal_configs.any? { |f| File.basename(f.name, File.extname(f.name)) == "deploy" } &&
+          kamal_configs.any? do |f|
+            content = T.let(YAML.safe_load(T.must(f.content), aliases: true), Object)
+            content.is_a?(Hash) && content.key?("service")
+          rescue ::Psych::Exception
+            false
+          end
+      end
 
       sig { params(resource: Object).returns(T.nilable(T::Boolean)) }
       def likely_kubernetes_resource?(resource)
