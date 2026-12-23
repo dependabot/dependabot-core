@@ -235,6 +235,67 @@ RSpec.describe Dependabot::Swift::UpdateChecker do
         expect(lowest_security_fix_version).to eq(Dependabot::Swift::Version.new("11.0.0"))
       end
     end
+
+    context "with ignored versions containing a dotted pre-release" do
+      let(:ignored_versions) { [">= 10.a, < 11"] }
+
+      it "excludes ignored tags when selecting the lowest security fix version" do
+        expect(lowest_security_fix_version).to eq(Dependabot::Swift::Version.new("11.0.0"))
+      end
+    end
+  end
+
+  describe "#ignored_versions" do
+    let(:name) { "github.com/reactivecocoa/reactiveswift" }
+    let(:ignored_requirement) { Dependabot::Swift::Requirement.new(checker.ignored_versions.first) }
+
+    context "with a legacy dotted pre-release range" do
+      let(:ignored_versions) { [">= 10.a, < 11"] }
+
+      it "uses prerelease-aware boundaries for the generated sentinel range" do
+        expect(checker.ignored_versions).to eq([">= 10.0.0-0, < 11.0.0-0"])
+        expect(ignored_requirement.satisfied_by?(Dependabot::Swift::Version.new("10.0.0-0"))).to be true
+        expect(ignored_requirement.satisfied_by?(Dependabot::Swift::Version.new("11.0.0-rc.1"))).to be false
+      end
+    end
+
+    context "with an inclusive numeric upper bound" do
+      let(:ignored_versions) { [">= 10.a, <= 10.0.2"] }
+
+      it "preserves the stable version at the upper boundary" do
+        expect(checker.ignored_versions).to eq([">= 10.0.0-0, <= 10.0.2"])
+        expect(ignored_requirement.satisfied_by?(Dependabot::Swift::Version.new("10.0.2"))).to be true
+      end
+    end
+
+    context "with a numeric exclusive lower bound" do
+      let(:ignored_versions) { [">= 10.a, > 10.0.2"] }
+
+      it "preserves the lower bound semantics" do
+        expect(checker.ignored_versions).to eq([">= 10.0.0-0, > 10.0.2"])
+        expect(ignored_requirement.satisfied_by?(Dependabot::Swift::Version.new("10.0.2"))).to be false
+      end
+    end
+
+    context "with a patch-level exclusive upper bound" do
+      let(:ignored_versions) { [">= 10.1.a, < 10.1.2"] }
+
+      it "preserves the prerelease boundary" do
+        expect(checker.ignored_versions).to eq([">= 10.1.0-0, < 10.1.2"])
+        expect(ignored_requirement.satisfied_by?(Dependabot::Swift::Version.new("10.1.2-rc.1"))).to be true
+      end
+    end
+
+    context "with a zero-patch exclusive upper bound" do
+      let(:ignored_versions) { [">= 10.a, < 10.1.0"] }
+
+      it "matches the equivalent major/minor upper bound" do
+        expect(Dependabot::Swift::Version.new("10.1"))
+          .to eq(Dependabot::Swift::Version.new("10.1.0"))
+        expect(checker.ignored_versions).to eq([">= 10.0.0-0, < 10.1.0-0"])
+        expect(ignored_requirement.satisfied_by?(Dependabot::Swift::Version.new("10.1.0-rc.1"))).to be false
+      end
+    end
   end
 
   describe "#lowest_resolvable_security_fix_version" do

@@ -14,12 +14,13 @@ module Dependabot
 
       quoted = OPS.keys.map { |k| Regexp.quote(k) }.join("|")
       # Swift requirement grammar (intentionally not strict SemVer): allows multi-segment numeric
-      # cores like "4.2.5.1" for compatibility bounds, but still rejects leading zeros and malformed
-      # prerelease/build tails via SemVer-style dot-separated identifiers.
+      # cores like "4.2.5.1" and dotted prerelease tags like "1.14.a", but still rejects leading
+      # zeros and malformed prerelease/build tails.
       num = "(?:0|[1-9][0-9]*)"
       pre_id = "(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+      dotted_pre_id = "\\.(?=[A-Za-z-])#{pre_id}(?:\\.#{pre_id})*"
       version_pattern = "#{num}(?:\\.#{num})*" \
-                        "(?:-#{pre_id}(?:\\.#{pre_id})*)?" \
+                        "(?:-#{pre_id}(?:\\.#{pre_id})*|#{dotted_pre_id})?" \
                         '(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?'
 
       PATTERN = /\A\s*(#{quoted})?\s*(#{version_pattern})\s*\z/
