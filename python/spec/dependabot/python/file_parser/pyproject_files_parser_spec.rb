@@ -1048,9 +1048,12 @@ RSpec.describe Dependabot::Python::FileParser::PyprojectFilesParser do
         TOML
       end
 
-      it "raises at the TOML boundary" do
+      it "raises a parse error at the TOML boundary" do
         expect { parser.dependency_set }
-          .to raise_error(TypeError, "Poetry dependency requests must be a string, object, or array")
+          .to raise_error(
+            Dependabot::DependencyFileNotParseable,
+            "Poetry dependency requests must be a string, object, or array"
+          )
       end
     end
 

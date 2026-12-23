@@ -13,19 +13,26 @@ module Dependabot
         class AuthSource
           extend T::Sig
 
-          sig { params(data: Object).void }
-          def initialize(data)
+          sig { params(data: Object, path: String).void }
+          def initialize(data, path: DEFAULT_PATH)
+            @path = T.let(path, String)
             @data = T.let(PyprojectValueParser.object_hash(data, "Poetry source"), PyprojectValueParser::ObjectHash)
+          rescue TypeError => e
+            raise Dependabot::DependencyFileNotParseable.new(path, e.message)
           end
 
           sig { returns(T.nilable(String)) }
           def name
             PyprojectValueParser.optional_string(@data["name"], "Poetry source name")
+          rescue TypeError => e
+            raise Dependabot::DependencyFileNotParseable.new(@path, e.message)
           end
 
           sig { returns(T.nilable(String)) }
           def url
             PyprojectValueParser.optional_string(@data["url"], "Poetry source url")
+          rescue TypeError => e
+            raise Dependabot::DependencyFileNotParseable.new(@path, e.message)
           end
         end
 
@@ -39,7 +46,9 @@ module Dependabot
           value = poetry_root&.[]("source")
           return [] if value.nil?
 
-          PyprojectValueParser.array(value, "tool.poetry.source").map { |entry| AuthSource.new(entry) }
+          PyprojectValueParser.array(value, "tool.poetry.source").map { |entry| AuthSource.new(entry, path: @path) }
+        rescue TypeError => e
+          raise Dependabot::DependencyFileNotParseable.new(@path, e.message)
         end
 
         sig { params(version: String).void }
@@ -56,6 +65,8 @@ module Dependabot
           return if requirements.empty? || requirements.any? { |requirement| requirement.satisfied_by?(version) }
 
           dependencies["python"] = "~#{version}"
+        rescue TypeError => e
+          raise Dependabot::DependencyFileNotParseable.new(@path, e.message)
         end
 
         sig { params(name: String, requirement: String).void }
