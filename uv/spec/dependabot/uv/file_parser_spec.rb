@@ -5,6 +5,7 @@
 require "spec_helper"
 require "dependabot/dependency_file"
 require "dependabot/source"
+require "dependabot/uv"
 require "dependabot/uv/file_parser"
 require_common_spec "file_parsers/shared_examples_for_file_parsers"
 
@@ -1268,6 +1269,80 @@ RSpec.describe Dependabot::Uv::FileParser do
             )
           end
         end
+      end
+    end
+
+    context "with dev dependencies in a uv.lock file" do
+      let(:files) { [pyproject, uv_lock] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [project]
+            name = "dependabot-example"
+            version = "0.1.0"
+            dependencies = ["requests>=2.32.0"]
+
+            [dependency-groups]
+            dev = ["pre-commit>=4.2.0"]
+          TOML
+        )
+      end
+      let(:uv_lock) do
+        Dependabot::DependencyFile.new(
+          name: "uv.lock",
+          content: <<~TOML
+            version = 1
+            revision = 1
+
+            [[package]]
+            name = "requests"
+            version = "2.32.3"
+            dependencies = [{ name = "urllib3" }]
+
+            [[package]]
+            name = "urllib3"
+            version = "2.3.0"
+
+            [[package]]
+            name = "pre-commit"
+            version = "4.2.0"
+            dependencies = [{ name = "cfgv" }]
+
+            [[package]]
+            name = "cfgv"
+            version = "3.4.0"
+            dependencies = [{ name = "identify" }]
+
+            [[package]]
+            name = "identify"
+            version = "2.6.1"
+
+            [[package]]
+            name = "dependabot-example"
+            version = "0.1.0"
+            source = { editable = "." }
+            dependencies = [{ name = "requests" }]
+            dev-dependencies = { dev = [{ name = "pre-commit" }] }
+          TOML
+        )
+      end
+
+      it "marks dev-group dependencies and their transitive dependencies as development" do
+        requests = dependencies.find { |dep| dep.name == "requests" }
+        expect(requests).to be_production
+        urllib3 = dependencies.find { |dep| dep.name == "urllib3" }
+        expect(urllib3.requirements).to be_empty
+        expect(urllib3).to be_production
+        pre_commit = dependencies.find { |dep| dep.name == "pre-commit" }
+        expect(pre_commit.requirements.first[:groups]).to eq(["dev"])
+        expect(pre_commit).not_to be_production
+        cfgv = dependencies.find { |dep| dep.name == "cfgv" }
+        expect(cfgv.requirements).to be_empty
+        expect(cfgv).not_to be_production
+        identify = dependencies.find { |dep| dep.name == "identify" }
+        expect(identify.requirements).to be_empty
+        expect(identify).not_to be_production
       end
     end
 
