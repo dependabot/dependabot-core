@@ -44,18 +44,15 @@ RSpec.describe Dependabot::Job::DependencyGroupDefinition do
   end
 
   describe "#to_h" do
-    it "preserves open-ended rule values" do
-      definition = described_class.from_hash(
-        {
-          "name" => "production",
-          "rules" => { "patterns" => ["*"], "dependency-type" => "production" }
+    %w(production direct indirect).each do |dependency_type|
+      it "round-trips the #{dependency_type} rule" do
+        payload = {
+          "name" => dependency_type,
+          "rules" => { "patterns" => ["*"], "dependency-type" => dependency_type }
         }
-      )
 
-      expect(definition.to_h).to eq(
-        "name" => "production",
-        "rules" => { "patterns" => ["*"], "dependency-type" => "production" }
-      )
+        expect(described_class.from_hash(payload).to_h).to eq(payload)
+      end
     end
   end
 end

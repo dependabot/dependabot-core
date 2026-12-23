@@ -149,6 +149,55 @@ RSpec.describe Dependabot::DependencyGroup do
   end
 
   describe "#contains?" do
+    sig { returns(Dependabot::Dependency) }
+    let(:indirect_dependency) do
+      Dependabot::Dependency.new(name: "test-indirect", package_manager: "bundler", version: "1.1.0", requirements: [])
+    end
+
+    it "matches indirect dependencies when no dependency type is specified" do
+      expect(dependency_group.contains?(indirect_dependency)).to be(true)
+    end
+
+    context "when the rules specify direct dependencies" do
+      sig { override.returns(T::Hash[String, T.any(String, T::Array[String])]) }
+      let(:rules) { { "dependency-type" => "direct" } }
+
+      it "matches top-level production and development dependencies" do
+        expect(dependency_group.contains?(production_dependency)).to be(true)
+        expect(dependency_group.contains?(test_dependency1)).to be(true)
+      end
+
+      it "does not match indirect dependencies" do
+        expect(dependency_group.contains?(indirect_dependency)).to be(false)
+      end
+    end
+
+    context "when the rules specify indirect dependencies" do
+      sig { override.returns(T::Hash[String, T.any(String, T::Array[String])]) }
+      let(:rules) { { "dependency-type" => "indirect", "patterns" => ["test-*"] } }
+
+      it "only matches indirect dependencies that match a pattern" do
+        expect(dependency_group.contains?(indirect_dependency)).to be(true)
+        expect(dependency_group.contains?(test_dependency1)).to be(false)
+      end
+
+      it "does not match an indirect dependency outside the included patterns" do
+        dependency = Dependabot::Dependency.new(name: "other-package", package_manager: "bundler", requirements: [])
+        expect(dependency_group.contains?(dependency)).to be(false)
+      end
+
+      context "when an exclusion also matches" do
+        sig { override.returns(T::Hash[String, T.any(String, T::Array[String])]) }
+        let(:rules) do
+          { "dependency-type" => "indirect", "patterns" => ["test-*"], "exclude-patterns" => ["*-indirect"] }
+        end
+
+        it "does not match the excluded dependency" do
+          expect(dependency_group.contains?(indirect_dependency)).to be(false)
+        end
+      end
+    end
+
     context "when the rules include patterns" do
       sig { override.returns(T::Hash[String, T.any(String, T::Array[String])]) }
       let(:rules) do

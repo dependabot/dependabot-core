@@ -125,11 +125,13 @@ module Dependabot
     def matches_dependency_type?(dependency)
       return true unless rules.key?("dependency-type") # If no dependency-type is set, match by default
 
-      rules["dependency-type"] == if dependency.production?
-                                    "production"
-                                  else
-                                    "development"
-                                  end
+      case rules["dependency-type"]
+      when "direct" then dependency.top_level?
+      when "indirect" then !dependency.top_level?
+      when "production" then dependency.production?
+      when "development" then !dependency.production?
+      else false
+      end
     end
 
     sig { returns(T::Boolean) }

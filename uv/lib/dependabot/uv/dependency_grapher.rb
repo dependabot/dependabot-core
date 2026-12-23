@@ -52,8 +52,10 @@ module Dependabot
         document = LockfileDocument.from_file(T.must(uv_lock))
         packages = document.graph_packages
 
-        root_names = root_package_names(packages, document.workspace_members.to_set)
-        direct_runtime, direct_dev = direct_dependency_names(packages, root_names)
+        root_names = document.root_package_names.to_set
+        direct_runtime_names, direct_dev_names = document.direct_dependency_names
+        direct_runtime = direct_runtime_names.to_set
+        direct_dev = direct_dev_names.to_set
 
         @dependencies = packages.filter_map do |pkg|
           build_dependency(pkg, root_names, direct_runtime, direct_dev)
@@ -95,59 +97,6 @@ module Dependabot
       def lockfile_child_names(package)
         names = package.dependencies + package.optional_dependencies + package.dev_dependencies
         names.map { |name| normalised_dependency_name(name) }.uniq
-      end
-
-      # Identifies the workspace member packages whose `dependencies`,
-      # `optional-dependencies`, and `dev-dependencies` arrays describe the
-      # project's direct deps.
-      #
-      # Authoritative signal: the `[manifest] members = [...]` array, which uv
-      # writes for multi-member workspaces. See
-      # https://github.com/astral-sh/uv/blob/main/crates/uv-resolver/src/lock/mod.rs
-      # ("manifest_table.insert(\"members\", ...)" and the workspace-member
-      # lookup `self.members().contains(&package.id.name)`).
-      #
-      # Fallback for single-member workspaces (which omit `[manifest] members`):
-      # match packages whose `source` is a local variant — `virtual`, `editable`,
-      # or `directory` — per the `SourceWire` enum in the same file.
-      sig do
-        params(packages: T::Array[LockfileDocument::GraphPackage], declared: T::Set[String]).returns(T::Set[String])
-      end
-      def root_package_names(packages, declared)
-        return declared unless declared.empty?
-
-        packages.each_with_object(Set.new) do |pkg, set|
-          next unless pkg.local_source
-
-          name = pkg.name
-          set << name if name
-        end
-      end
-
-      # Mirrors uv's `ExportableRequirements::from_lock` (crates/uv-resolver/src/lock/export/mod.rs)
-      # when invoked with `--all-extras --all-groups`: each workspace root contributes its
-      # `dependencies` as direct runtime, `optional-dependencies` (all extras) as direct runtime,
-      # and `dev-dependencies` (all groups) as direct dev. We use --all-extras/--all-groups
-      # semantics because the dependency graph reports what *could* be installed, not what was
-      # selected for a particular sync.
-      sig do
-        params(packages: T::Array[LockfileDocument::GraphPackage], root_names: T::Set[String])
-          .returns([T::Set[String], T::Set[String]])
-      end
-      def direct_dependency_names(packages, root_names)
-        runtime = T.let(Set.new, T::Set[String])
-        dev = T.let(Set.new, T::Set[String])
-
-        packages.each do |pkg|
-          name = pkg.name
-          next unless name && root_names.include?(name)
-
-          runtime.merge(pkg.dependencies)
-          runtime.merge(pkg.optional_dependencies)
-          dev.merge(pkg.dev_dependencies)
-        end
-
-        [runtime, dev]
       end
 
       sig do
