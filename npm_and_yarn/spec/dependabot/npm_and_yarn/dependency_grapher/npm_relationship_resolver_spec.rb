@@ -33,6 +33,53 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher::NpmRelationshipResolve
     expect(relationships).to eq("parent@1.0" => ["actual@2.0"])
   end
 
+  context "with optionalDependencies" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) do
+      {
+        "packages" => {
+          "" => { "dependencies" => { "pg" => "^8.0.0", "opt-only" => "^1.0.0" } },
+          "node_modules/pg" => {
+            "version" => "8.23.0",
+            "dependencies" => { "pg-pool" => "^3.7.0" },
+            "optionalDependencies" => { "pg-cloudflare" => "^1.1.1", "not-installed" => "^1.0.0" }
+          },
+          "node_modules/pg-pool" => { "version" => "3.7.0" },
+          "node_modules/pg-cloudflare" => { "version" => "1.1.1" },
+          "node_modules/opt-only" => {
+            "version" => "1.0.0",
+            "optionalDependencies" => { "pg-cloudflare" => "^1.1.1" }
+          }
+        }
+      }
+    end
+
+    it "includes installed optionalDependencies and skips uninstalled ones" do
+      expect(relationships).to eq(
+        "pg@8.23.0" => %w(pg-pool@3.7.0 pg-cloudflare@1.1.1),
+        "opt-only@1.0.0" => %w(pg-cloudflare@1.1.1)
+      )
+    end
+  end
+
+  context "with the same package version installed at multiple node_modules paths" do
+    sig { returns(T::Hash[String, Object]) }
+    let(:data) do
+      {
+        "packages" => {
+          "node_modules/shared" => { "version" => "1.0.0", "dependencies" => { "dep" => "^1.0.0" } },
+          "node_modules/dep" => { "version" => "1.0.0" },
+          "node_modules/other/node_modules/shared" => { "version" => "1.0.0", "dependencies" => { "dep" => "^1.0.0" } },
+          "node_modules/other/node_modules/dep" => { "version" => "1.1.0" }
+        }
+      }
+    end
+
+    it "merges and deduplicates children across paths instead of overwriting" do
+      expect(relationships).to eq("shared@1.0.0" => %w(dep@1.0.0 dep@1.1.0))
+    end
+  end
+
   context "with a malformed selected version" do
     sig { returns(T::Hash[String, Object]) }
     let(:data) do
