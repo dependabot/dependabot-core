@@ -104,6 +104,18 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 .Where(d => d.UpdatableFiles.Contains(projectPath))
                 .Any(d => job.IsDependencyInOtherGroupPullRequest(dependencyName, d.Directory, group.Name));
 
+        // An update can also change files that other projects use, such as a shared Directory.Packages.props or a
+        // referenced project. It then updates the dependency for every project that has it and uses one of those files,
+        // so another group's pull request for the directories of those projects covers it too.
+        bool ChangesDependencyInOtherGroupPullRequest(UpdateOperationBase operation, string projectPath)
+        {
+            var updatedFiles = operation.UpdatedFiles.Select(f => f.FullyNormalizedRootedPath()).ToArray();
+            return IsInOtherGroupPullRequest(operation.DependencyName, projectPath) ||
+                directoryRefreshes
+                    .Where(d => d.FilesByDependency.TryGetValue(operation.DependencyName, out var files) && files.Overlaps(updatedFiles))
+                    .Any(d => job.IsDependencyInOtherGroupPullRequest(operation.DependencyName, d.Directory, group.Name));
+        }
+
         var updateOperationsPerformed = new List<UpdateOperationBase>();
         var updatedDependencies = new List<ReportedDependency>();
         var updatedDependenciesWithDirectories = new List<ReportedDependencyWithDirectory>();
@@ -212,19 +224,19 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
 
                 if (isNewMember)
                 {
-                    // The update can also change other dependencies, for example by pinning a transitive one. If
-                    // another group's open pull request already updates one of those here, both pull requests would
-                    // change it, so the joining dependency is left out, as it is when it's in that pull request itself.
+                    // The update can also change other dependencies, for example by pinning a transitive one, and it can
+                    // change this one or those for other projects through a shared file. If another group's open pull
+                    // request already updates one of them there, both pull requests would change it, so the joining
+                    // dependency is left out, as it is when it's in that pull request itself.
                     var dependenciesInOtherGroupPullRequests = patchedUpdateOperations
+                        .Where(o => ChangesDependencyInOtherGroupPullRequest(o, projectPath))
                         .Select(o => o.DependencyName)
-                        .Where(n => !n.Equals(dependencyName, StringComparison.OrdinalIgnoreCase))
                         .Distinct(StringComparer.OrdinalIgnoreCase)
-                        .Where(n => IsInOtherGroupPullRequest(n, projectPath))
                         .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
                         .ToArray();
                     if (dependenciesInOtherGroupPullRequests.Length > 0)
                     {
-                        logger.Info($"Updating {dependency.Name} in {projectPath} also changes {string.Join(", ", dependenciesInOtherGroupPullRequests)}, which another group's pull request updates.");
+                        logger.Info($"Updating {dependency.Name} in {projectPath} changes {string.Join(", ", dependenciesInOtherGroupPullRequests)} where another group's pull request already updates it.");
                         return null;
                     }
                 }
@@ -278,7 +290,8 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
                 discoveryResult,
                 updatedDependencyList,
                 groupedUpdateOperationsToPerform,
-                updateOperationsToPerform.Select(o => o.ProjectPath).ToImmutableHashSet(PathComparer.Instance));
+                updateOperationsToPerform.Select(o => o.ProjectPath).ToImmutableHashSet(PathComparer.Instance),
+                GetFilesByDependency(discoveryResult));
             directoryRefreshes.Add(directoryRefresh);
 
             var tracker = new ModifiedFilesTracker(originalRepoContentsPath, initialFiles, logger);
@@ -519,16 +532,51 @@ internal class RefreshGroupUpdatePullRequestHandler : IUpdateHandler
         }
     }
 
+    private static Dictionary<string, HashSet<string>> GetFilesByDependency(WorkspaceDiscoveryResult discoveryResult)
+    {
+        var filesByDependency = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+        void AddFiles(ImmutableArray<Dependency> dependencies, IEnumerable<string> directoryRelativePaths)
+        {
+            var files = directoryRelativePaths
+                .Select(f => Path.Join(discoveryResult.Path, f).FullyNormalizedRootedPath())
+                .ToArray();
+            foreach (var dependency in dependencies)
+            {
+                filesByDependency.GetOrAdd(dependency.Name, () => new HashSet<string>(StringComparer.OrdinalIgnoreCase)).UnionWith(files);
+            }
+        }
+
+        foreach (var project in discoveryResult.Projects)
+        {
+            var projectDirectory = Path.GetDirectoryName(project.FilePath);
+            AddFiles(project.Dependencies, [project.FilePath, .. project.ImportedFiles.Concat(project.AdditionalFiles).Select(f => Path.Join(projectDirectory, f))]);
+        }
+
+        if (discoveryResult.GlobalJson is not null)
+        {
+            AddFiles(discoveryResult.GlobalJson.Dependencies, [discoveryResult.GlobalJson.FilePath]);
+        }
+
+        if (discoveryResult.DotNetToolsJson is not null)
+        {
+            AddFiles(discoveryResult.DotNetToolsJson.Dependencies, [discoveryResult.DotNetToolsJson.FilePath]);
+        }
+
+        return filesByDependency;
+    }
+
     /// <summary>
     /// One of the job's directories, with the updates to look for in it. <paramref name="UpdatableFiles"/> are all of
     /// the project and tool files that discovery found dependencies in, whether or not they're in the group.
+    /// <paramref name="FilesByDependency"/> are the files, including imported ones, of the projects that have each dependency.
     /// </summary>
     private sealed record DirectoryRefresh(
         string Directory,
         WorkspaceDiscoveryResult DiscoveryResult,
         UpdatedDependencyList UpdatedDependencyList,
         ImmutableSortedDictionary<string, ImmutableArray<(string ProjectPath, Dependency Dependency)>> GroupUpdateOperations,
-        ImmutableHashSet<string> UpdatableFiles);
+        ImmutableHashSet<string> UpdatableFiles,
+        IReadOnlyDictionary<string, HashSet<string>> FilesByDependency);
 
     private sealed record MemberUpdate(List<UpdateOperationBase> Operations, List<ReportedDependency> Dependencies);
 

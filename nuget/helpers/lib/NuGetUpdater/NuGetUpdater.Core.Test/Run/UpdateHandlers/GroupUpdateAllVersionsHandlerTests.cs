@@ -1729,15 +1729,18 @@ public class GroupUpdateAllVersionsHandlerTests : UpdateHandlersTestsBase
             },
             expectPullRequest);
 
-    [Fact]
-    public Task ExistingGroupPullRequestUnderADeletedDirectoryDefersCreation()
-        // the job is still configured with /deleted, so the pull request that covers it and /src is still the group's
+    [Theory]
+    [InlineData("/src", "/deleted")]
+    [InlineData("/src*", "/src-deleted")]
+    public Task ExistingGroupPullRequestUnderADeletedDirectoryDefersCreation(string configuredDirectory, string deletedDirectory)
+        // the job is still configured with the deleted directory, by name or by a wildcard, so the pull request that covers it
+        // and /src is still the group's
         => TestWithExistingGroupPullRequestAsync(
             new Job()
             {
-                Source = CreateJobSource("/src", "/deleted"),
+                Source = configuredDirectory.Contains('*') ? CreateJobSource(configuredDirectory) : CreateJobSource(configuredDirectory, deletedDirectory),
                 DependencyGroups = [new() { Name = "test-group" }],
-                ExistingGroupPullRequests = [ExistingGroupPullRequest("test-group", ("Some.Dependency", "/src"), ("Some.Dependency", "/deleted"))],
+                ExistingGroupPullRequests = [ExistingGroupPullRequest("test-group", ("Some.Dependency", "/src"), ("Some.Dependency", deletedDirectory))],
             },
             expectPullRequest: false);
 

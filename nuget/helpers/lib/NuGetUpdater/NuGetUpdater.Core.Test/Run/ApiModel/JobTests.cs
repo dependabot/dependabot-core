@@ -113,6 +113,34 @@ public class JobTests
         Assert.True(job.IsDependencyInOtherGroupPullRequest("Some.Package", jobDirectory, "other-group"));
     }
 
+    [Theory]
+    [InlineData("/src/*", "/src/deleted", true)]
+    [InlineData("SRC/*/", "/src/deleted/.", true)]
+    [InlineData("/src/**/*", "/src/deleted/nested", true)]
+    [InlineData("/**/*", "/", true)]
+    [InlineData("/src/*", "/src/deleted/nested", false)]
+    [InlineData("/src/*", "/src", false)]
+    [InlineData("/src/*", "/other/deleted", false)]
+    public void GroupPullRequestDirectoriesMatchWildcardJobDirectories(string jobDirectory, string existingDirectory, bool expectedMatch)
+    {
+        // nothing is on disk here: a pull request can still cover a directory that has since been deleted
+        var job = new Job()
+        {
+            Source = new JobSource() { Provider = "github", Repo = "some/repo" },
+            ExistingGroupPullRequests = [
+                new GroupPullRequest()
+                {
+                    DependencyGroupName = "some-group",
+                    Dependencies = [
+                        new PullRequestDependency() { DependencyName = "Some.Package", DependencyVersion = NuGetVersion.Parse("1.0.0"), Directory = existingDirectory }
+                    ],
+                }
+            ],
+        };
+
+        Assert.Equal(expectedMatch, job.GetExistingGroupPullRequestForGroup("some-group", [jobDirectory]) is not null);
+    }
+
     [Fact]
     public void OtherGroupPullRequestUnderAResolvedDirectoryMatchesCaseInsensitively()
     {

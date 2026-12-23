@@ -61,7 +61,8 @@ public sealed record Job
 
     /// <summary>
     /// Every directory the job was configured with, including any that root-directory resolution replaced or that no
-    /// longer exist in the repository. An open pull request can still be recorded under one of those.
+    /// longer exist in the repository. An open pull request can still be recorded under one of those. Wildcard patterns
+    /// are returned as they were configured.
     /// </summary>
     public ImmutableArray<string> GetConfiguredDirectories()
     {
@@ -187,13 +188,21 @@ public sealed record Job
     /// Finds an open pull request for the named dependency group, regardless of which dependencies or versions it
     /// contains. A pull request whose dependencies all report a directory only counts when those directories are
     /// within <paramref name="jobDirectories"/>; one without directory information always counts. This mirrors
-    /// <c>find_existing_group_pr</c> in the core updater.
+    /// <c>find_existing_group_pr</c> in the core updater. A job directory can also be a wildcard pattern, which covers
+    /// matching directories whether or not they still exist.
     /// </summary>
     public GroupPullRequest? GetExistingGroupPullRequestForGroup(string dependencyGroupName, IEnumerable<string> jobDirectories)
     {
         var normalizedJobDirectories = jobDirectories
             .Select(NormalizeDirectory)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var jobDirectoryPatterns = normalizedJobDirectories
+            .Where(d => d.Contains('*') || d.Contains('?'))
+            .ToArray();
+        bool IsJobDirectory(string directory) =>
+            normalizedJobDirectories.Contains(directory) ||
+            jobDirectoryPatterns.Any(p => PathHelper.MatchesDirectorySearchPattern(directory, p, caseSensitive: false));
+
         return ExistingGroupPullRequests.FirstOrDefault(pr =>
         {
             // group names are case-sensitive, so `Backend` and `backend` are separate groups
@@ -208,7 +217,7 @@ public sealed record Job
                 return true;
             }
 
-            return pr.Dependencies.All(d => normalizedJobDirectories.Contains(NormalizeDirectory(d.Directory!)));
+            return pr.Dependencies.All(d => IsJobDirectory(NormalizeDirectory(d.Directory!)));
         });
     }
 
