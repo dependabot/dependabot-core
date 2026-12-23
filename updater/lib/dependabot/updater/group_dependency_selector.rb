@@ -50,6 +50,13 @@ module Dependabot
         @specificity_calculator = T.let(PatternSpecificityCalculator.new, PatternSpecificityCalculator)
       end
 
+      sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
+      def includes_update?(dep, job)
+        directory = job.source.directory || "."
+        group_contains_dependency?(dep, directory) && allowed_by_config?(dep, job) &&
+          !dependency_belongs_to_more_specific_group?(dep, directory)
+      end
+
       sig { params(changes_by_dir: T::Array[Dependabot::DependencyChange]).returns(Dependabot::DependencyChange) }
       def merge_per_directory!(changes_by_dir)
         return T.must(changes_by_dir.first) if changes_by_dir.length == 1
