@@ -5,6 +5,7 @@ require "excon"
 require "nokogiri"
 require "open3"
 require "sorbet-runtime"
+require "uri"
 require "dependabot/dependency"
 require "dependabot/file_parsers"
 require "dependabot/file_parsers/base"
@@ -68,7 +69,7 @@ module Dependabot
             document = parsed_file(file)
             overrides = override_terraform_files.map { |override_file| parsed_file(override_file) }
             document.module_declarations(overrides: overrides).each do |details|
-              source = source_from(details.source)
+              source = source_from(details.source, terragrunt: false)
               next unless source
 
               dependency_set << build_terraform_dependency(file, source, details)
@@ -87,10 +88,12 @@ module Dependabot
       def parse_terragrunt_files(dependency_set)
         terragrunt_files.each do |file|
           parsed_file(file).terragrunt_sources.each do |raw_source|
-            source = source_from(raw_source)
+            next if raw_source.start_with?("tfr://") && ModuleSource.interpolation?(raw_source)
+
+            source = source_from(raw_source, terragrunt: true)
             next unless source
 
-            dependency_set << build_terragrunt_dependency(file, source)
+            dependency_set << build_terragrunt_dependency(file, source, raw_source)
           end
         end
       end
@@ -171,16 +174,27 @@ module Dependabot
         )
       end
 
-      sig { params(file: Dependabot::DependencyFile, source: ModuleSource::Variant).returns(Dependabot::Dependency) }
-      def build_terragrunt_dependency(file, source)
+      sig do
+        params(
+          file: Dependabot::DependencyFile,
+          source: ModuleSource::Variant,
+          raw_source: String
+        )
+          .returns(Dependabot::Dependency)
+      end
+      def build_terragrunt_dependency(file, source, raw_source)
         url = source.url if source.is_a?(ModuleSource::Git) || source.is_a?(ModuleSource::Url)
+        terragrunt_registry = source.is_a?(ModuleSource::Registry) && raw_source.start_with?("tfr://")
+        version = if terragrunt_registry then terragrunt_registry_version(raw_source)
+                  elsif source.is_a?(ModuleSource::Git) then source.version
+                  end
 
         Dependency.new(
-          name: ModuleSource.terragrunt_name(url),
-          version: source.is_a?(ModuleSource::Git) ? source.version : nil,
+          name: terragrunt_registry ? source.module_identifier : ModuleSource.terragrunt_name(url),
+          version: version,
           package_manager: "terraform",
           requirements: [
-            { requirement: nil,
+            { requirement: terragrunt_registry ? version : nil,
               groups: [],
               file: file.name,
               source: source.to_requirement_source }
@@ -189,16 +203,42 @@ module Dependabot
       end
 
       # Full docs at https://www.terraform.io/docs/modules/sources.html
-      sig { params(raw_source: String).returns(T.nilable(ModuleSource::Variant)) }
-      def source_from(raw_source)
-        bare_source = RegistryClient.get_proxied_source(raw_source)
+      sig do
+        params(raw_source: String, terragrunt: T::Boolean)
+          .returns(T.nilable(ModuleSource::Variant))
+      end
+      def source_from(raw_source, terragrunt:)
+        terragrunt_source = terragrunt ? terragrunt_registry_source(raw_source) : nil
+        bare_source = terragrunt_source || RegistryClient.get_proxied_source(raw_source)
         source = ModuleSource.parse(
           bare_source,
           default_registry: DEFAULT_REGISTRY,
           archive_extensions: RegistryClient::ARCHIVE_EXTENSIONS,
-          proxy_url: raw_source == bare_source ? nil : raw_source
+          proxy_url: terragrunt_source || raw_source == bare_source ? nil : raw_source,
+          force_registry: !terragrunt_source.nil?
         )
         source unless source.is_a?(ModuleSource::Interpolation)
+      end
+
+      sig { params(raw_source: String).returns(T.nilable(String)) }
+      def terragrunt_registry_source(raw_source)
+        return unless raw_source.start_with?("tfr://")
+
+        address = raw_source.delete_prefix("tfr://").split("?", 2).first
+        return unless address
+
+        address.start_with?("/") ? "#{DEFAULT_REGISTRY}#{address}" : address
+      end
+
+      sig { params(raw_source: String).returns(T.nilable(String)) }
+      def terragrunt_registry_version(raw_source)
+        return unless raw_source.start_with?("tfr://")
+
+        query = raw_source.split("?", 2)[1]
+        encoded_query = query.to_s.each_char.map do |character|
+          character.ascii_only? ? character : URI.encode_www_form_component(character)
+        end.join
+        URI.decode_www_form(encoded_query).to_h["version"]
       end
 
       sig { params(source_address: T.nilable(String), name: String).returns([String, String, String]) }

@@ -903,6 +903,149 @@ RSpec.describe Dependabot::Terraform::FileParser do
           expect { dependencies }.to raise_error(TypeError, "Passed `nil` into T.must")
         end
       end
+
+      context "with a terragrunt registry source using a custom host" do
+        let(:files) { project_dependency_files("terragrunt_tfr_custom_host") }
+
+        it "parses the module dependency" do
+          expect(dependencies).to contain_exactly(
+            an_object_having_attributes(
+              name: "namespace/module/provider",
+              version: "1.0.0",
+              requirements: [
+                {
+                  requirement: "1.0.0",
+                  groups: [],
+                  file: "terragrunt.hcl",
+                  source: {
+                    type: "registry",
+                    registry_hostname: "registry.example.com",
+                    module_identifier: "namespace/module/provider"
+                  }
+                }
+              ]
+            )
+          )
+        end
+      end
+
+      context "with a terragrunt registry source using an HTTP-prefixed host" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: <<~HCL
+                terraform {
+                  source = "tfr://http-registry.example.com/namespace/module/provider?version=1.0.0"
+                }
+              HCL
+            )
+          ]
+        end
+
+        it "parses the module dependency as a registry source" do
+          expect(dependencies.first.requirements.first.source).to include(
+            type: "registry",
+            registry_hostname: "http-registry.example.com",
+            module_identifier: "namespace/module/provider"
+          )
+        end
+      end
+
+      context "with a terragrunt registry source using the default host" do
+        let(:files) { project_dependency_files("terragrunt_tfr_default_host") }
+
+        it "parses the module dependency" do
+          expect(dependencies).to contain_exactly(
+            an_object_having_attributes(
+              name: "namespace/module/provider",
+              version: "1.0.0",
+              requirements: [
+                {
+                  requirement: "1.0.0",
+                  groups: [],
+                  file: "terragrunt.hcl",
+                  source: {
+                    type: "registry",
+                    registry_hostname: "registry.terraform.io",
+                    module_identifier: "namespace/module/provider"
+                  }
+                }
+              ]
+            )
+          )
+        end
+      end
+
+      context "with an interpolated terragrunt registry version" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "tfr:///namespace/module/provider?version=${local.version}" }'
+            )
+          ]
+        end
+
+        it "does not create a dependency" do
+          expect(dependencies).to be_empty
+        end
+      end
+
+      context "with a URL-encoded terragrunt registry version" do
+        let(:files) { project_dependency_files("terragrunt_tfr_encoded") }
+
+        it "decodes the version" do
+          expect(dependencies.map(&:version)).to eq(["1.0.0"])
+          expect(dependencies.first.requirements.first.requirement).to eq("1.0.0")
+        end
+      end
+
+      context "with a URL-encoded terragrunt registry version key" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "tfr:///namespace/module/provider?%76ersion=1.0.0" }'
+            )
+          ]
+        end
+
+        it "decodes the version key" do
+          expect(dependencies.map(&:version)).to eq(["1.0.0"])
+          expect(dependencies.first.requirements.first.requirement).to eq("1.0.0")
+        end
+      end
+
+      context "with a non-ASCII terragrunt query value" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "tfr:///namespace/module/provider?version=1.0.0&label=é" }'
+            )
+          ]
+        end
+
+        it "parses the version" do
+          expect(dependencies.map(&:version)).to eq(["1.0.0"])
+        end
+      end
+
+      context "with an HCL-escaped non-ASCII terragrunt query value" do
+        let(:files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "terragrunt.hcl",
+              content: 'terraform { source = "tfr:///namespace/module/provider?version=1.0.0&label=\u00e9" }'
+            )
+          ]
+        end
+
+        it "parses the version" do
+          expect(dependencies.map(&:version)).to eq(["1.0.0"])
+        end
+      end
     end
 
     context "when dealing with terraform.lock.hcl files" do
