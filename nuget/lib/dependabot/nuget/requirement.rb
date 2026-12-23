@@ -14,6 +14,8 @@ module Dependabot
     class Requirement < Dependabot::Requirement
       extend T::Sig
 
+      EXACT_BRACKET_REGEX = /\A\[\s*([^\[\](),\s]+)\s*\]\z/
+
       sig { override.params(obj: T.any(Gem::Version, String)).returns([String, Gem::Version]) }
       def self.parse(obj)
         return ["=", Nuget::Version.new(obj.to_s)] if obj.is_a?(Gem::Version)
@@ -59,7 +61,8 @@ module Dependabot
       def convert_dotnet_constraint_to_ruby_constraint(req_string)
         return unless req_string
 
-        return convert_dotnet_range_to_ruby_range(req_string) if req_string.start_with?("(", "[")
+        trimmed = req_string.strip
+        return convert_dotnet_range_to_ruby_range(trimmed) if trimmed.start_with?("(", "[")
 
         return req_string.split(",").map(&:strip) if req_string.include?(",")
 
@@ -71,6 +74,8 @@ module Dependabot
       # rubocop:disable Metrics/PerceivedComplexity
       sig { params(req_string: String).returns(T::Array[String]) }
       def convert_dotnet_range_to_ruby_range(req_string)
+        return convert_dotnet_exact_range(req_string) unless req_string.include?(",")
+
         lower_b, upper_b = req_string.split(",").map(&:strip).map do |bound|
           next convert_range_wildcard_req(bound) if bound.include?("*")
 
@@ -95,6 +100,14 @@ module Dependabot
         [lower_b, upper_b].compact
       end
       # rubocop:enable Metrics/PerceivedComplexity
+
+      sig { params(req_string: String).returns(T::Array[String]) }
+      def convert_dotnet_exact_range(req_string)
+        match = EXACT_BRACKET_REGEX.match(req_string)
+        return [req_string] unless match
+
+        ["= #{T.must(match[1])}"]
+      end
 
       sig { params(req_string: String).returns(String) }
       def convert_range_wildcard_req(req_string)
