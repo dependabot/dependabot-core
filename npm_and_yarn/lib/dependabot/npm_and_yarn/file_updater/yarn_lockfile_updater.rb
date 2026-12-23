@@ -25,6 +25,10 @@ module Dependabot
 
         extend T::Sig
 
+        TopLevelUpdate = T.type_alias do
+          { name: String, version: T.nilable(String), requirements: T::Array[Dependabot::DependencyRequirement] }
+        end
+
         sig do
           params(
             dependencies: T::Array[Dependabot::Dependency],
@@ -171,7 +175,7 @@ module Dependabot
           params(
             path: String,
             yarn_lock: Dependabot::DependencyFile,
-            top_level_dependency_updates: T::Array[T::Hash[Symbol, T.untyped]]
+            top_level_dependency_updates: T::Array[TopLevelUpdate]
           ).returns(T::Hash[String, String])
         end
         def run_yarn_updater(path:, yarn_lock:, top_level_dependency_updates:)
@@ -220,7 +224,7 @@ module Dependabot
 
         sig do
           params(
-            top_level_dependency_updates: T::Array[T::Hash[Symbol, T.untyped]],
+            top_level_dependency_updates: T::Array[TopLevelUpdate],
             yarn_lock: Dependabot::DependencyFile
           )
             .returns(T::Hash[String, String])
@@ -269,7 +273,7 @@ module Dependabot
         # security updates (minimum safe version), ignore conditions, and cooldown.
         sig do
           params(
-            top_level_dependency_updates: T::Array[T::Hash[Symbol, T.untyped]],
+            top_level_dependency_updates: T::Array[TopLevelUpdate],
             yarn_lock: Dependabot::DependencyFile
           ).void
         end
@@ -279,40 +283,38 @@ module Dependabot
 
           versions = BerryLockfileHandler.resolved_versions(parsed)
           top_level_dependency_updates.each do |dep|
-            pin_berry_version_if_needed(dep, yarn_lock, versions)
+            pin_berry_version_if_needed(yarn_lock, versions, **dep)
           end
         end
 
         sig do
           params(
-            dep: T::Hash[Symbol, T.untyped],
             yarn_lock: Dependabot::DependencyFile,
-            versions: BerryLockfileHandler::ResolvedVersions
+            versions: BerryLockfileHandler::ResolvedVersions,
+            name: String,
+            version: T.nilable(String),
+            requirements: T::Array[Dependabot::DependencyRequirement]
           ).void
         end
-        def pin_berry_version_if_needed(dep, yarn_lock, versions)
-          version = dep[:version]
+        def pin_berry_version_if_needed(yarn_lock, versions, name:, version:, requirements:)
           return unless version
-
-          dep_name = T.cast(dep[:name], String)
-          reqs = T.cast(dep[:requirements], T.nilable(T::Array[Dependabot::DependencyRequirement]))
-          return if reqs.nil? || reqs.empty?
-          return if reqs.any? { |req| req.source_string("type") == "git" }
-          return if versions.include?([dep_name, T.cast(version, String)])
+          return if requirements.empty?
+          return if requirements.any? { |req| req.source_string("type") == "git" }
+          return if versions.include?([name, version])
 
           saved_package_jsons = save_package_jsons
 
           Helpers.run_yarn_command(
-            "up #{dep_name}@#{version} #{yarn_berry_args}".strip,
+            "up #{name}@#{version} #{yarn_berry_args}".strip,
             fingerprint: "up <dep>@<version> #{yarn_berry_args}".strip,
             env: yarn_time_gate_env
           )
 
-          reqs.each do |req|
+          requirements.each do |req|
             requirement = req.requirement_string
             next unless requirement
 
-            BerryLockfileHandler.replace_declaration(yarn_lock.name, dep_name, T.cast(version, String), requirement)
+            BerryLockfileHandler.replace_declaration(yarn_lock.name, name, version, requirement)
           end
 
           # Restore package.json and re-install to normalize lockfile descriptors,
@@ -447,7 +449,7 @@ module Dependabot
 
         sig do
           params(
-            top_level_dependency_updates: T::Array[T::Hash[Symbol, T.untyped]]
+            top_level_dependency_updates: T::Array[TopLevelUpdate]
           )
             .returns(T::Hash[String, String])
         end
