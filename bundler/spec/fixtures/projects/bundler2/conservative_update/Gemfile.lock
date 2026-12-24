@@ -1,0 +1,21 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    dummy-pkg-a (1.0.0)
+    dummy-pkg-b (1.0.0)
+      dummy-pkg-a (< 2.0.0)
+    dummy-pkg-c (1.0.0)
+      dummy-pkg-d
+    dummy-pkg-d (1.0.0)
+      dummy-pkg-e
+    dummy-pkg-e (1.0.0)
+
+PLATFORMS
+  ruby
+
+DEPENDENCIES
+  dummy-pkg-b
+  dummy-pkg-c
+
+BUNDLED WITH
+   2.7.2
