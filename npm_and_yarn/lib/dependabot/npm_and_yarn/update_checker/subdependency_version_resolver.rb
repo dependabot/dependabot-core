@@ -133,8 +133,10 @@ module Dependabot
           ).parse.find { |d| d.name == dependency.name }
           return unless parsed_dep&.version
 
-          combined = version_class.new(parsed_dep.version)
-          current_version = dependency.version ? version_class.new(dependency.version) : nil
+          combined = version_from_string(parsed_dep.version)
+          return unless combined
+
+          current_version = version_from_string(dependency.version)
           candidate = replacement_version(parsed_dep, current_version) ||
                       audit_fix_best_version(parsed_dep, current_version) ||
                       combined
@@ -384,6 +386,13 @@ module Dependabot
         sig { returns(T.class_of(Dependabot::Version)) }
         def version_class
           dependency.version_class
+        end
+
+        sig { params(version: T.nilable(String)).returns(T.nilable(Gem::Version)) }
+        def version_from_string(version)
+          return unless version && version_class.correct?(version)
+
+          version_class.new(version)
         end
 
         # Security fixes must not be blocked by a min-release-age gate the user
