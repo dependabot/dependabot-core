@@ -9,6 +9,7 @@ require "dependabot/dependency"
 require "dependabot/dependency_requirement"
 require "dependabot/errors"
 require "dependabot/python/file_parser"
+require "dependabot/python/file_updater/requirement_file_updater"
 require "dependabot/python/name_normaliser"
 require "dependabot/python/requirement_parser"
 require "dependabot/python/requirement"
@@ -109,12 +110,7 @@ module Dependabot
       def updated_requirements
         return updated_git_requirements if git_dependency?
 
-        RequirementsUpdater.new(
-          requirements: dependency.requirements,
-          latest_resolvable_version: preferred_resolvable_version&.to_s,
-          update_strategy: requirements_update_strategy,
-          has_lockfile: !(pipfile_lock || poetry_lock).nil?
-        ).updated_requirements
+        requirements_at_version(dependency, preferred_resolvable_version&.to_s)
       end
 
       sig { override.returns(T::Boolean) }
@@ -132,6 +128,18 @@ module Dependabot
       end
 
       private
+
+      sig do
+        params(dep: Dependabot::Dependency, version: T.nilable(String)).returns(T::Array[Dependabot::DependencyRequirement])
+      end
+      def requirements_at_version(dep, version)
+        RequirementsUpdater.new(
+          requirements: dep.requirements,
+          latest_resolvable_version: version,
+          update_strategy: requirements_update_strategy,
+          has_lockfile: !(pipfile_lock || poetry_lock).nil?
+        ).updated_requirements
+      end
 
       sig { returns(T::Boolean) }
       def git_dependency?
@@ -193,13 +201,108 @@ module Dependabot
 
       sig { override.returns(T::Boolean) }
       def latest_version_resolvable_with_full_unlock?
-        # Full unlock checks aren't implemented for Python (yet)
-        false
+        coupled_pin_updates.any?
       end
 
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def updated_dependencies_after_full_unlock
-        raise NotImplementedError
+        coupled_pin_updates
+      end
+
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      def coupled_pin_updates
+        @coupled_pin_updates ||= T.let(resolve_coupled_pin_updates, T.nilable(T::Array[Dependabot::Dependency]))
+      end
+
+      sig { returns(T::Array[Dependabot::Dependency]) }
+      def resolve_coupled_pin_updates
+        return [] unless dependency.package_manager == "pip" && dependency_group && resolver_type == :requirements
+
+        peers = T.cast(options[:pip_constraint_peers], T.nilable(T::Array[Dependabot::Dependency]))
+        return [] unless peers
+
+        plan = pip_version_resolver.coupled_pins(security: vulnerable?)
+        return [] unless plan
+
+        candidate, (name, version) = plan
+        peer = peers.find { |dep| dep.name == name }
+        return [] unless peer && eligible_companion?(peer, version)
+
+        coupled_updates_for(candidate, peer, version)
+      end
+
+      sig { params(candidate: String, peer: Dependabot::Dependency, version: String).returns(T::Array[Dependabot::Dependency]) }
+      def coupled_updates_for(candidate, peer, version)
+        lead_update = pin_update(dependency, candidate)
+        companion_update = pin_update(peer, version)
+        return [] unless lead_update && companion_update
+
+        updates = [lead_update, companion_update]
+        return [] unless pip_version_resolver.compatible_coupled_updates?(updates, updated_pyprojects(updates))
+
+        companion_update.metadata[:pip_constraint_companion] = true
+        updates
+      end
+
+      sig { params(updates: T::Array[Dependabot::Dependency]).returns(T::Array[Dependabot::DependencyFile]) }
+      def updated_pyprojects(updates)
+        files = dependency_files.select { |file| File.basename(file.name) == "pyproject.toml" }
+        return [] if files.empty?
+
+        names = files.map(&:name)
+        projected = updates.map { |update| pyproject_update(update, names) }
+        FileUpdater::RequirementFileUpdater.new(
+          dependencies: projected,
+          dependency_files: files,
+          credentials: credentials
+        ).updated_dependency_files
+      end
+
+      sig { params(update: Dependabot::Dependency, files: T::Array[String]).returns(Dependabot::Dependency) }
+      def pyproject_update(update, files)
+        Dependabot::Dependency.new(
+          name: update.name,
+          requirements: update.requirements.select { |req| files.include?(req.file) },
+          previous_requirements: update.previous_requirements&.select { |req| files.include?(req.file) },
+          package_manager: update.package_manager
+        )
+      end
+
+      sig { params(peer: Dependabot::Dependency, version: String).returns(T::Boolean) }
+      def eligible_companion?(peer, version)
+        current = peer.numeric_version
+        return false unless current && Python::Version.new(version) > current
+
+        policy = T.cast(
+          options.fetch(:pip_constraint_peer_policy),
+          T.proc.params(peer: Dependabot::Dependency).returns([T::Array[String], T::Array[Dependabot::SecurityAdvisory]])
+        )
+        ignored, advisories = policy.call(peer)
+        PipVersionResolver.new(
+          dependency: peer,
+          dependency_files: dependency_files,
+          credentials: credentials,
+          ignored_versions: ignored,
+          security_advisories: advisories,
+          update_cooldown: @update_cooldown
+        ).eligible_pin_version?(version)
+      end
+
+      sig { params(dep: Dependabot::Dependency, version: String).returns(T.nilable(Dependabot::Dependency)) }
+      def pin_update(dep, version)
+        updated = requirements_at_version(dep, version)
+        return if updated == dep.requirements || updated.any? { |req| req.requirement == :unfixable }
+
+        Dependabot::Dependency.new(
+          name: dep.name,
+          version: version,
+          requirements: updated,
+          previous_version: dep.version,
+          previous_requirements: dep.requirements,
+          package_manager: dep.package_manager,
+          directory: dep.directory,
+          metadata: dep.metadata.dup
+        )
       end
 
       sig { returns(T.nilable(Gem::Version)) }
@@ -320,7 +423,8 @@ module Dependabot
             ignored_versions: ignored_versions,
             update_cooldown: @update_cooldown,
             raise_on_ignored: @raise_on_ignored,
-            security_advisories: security_advisories
+            security_advisories: security_advisories,
+            pin_metadata_cache: T.cast(options[:pip_pin_metadata_cache] || {}, PipVersionResolver::MetadataCache)
           ),
           T.nilable(PipVersionResolver)
         )

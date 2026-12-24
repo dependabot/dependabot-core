@@ -50,6 +50,13 @@ module Dependabot
         @specificity_calculator = T.let(PatternSpecificityCalculator.new, PatternSpecificityCalculator)
       end
 
+      sig { params(dep: Dependabot::Dependency, job: Dependabot::Job).returns(T::Boolean) }
+      def includes_update?(dep, job)
+        directory = job.source.directory || "."
+        group_contains_dependency?(dep, directory) && allowed_by_config?(dep, job) &&
+          !dependency_belongs_to_more_specific_group?(dep, directory)
+      end
+
       sig { params(changes_by_dir: T::Array[Dependabot::DependencyChange]).returns(Dependabot::DependencyChange) }
       def merge_per_directory!(changes_by_dir)
         return T.must(changes_by_dir.first) if changes_by_dir.length == 1
@@ -285,7 +292,11 @@ module Dependabot
         ignore_conditions = job.ignore_conditions_for(dep)
         return false if ignore_conditions.any?(Dependabot::Config::IgnoreCondition::ALL_VERSIONS)
 
-        job.allowed_update?(dep, check_previous_version: true)
+        if dep.package_manager == "pip" && dep.metadata_boolean(:pip_constraint_companion)
+          job.allowed_update?(dep, check_previous_version: true, security_companion: true)
+        else
+          job.allowed_update?(dep, check_previous_version: true)
+        end
       end
 
       sig { params(dep_name: String, pattern: String).returns(T::Boolean) }
