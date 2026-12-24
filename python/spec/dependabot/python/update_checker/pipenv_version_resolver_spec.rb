@@ -437,6 +437,65 @@ RSpec.describe Dependabot::Python::UpdateChecker::PipenvVersionResolver do
       end
     end
 
+    context "when Pipenv fails to run" do
+      let(:error_message) { "" }
+      let(:pipenv_runner) { instance_double(Dependabot::Python::PipenvRunner) }
+      let(:language_version_manager) do
+        instance_double(
+          Dependabot::Python::LanguageVersionManager,
+          install_required_python: nil,
+          python_major_minor: "3.13"
+        )
+      end
+      let(:pipenv_error) do
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: error_message, error_context: {})
+      end
+
+      before do
+        allow(Dependabot::Python::PipenvRunner).to receive(:new).and_return(pipenv_runner)
+        allow(Dependabot::Python::LanguageVersionManager).to receive(:new).and_return(language_version_manager)
+        allow(pipenv_runner).to receive(:run_upgrade_and_fetch_version).and_raise(pipenv_error)
+        allow(pipenv_runner).to receive(:run_upgrade).and_raise(pipenv_error)
+      end
+
+      context "with a local file dependency that doesn't exist" do
+        let(:error_message) do
+          <<~ERROR
+            pipenv.patched.pip._internal.exceptions.InstallationError: Invalid requirement: '/opt/example/local_package': Expected package name at the start of dependency specifier
+                /opt/example/local_package
+                ^
+            Hint: It looks like a path. File '/opt/example/local_package' does not exist.
+            ERROR: Failed to lock Pipfile.lock!
+          ERROR
+        end
+
+        it "raises a PathDependenciesNotReachable error" do
+          expect { latest_resolvable_version }
+            .to raise_error(Dependabot::PathDependenciesNotReachable) do |error|
+              expect(error.dependencies).to eq(["/opt/example/local_package"])
+            end
+        end
+      end
+
+      context "with a dependency whose metadata can't be prepared" do
+        let(:error_message) do
+          <<~ERROR
+            INFO:pipenv.patched.pip._internal.operations.prepare:Collecting pyogrio==0.10.0 (from -r /tmp/pipenv-requirements/pipenv-constraints.txt (line 43))
+            INFO:pipenv.patched.pip._internal.cli.spinners:Preparing metadata (pyproject.toml): finished with status 'error'
+            ERROR:pip.subprocessor:Preparing metadata (pyproject.toml) exited with 1
+            pipenv.exceptions.ResolutionFailure: ERROR: metadata generation failed
+          ERROR
+        end
+
+        it "raises a DependencyFileNotResolvable error naming the dependency" do
+          expect { latest_resolvable_version }
+            .to raise_error(Dependabot::DependencyFileNotResolvable) do |error|
+              expect(error.message).to include('Pipenv failed to install "pyogrio==0.10.0"')
+            end
+        end
+      end
+    end
+
     context "with a python library setup as an editable dependency that needs extra files" do
       let(:project_name) { "pipenv/editable-package" }
       let(:repo_contents_path) { build_tmp_repo(project_name, path: "projects") }
