@@ -81,6 +81,16 @@ RSpec.describe Dependabot::PullRequestCreator::PrNamePrefixer do
 
     it { is_expected.to be false }
 
+    context "when lowercase commit subjects have capitalized co-author trailers" do
+      before do
+        message = "feat: add a widget\n\nCo-authored-by: Example Author <author@example.com>"
+        stub_request(:get, watched_repo_url + "/commits?per_page=100")
+          .to_return(status: 200, body: JSON.dump([{ commit: { message: message } }]), headers: json_header)
+      end
+
+      it { is_expected.to be false }
+    end
+
     context "when last dependabot commit used fix(deps) with lowercase" do
       before do
         stub_request(:get, watched_repo_url + "/commits?per_page=100")
