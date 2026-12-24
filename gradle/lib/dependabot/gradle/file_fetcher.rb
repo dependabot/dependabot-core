@@ -66,7 +66,7 @@ module Dependabot
 
       sig { override.returns(T::Array[DependencyFile]) }
       def fetch_files
-        fetched_files = all_buildfiles_in_build(".")
+        fetched_files = all_buildfiles_in_build(".").uniq
 
         # Filter excluded files from final collection
         filtered_files = fetched_files.reject do |file|
@@ -80,6 +80,7 @@ module Dependabot
 
       # Builds can include themselves or each other (e.g. `includeBuild(".")` or a child build
       # that includes its parent with `includeBuild("..")`), so each build is only visited once.
+      # The returned array may have duplicates.
       sig { params(root_dir: String, visited: T::Set[String]).returns(T::Array[DependencyFile]) }
       def all_buildfiles_in_build(root_dir, visited = Set.new)
         return [] unless visited.add?(root_dir)
@@ -87,10 +88,11 @@ module Dependabot
         files = [buildfile(root_dir), settings_file(root_dir), *version_catalog_files(root_dir), lockfile(root_dir),
                  properties_file(root_dir)]
                 .compact
+        visited_scripts = Set.new
+        files += dependency_script_plugins(root_dir, root_dir, files, visited_scripts)
         files += wrapper_files(root_dir)
-        files += subproject_buildfiles(root_dir)
+        files += subproject_buildfiles(root_dir, visited_scripts)
         files += subproject_lockfiles(root_dir)
-        files += dependency_script_plugins(root_dir)
         files += convention_plugin_source_files(files, root_dir)
 
         files + included_builds(root_dir)
@@ -204,8 +206,8 @@ module Dependabot
         end
       end
 
-      sig { params(root_dir: String).returns(T::Array[DependencyFile]) }
-      def subproject_buildfiles(root_dir)
+      sig { params(root_dir: String, visited_scripts: T::Set[String]).returns(T::Array[DependencyFile]) }
+      def subproject_buildfiles(root_dir, visited_scripts)
         return [] unless settings_file(root_dir)
 
         subproject_paths =
@@ -214,33 +216,37 @@ module Dependabot
           .subproject_paths
 
         subproject_paths.filter_map do |path|
-          if @buildfile_name
-            buildfile_path = File.join(root_dir, path, @buildfile_name)
+          subproject_dir = File.join(root_dir, path)
 
-            # Skip excluded subproject buildfiles
-            next nil if Dependabot::FileFiltering.should_exclude_path?(
-              buildfile_path,
-              "subproject buildfile in subproject '#{path}'",
-              @exclude_paths
-            )
+          file =
+            if @buildfile_name
+              buildfile_path = File.join(subproject_dir, @buildfile_name)
 
-            fetch_file_from_host(buildfile_path)
-          else
-            subproject_dir = File.join(root_dir, path)
+              # Skip excluded subproject buildfiles
+              next nil if Dependabot::FileFiltering.should_exclude_path?(
+                buildfile_path,
+                "subproject buildfile in subproject '#{path}'",
+                @exclude_paths
+              )
 
-            # Skip excluded subproject directories
-            next nil if Dependabot::FileFiltering.should_exclude_path?(
-              subproject_dir,
-              "subproject directory for subproject '#{path}'",
-              @exclude_paths
-            )
+              fetch_file_from_host(buildfile_path)
+            else
+              # Skip excluded subproject directories
+              next nil if Dependabot::FileFiltering.should_exclude_path?(
+                subproject_dir,
+                "subproject directory for subproject '#{path}'",
+                @exclude_paths
+              )
 
-            buildfile(subproject_dir)
-          end
+              buildfile(subproject_dir)
+            end
+
+          files = [file].compact
+          files + dependency_script_plugins(root_dir, subproject_dir, files, visited_scripts)
         rescue Dependabot::DependencyFileNotFound
           # Gradle itself doesn't worry about missing subprojects, so we don't
           nil
-        end
+        end.flatten
       end
 
       sig { params(dir: String).returns(T::Array[DependencyFile]) }
@@ -286,37 +292,72 @@ module Dependabot
         nil
       end
 
-      # rubocop:disable Metrics/PerceivedComplexity
-      sig { params(root_dir: String).returns(T::Array[DependencyFile]) }
-      def dependency_script_plugins(root_dir)
-        return [] unless buildfile(root_dir)
-
-        dependency_plugin_paths =
-          FileParser.find_include_names(buildfile(root_dir))
-                    .reject { |path| path.include?("://") }
-                    .reject { |path| !path.include?("/") && path.split(".").count > 2 }
-                    .select { |filename| filename.include?("dependencies") }
-                    .map { |path| path.gsub("$rootDir", ".") }
-                    .map { |path| File.join(root_dir, path) }
-                    .uniq
-
-        dependency_plugin_paths.filter_map do |path|
-          # Skip excluded dependency script plugins
-          next nil if Dependabot::FileFiltering.should_exclude_path?(
-            path,
-            "dependency script plugin",
-            @exclude_paths
-          )
-
-          fetch_file_from_host(path)
-        rescue Dependabot::DependencyFileNotFound
-          next nil if file_exists_in_submodule?(path)
-          next nil if path.include?("${")
-
-          raise
-        end
+      sig do
+        params(
+          file: T.nilable(Dependabot::DependencyFile),
+          root_dir: String,
+          project_dir: String
+        ).returns(T::Array[String])
       end
-      # rubocop:enable Metrics/PerceivedComplexity
+      def parse_include_names(file, root_dir, project_dir)
+        FileParser
+          .find_include_names(file)
+          .reject { |path| path.include?("://") }
+          .map do |path|
+            resolved_path =
+              if path.include?("$rootDir")
+                path.gsub("$rootDir", root_dir)
+              elsif path.include?("$projectDir")
+                path.gsub("$projectDir", project_dir)
+              else
+                Pathname.new(project_dir).join(path).to_s
+              end
+
+            Pathname.new(resolved_path).cleanpath.to_s
+          end
+      end
+
+      sig { params(path: String).returns(T.nilable(Dependabot::DependencyFile)) }
+      def fetch_dependency(path)
+        # Skip excluded dependency script plugins
+        return if Dependabot::FileFiltering.should_exclude_path?(
+          path,
+          "dependency script plugin",
+          @exclude_paths
+        )
+
+        fetch_file_from_host(path)
+      rescue Dependabot::DependencyFileNotFound
+        return if file_exists_in_submodule?(path)
+        return if path.include?("${")
+
+        raise
+      end
+
+      sig do
+        params(
+          root_dir: String,
+          project_dir: String,
+          files: T::Array[DependencyFile],
+          visited: T::Set[String]
+        ).returns(T::Array[DependencyFile])
+      end
+      def dependency_script_plugins(root_dir, project_dir, files, visited)
+        dependency_plugin_files =
+          files.select { |file| file.name.end_with?(".gradle", ".gradle.kts") }
+               .flat_map { |file| parse_include_names(file, root_dir, project_dir) }
+               .uniq
+               .reject { |path| visited.include?(path) }
+               .reject { |path| path == ".." || path.start_with?("../") }
+               .filter_map do |path|
+                 visited.add(path)
+                 fetch_dependency(path)
+               end
+
+        return dependency_plugin_files if dependency_plugin_files.empty?
+
+        dependency_plugin_files + dependency_script_plugins(root_dir, project_dir, dependency_plugin_files, visited)
+      end
 
       sig { params(path: T.any(Pathname, String)).returns(T::Boolean) }
       def file_exists_in_submodule?(path)
