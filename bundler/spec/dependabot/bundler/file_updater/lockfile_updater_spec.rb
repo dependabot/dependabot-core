@@ -499,7 +499,7 @@ RSpec.describe Dependabot::Bundler::FileUpdater::LockfileUpdater do
     end
     let(:dependency) do
       Dependabot::Dependency.new(
-        name: "ibandit",
+        name: "dummy-pkg-c",
         version: "1.1.0",
         previous_version: "1.0.0",
         requirements: [{ file: "Gemfile", requirement: ">= 0", groups: [:default], source: nil }],
@@ -509,7 +509,7 @@ RSpec.describe Dependabot::Bundler::FileUpdater::LockfileUpdater do
     end
     let(:files) { bundler_project_dependency_files("conservative_update") }
     let(:generated_lockfile) do
-      files.find { |f| f.name == "Gemfile.lock" }.content.sub("ibandit (1.0.0)", "ibandit (1.1.0)")
+      files.find { |f| f.name == "Gemfile.lock" }.content.sub("dummy-pkg-c (1.0.0)", "dummy-pkg-c (1.1.0)")
     end
 
     before do

@@ -33,16 +33,16 @@ RSpec.describe Functions::LockfileUpdater do
     end
 
     context "when updating a gem whose sub-dependencies have newer versions" do
-      let(:dependency_name) { "ibandit" }
+      let(:dependency_name) { "dummy-pkg-c" }
       let(:dependency_version) { "1.1.0" }
 
       context "without conservative updates" do
         let(:conservative) { false }
 
         it "updates the gem and its sub-dependencies" do
-          expect(updated_lockfile).to include("ibandit (1.1.0)")
-          expect(updated_lockfile).to include("i18n (1.8.3)")
-          expect(updated_lockfile).to include("concurrent-ruby (1.1.6)")
+          expect(updated_lockfile).to include("dummy-pkg-c (1.1.0)")
+          expect(updated_lockfile).to include("dummy-pkg-d (1.1.0)")
+          expect(updated_lockfile).to include("dummy-pkg-e (1.1.0)")
         end
       end
 
@@ -50,9 +50,9 @@ RSpec.describe Functions::LockfileUpdater do
         let(:conservative) { true }
 
         it "updates the gem and keeps its sub-dependencies at the locked versions" do
-          expect(updated_lockfile).to include("ibandit (1.1.0)")
-          expect(updated_lockfile).to include("i18n (1.5.1)")
-          expect(updated_lockfile).to include("concurrent-ruby (1.1.5)")
+          expect(updated_lockfile).to include("dummy-pkg-c (1.1.0)")
+          expect(updated_lockfile).to include("dummy-pkg-d (1.0.0)")
+          expect(updated_lockfile).to include("dummy-pkg-e (1.0.0)")
         end
 
         it "leaves unrelated gems untouched" do
@@ -64,12 +64,12 @@ RSpec.describe Functions::LockfileUpdater do
 
     context "when explicitly updating an indirect dependency with conservative updates" do
       let(:conservative) { true }
-      let(:dependencies) { [{ "name" => "i18n", "version" => "1.8.3", "requirements" => [] }] }
+      let(:dependencies) { [{ "name" => "dummy-pkg-d", "version" => "1.1.0", "requirements" => [] }] }
 
       it "updates the target but keeps its parent and sub-dependency locked" do
-        expect(updated_lockfile).to include("i18n (1.8.3)")
-        expect(updated_lockfile).to include("ibandit (1.0.0)")
-        expect(updated_lockfile).to include("concurrent-ruby (1.1.5)")
+        expect(updated_lockfile).to include("dummy-pkg-d (1.1.0)")
+        expect(updated_lockfile).to include("dummy-pkg-c (1.0.0)")
+        expect(updated_lockfile).to include("dummy-pkg-e (1.0.0)")
       end
     end
 
@@ -83,7 +83,7 @@ RSpec.describe Functions::LockfileUpdater do
         it "still moves the sub-dependency" do
           expect(updated_lockfile).to include("dummy-pkg-b (1.1.0)")
           expect(updated_lockfile).to include("dummy-pkg-a (2.0.0)")
-          expect(updated_lockfile).to include("i18n (1.5.1)")
+          expect(updated_lockfile).to include("dummy-pkg-d (1.0.0)")
         end
       end
     end

@@ -3,4 +3,4 @@
 source "https://rubygems.org"
 
 gem "dummy-pkg-b"
-gem "ibandit"
+gem "dummy-pkg-c"
