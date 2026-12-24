@@ -1,0 +1,4 @@
+#!/bin/sh
+# Run npm with the image's Node rather than whichever project Node is first on PATH; the project Node stays on PATH
+# for the lifecycle scripts npm spawns.
+exec /usr/bin/node /usr/lib/node_modules/npm/bin/npm-cli.js "$@"
