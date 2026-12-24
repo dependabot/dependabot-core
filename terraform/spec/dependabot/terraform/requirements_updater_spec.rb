@@ -210,6 +210,36 @@ RSpec.describe Dependabot::Terraform::RequirementsUpdater do
           its([:requirement]) { is_expected.to eq(">= 0.2.1, < 1.5, <= 1.4.0") }
         end
       end
+
+      context "when a ~> requirement is combined with an upper bound" do
+        context "when satisfied" do
+          let(:requirement) { "~> 5.4, < 5.25.0" }
+          let(:latest_version) { "5.24.1" }
+
+          it { is_expected.to eq(requirements.first) }
+        end
+
+        context "when only the upper bound is not satisfied" do
+          let(:requirement) { "~> 5.4, < 5.25.0" }
+          let(:latest_version) { "5.29.0" }
+
+          its([:requirement]) { is_expected.to eq("~> 5.4, < 5.29.1") }
+        end
+
+        context "when neither bound is satisfied" do
+          let(:requirement) { "~> 5.4.0, < 5.25.0" }
+          let(:latest_version) { "5.29.0" }
+
+          its([:requirement]) { is_expected.to eq("~> 5.29.0, < 5.29.1") }
+        end
+
+        context "when the upper bound comes first" do
+          let(:requirement) { "< 5.25.0, ~> 5.4.0" }
+          let(:latest_version) { "5.29.0" }
+
+          its([:requirement]) { is_expected.to eq("< 5.29.1, ~> 5.29.0") }
+        end
+      end
     end
 
     context "when dealing with a git requirement" do
