@@ -540,6 +540,36 @@ module Dependabot
         (env || {}).merge("PATH" => path, "DEPENDABOT_PROJECT_NODE" => File.join(directory, "node"))
       end
 
+      # The image's npm only supports recent Node.js releases. Use the project Node.js for npm only when that npm
+      # supports it, otherwise run npm with the image's default Node.js.
+      sig { params(env: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
+      def self.npm_node_env(env = nil)
+        project_env = node_env(env)
+        return project_env if project_env == env
+        return project_env if npm_supports_node?(T.must(project_env))
+
+        Dependabot.logger.info("The installed npm does not support the project Node.js, using the default Node.js")
+        env
+      end
+
+      sig { params(project_env: T::Hash[String, String]).returns(T::Boolean) }
+      def self.npm_supports_node?(project_env)
+        key = project_env.fetch("DEPENDABOT_PROJECT_NODE")
+        @npm_supports_node ||= T.let({}, T.nilable(T::Hash[String, T::Boolean]))
+        @npm_supports_node.fetch(key) do
+          output = Dependabot::SharedHelpers.run_shell_command(
+            "#{NpmPackageManager::NAME} -v",
+            fingerprint: "#{NpmPackageManager::NAME} -v",
+            env: project_env
+          )
+          @npm_supports_node[key] = !output.match?(/npm v\S+ does not support Node\.js/)
+        end
+      rescue StandardError => e
+        Dependabot.logger.warn("Could not check npm support for the project Node.js: #{e.message}")
+        true
+      end
+      private_class_method :npm_supports_node?
+
       sig { returns(T.nilable(NodeVersionManager)) }
       def self.node_version_manager
         return unless ENV.key?("NVM_DIR")
@@ -842,7 +872,7 @@ module Dependabot
               "#{NpmPackageManager::NAME} #{command}",
               fingerprint: "#{NpmPackageManager::NAME} #{fingerprint || command}",
               output_observer: ->(output) { command_observer(output) },
-              env: node_env(env)
+              env: npm_node_env(env)
             )
           end
         end
