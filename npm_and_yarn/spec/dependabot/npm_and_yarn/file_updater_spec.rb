@@ -292,6 +292,66 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater do
       end
     end
 
+    context "when another update in the group already moved the dependency to its new version" do
+      let(:files) { project_dependency_files(project_name) }
+      let(:repo_contents_path) { build_tmp_repo(project_name, path: "projects") }
+      let(:dependency_name) { "etag" }
+      let(:version) { locked_version }
+      let(:previous_version) { "1.0.0" }
+      let(:locked_version) { "1.8.1" }
+      let(:previous_requirements) do
+        [{ file: "package.json", requirement: "^1.0.0", groups: ["devDependencies"], source: nil }]
+      end
+      let(:requirements) do
+        [{ file: "package.json", requirement: "^#{locked_version}", groups: ["devDependencies"], source: nil }]
+      end
+      let(:updated_lockfile) { updated_files.find { |file| file.name == lockfile_name } }
+
+      shared_examples "bumps the range to the locked version" do
+        it "updates the manifest and lockfile ranges without changing the locked version" do
+          expect(JSON.parse(updated_package_json.content).dig("devDependencies", "etag")).to eq("^#{locked_version}")
+          expect(updated_lockfile.content).to match(expected_lockfile_entry)
+        end
+      end
+
+      context "with npm" do
+        let(:project_name) { "npm8/simple" }
+        let(:lockfile_name) { "package-lock.json" }
+
+        it "updates the manifest and lockfile ranges without changing the locked version" do
+          lockfile = JSON.parse(updated_lockfile.content)
+          expect(JSON.parse(updated_package_json.content).dig("devDependencies", "etag")).to eq("^1.8.1")
+          expect(lockfile.dig("packages", "", "devDependencies", "etag")).to eq("^1.8.1")
+          expect(lockfile.dig("packages", "node_modules/etag", "version")).to eq("1.8.1")
+        end
+      end
+
+      context "with pnpm" do
+        let(:project_name) { "pnpm/simple" }
+        let(:lockfile_name) { "pnpm-lock.yaml" }
+        let(:expected_lockfile_entry) { /etag:\n\s+specifier: \^1\.8\.1\n\s+version: 1\.8\.1/ }
+
+        it_behaves_like "bumps the range to the locked version"
+      end
+
+      context "with yarn" do
+        let(:project_name) { "yarn/simple" }
+        let(:lockfile_name) { "yarn.lock" }
+        let(:locked_version) { "1.7.0" }
+        let(:expected_lockfile_entry) { /^etag@\^1\.7\.0:\n\s+version "1\.7\.0"/ }
+
+        it_behaves_like "bumps the range to the locked version"
+      end
+
+      context "with yarn berry" do
+        let(:project_name) { "yarn_berry/simple" }
+        let(:lockfile_name) { "yarn.lock" }
+        let(:expected_lockfile_entry) { /^"etag@npm:\^1\.8\.1":\n\s+version: 1\.8\.1/ }
+
+        it_behaves_like "bumps the range to the locked version"
+      end
+    end
+
     context "with diverged lockfiles" do
       context "when updating a sub-dependency" do
         let(:dependency_name) { "stringstream" }
