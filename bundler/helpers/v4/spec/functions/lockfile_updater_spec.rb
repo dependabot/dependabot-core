@@ -62,6 +62,17 @@ RSpec.describe Functions::LockfileUpdater do
       end
     end
 
+    context "when explicitly updating an indirect dependency with conservative updates" do
+      let(:conservative) { true }
+      let(:dependencies) { [{ "name" => "i18n", "version" => "1.8.3", "requirements" => [] }] }
+
+      it "updates the target but keeps its parent and sub-dependency locked" do
+        expect(updated_lockfile).to include("i18n (1.8.3)")
+        expect(updated_lockfile).to include("ibandit (1.0.0)")
+        expect(updated_lockfile).to include("concurrent-ruby (1.1.5)")
+      end
+    end
+
     context "when the new version needs a newer sub-dependency" do
       let(:dependency_name) { "dummy-pkg-b" }
       let(:dependency_version) { "1.1.0" }
