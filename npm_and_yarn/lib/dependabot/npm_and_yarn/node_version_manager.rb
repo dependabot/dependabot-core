@@ -41,6 +41,10 @@ module Dependabot
       sig { params(file: DependencyFile).returns(String) }
       def self.version_file_requirement(file)
         content = T.must(file.content)
+        unless content.dup.force_encoding("UTF-8").valid_encoding?
+          raise MisconfiguredTooling.new("Node.js", "#{file.name} is not valid UTF-8")
+        end
+
         if file.name == ".nvmrc"
           lines = content.lines.map { |line| line.sub(/#.*/, "").strip }
                          .reject { |line| line.empty? || line.match?(/\A[a-zA-Z_][a-zA-Z0-9_]*\s*=/) }
