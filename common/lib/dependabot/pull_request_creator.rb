@@ -153,6 +153,9 @@ module Dependabot
     sig { returns(T.nilable(Encoding)) }
     attr_reader :pr_message_encoding
 
+    sig { returns(T.nilable(String)) }
+    attr_reader :pull_request_description
+
     sig do # rubocop:disable Metrics/BlockLength
       params(
         source: Dependabot::Source,
@@ -187,7 +190,8 @@ module Dependabot
         ),
         dependency_group: T.nilable(Dependabot::DependencyGroup),
         pr_message_max_length: T.nilable(Integer),
-        pr_message_encoding: T.nilable(Encoding)
+        pr_message_encoding: T.nilable(Encoding),
+        pull_request_description: T.nilable(String)
       )
         .void
     end
@@ -222,7 +226,8 @@ module Dependabot
       message: nil,
       dependency_group: nil,
       pr_message_max_length: nil,
-      pr_message_encoding: nil
+      pr_message_encoding: nil,
+      pull_request_description: nil
     )
       @dependencies               = dependencies
       @source                     = source
@@ -255,6 +260,7 @@ module Dependabot
       @dependency_group           = dependency_group
       @pr_message_max_length      = pr_message_max_length
       @pr_message_encoding        = pr_message_encoding
+      @pull_request_description   = pull_request_description
 
       check_dependencies_have_previous_version
     end
@@ -423,7 +429,8 @@ module Dependabot
         github_redirection_service: github_redirection_service,
         dependency_group: dependency_group,
         pr_message_max_length: pr_message_max_length,
-        pr_message_encoding: pr_message_encoding
+        pr_message_encoding: pr_message_encoding,
+        pull_request_description: pull_request_description
       )
     end
 

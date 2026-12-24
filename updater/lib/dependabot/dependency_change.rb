@@ -103,7 +103,8 @@ module Dependabot
             "updated-at" => ic.updated_at
           }.compact
         end,
-        notices: notices
+        notices: notices,
+        pull_request_description: job.update_config.pull_request_description
       ).message
 
       @pr_message = message
