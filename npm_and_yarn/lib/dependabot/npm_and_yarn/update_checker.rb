@@ -193,7 +193,7 @@ module Dependabot
             requirements: dependency.requirements,
             updated_source: updated_source,
             latest_resolvable_version: resolvable_version,
-            update_strategy: T.must(requirements_update_strategy)
+            update_strategy: update_strategy_for(dependency)
           ).updated_requirements
       end
 
@@ -388,6 +388,17 @@ module Dependabot
         top_level_dependencies.to_h { |dep| [dep.name, dep] }
       end
 
+      # A minor floor relies on the lockfile to record the patch, and would still admit the vulnerable version after a
+      # security fix, so without a lockfile or for a vulnerable dependency the floor is raised to the exact version.
+      sig { params(dep: Dependabot::Dependency).returns(Dependabot::RequirementsUpdateStrategy) }
+      def update_strategy_for(dep)
+        strategy = T.must(requirements_update_strategy)
+        return strategy unless strategy == RequirementsUpdateStrategy::BumpVersionsMinorFloor
+        return strategy if dep.version && !vulnerable?
+
+        RequirementsUpdateStrategy::BumpVersions
+      end
+
       sig do
         params(
           dependency: Dependabot::Dependency,
@@ -407,7 +418,7 @@ module Dependabot
             requirements: dependency.requirements,
             updated_source: dependency == self.dependency ? updated_source : original_source(dependency),
             latest_resolvable_version: new_version,
-            update_strategy: T.must(requirements_update_strategy)
+            update_strategy: update_strategy_for(dependency)
           ).updated_requirements,
           previous_version: previous_version&.to_s,
           previous_requirements: dependency.requirements,
