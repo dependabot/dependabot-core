@@ -1082,6 +1082,18 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::NpmLockfileUpdater do
       end
     end
 
+    context "with an invalid npm authentication configuration error from npm 9" do
+      let(:response) do
+        "npm ERR! code ERR_INVALID_AUTH
+        npm ERR! Invalid auth configuration found: `username` must be renamed to " \
+          "`//registry.npmjs.org/:username` in project config"
+      end
+
+      it "raises a PrivateSourceAuthenticationFailure error" do
+        expect { updated_npm_lock }.to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
+      end
+    end
+
     context "with an EALLOWGIT error" do
       let(:response) do
         "npm error code EALLOWGIT\nFetching packages of type \"git\" have been disabled"

@@ -866,7 +866,8 @@ module Dependabot
       sig { params(output: String).returns(T::Hash[Symbol, T.any(T::Boolean, String)]) }
       def self.command_observer(output)
         # Observe the output for specific error
-        return {} unless output.include?("npm ERR! ERESOLVE")
+        # npm 10.6 and later log errors as npm error instead of npm ERR!
+        return {} unless output.match?(/npm (?:ERR!|error) ERESOLVE/)
 
         {
           gracefully_stop: true,
