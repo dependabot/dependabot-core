@@ -55,6 +55,14 @@ module Dependabot
           @package_details ||= package_details_fetcher.fetch
         end
 
+        # Whether `version` is listed for this dependency and its jar is published.
+        sig { params(version: Dependabot::Version).returns(T::Boolean) }
+        def version_published?(version)
+          return false unless releases.any? { |release| release.version == version }
+
+          released?(version)
+        end
+
         private
 
         sig { override.params(version: Dependabot::Version).returns(T::Boolean) }

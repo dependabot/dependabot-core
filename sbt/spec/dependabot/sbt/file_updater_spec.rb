@@ -241,6 +241,42 @@ RSpec.describe Dependabot::Sbt::FileUpdater do
       end
     end
 
+    context "with a val shared by several dependencies" do
+      let(:buildfile_fixture_name) { "shared_val_build.sbt" }
+      let(:shared_metadata) do
+        { property_name: "zioVersion", property_source: "build.sbt", packaging_type: "cross-versioned" }
+      end
+      let(:dependencies) do
+        %w(zio zio-test zio-test-sbt).map do |artifact|
+          Dependabot::Dependency.new(
+            name: "dev.zio:#{artifact}_2.13",
+            version: "2.1.2",
+            requirements: [{
+              file: "build.sbt", requirement: "2.1.2", groups: [], source: nil, metadata: shared_metadata
+            }],
+            previous_requirements: [{
+              file: "build.sbt", requirement: "2.1.0", groups: [], source: nil, metadata: shared_metadata
+            }],
+            previous_version: "2.1.0",
+            package_manager: "sbt"
+          )
+        end
+      end
+
+      it "updates the val declaration once" do
+        updated_content = updated_files.first.content
+        expect(updated_content).to include('val zioVersion = "2.1.2"')
+        expect(updated_content).not_to include("2.1.0")
+      end
+
+      it "does not change the dependency lines referencing the val" do
+        updated_content = updated_files.first.content
+        expect(updated_content).to include('"dev.zio" %% "zio"          % zioVersion,')
+        expect(updated_content).to include('"dev.zio" %% "zio-test"     % zioVersion % Test,')
+        expect(updated_content).to include('"dev.zio" %% "zio-test-sbt" % zioVersion % Test')
+      end
+    end
+
     context "with a val defined in a Scala file" do
       let(:buildfile_fixture_name) { "scala_file_vals_build.sbt" }
       let(:scala_file) do
