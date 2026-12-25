@@ -1451,6 +1451,22 @@ RSpec.describe Dependabot::Cargo::FileFetcher do
       end
     end
 
+    context "when a workspace path in the root directory has a prefix before the '*'" do
+      it "lists the root directory and matches the prefix" do
+        allow(file_fetcher_instance).to receive(:repo_contents)
+          .with(dir: "", raise_errors: false)
+          .and_return([
+            Data.define(:type, :path).new("dir", "ratatui-core"),
+            Data.define(:type, :path).new("dir", "ratatui-proptest"),
+            Data.define(:type, :path).new("dir", "xtask"),
+            Data.define(:type, :path).new("file", "ratatui-notes.md")
+          ])
+
+        result = file_fetcher_instance.send(:expand_workspaces, "ratatui-*")
+        expect(result).to contain_exactly("ratatui-core", "ratatui-proptest")
+      end
+    end
+
     context "when workspace path contains multiple wildcards" do
       it "handles multiple wildcards correctly" do
         allow(file_fetcher_instance).to receive(:repo_contents)
