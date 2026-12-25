@@ -8,7 +8,6 @@ module.exports = [
     languageOptions: {
       globals: {
         ...globals.node,
-        ...globals.jest,
       },
       ecmaVersion: "latest",
     },
