@@ -1045,6 +1045,43 @@ RSpec.describe Dependabot::Cargo::FileFetcher do
         end
       end
     end
+
+    context "when a glob in the root directory has a prefix before the '*'" do
+      let(:parent_fixture) do
+        fixture("github", "contents_cargo_manifest_workspace_root_prefix_glob.json")
+      end
+      let(:child_fixture) do
+        fixture("github", "contents_cargo_manifest.json")
+      end
+
+      before do
+        stub_request(:get, url + "?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(
+            status: 200,
+            body: fixture("github", "contents_cargo_root_packages.json"),
+            headers: json_header
+          )
+        stub_request(:get, url + "sub_?ref=sha")
+          .with(headers: { "Authorization" => "token token" })
+          .to_return(status: 404, headers: json_header)
+        %w(sub_crate sub_crate2).each do |member|
+          stub_request(:get, url + "#{member}/Cargo.toml?ref=sha")
+            .with(headers: { "Authorization" => "token token" })
+            .to_return(status: 200, body: child_fixture, headers: json_header)
+        end
+      end
+
+      it "fetches matching members that are not path dependencies" do
+        expect(file_fetcher_instance.files.map(&:name))
+          .to match_array(
+            %w(Cargo.toml
+               .cargo/config.toml
+               sub_crate/Cargo.toml
+               sub_crate2/Cargo.toml)
+          )
+      end
+    end
   end
 
   context "with another workspace that uses excluded dependency" do
