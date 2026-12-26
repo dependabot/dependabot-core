@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "dependabot/bun"
 require "dependabot/bun/requirement"
 require "dependabot/bun/update_checker"
 require "dependabot/security_advisory"

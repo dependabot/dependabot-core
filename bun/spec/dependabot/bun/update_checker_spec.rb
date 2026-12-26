@@ -7,6 +7,7 @@ require "spec_helper"
 
 require "dependabot/dependency_file"
 require "dependabot/dependency"
+require "dependabot/bun"
 require "dependabot/bun/metadata_finder"
 require "dependabot/bun/update_checker"
 require "dependabot/requirements_update_strategy"
