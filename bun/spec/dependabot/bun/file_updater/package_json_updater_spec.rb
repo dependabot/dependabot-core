@@ -285,5 +285,110 @@ RSpec.describe Dependabot::Bun::FileUpdater::PackageJsonUpdater do
         end
       end
     end
+
+    context "with overrides" do
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: version,
+          previous_version: previous_version,
+          package_manager: "bun",
+          requirements: requirements,
+          previous_requirements: previous_requirements,
+          metadata: metadata
+        )
+      end
+      let(:requirements) { [] }
+      let(:previous_requirements) { [] }
+      let(:metadata) { {} }
+      let(:content) { JSON.pretty_generate(manifest) }
+      let(:manifest) { { overrides: { "is-number" => override } } }
+      let(:override) { "6.0.0" }
+
+      {
+        "6.0.0" => "7.0.0", "^6.0.0" => "^7.0.0", "~6.0" => "~7.0", ">=6.0.0" => ">=6.0.0", "5.0.0" => "5.0.0",
+        "latest" => "latest", "$is-number" => "$is-number", "npm:is-number@6.0.0" => "npm:is-number@6.0.0",
+        "*" => "*", "<8" => "<8", "6.0.0 - 6.0.0" => "6.0.0 - 6.0.0", { "." => "6.0.0" } => { "." => "6.0.0" }
+      }.each do |from, to|
+        context "when one is #{from}" do
+          let(:override) { from }
+
+          it "changes it to #{to}" do
+            expect(JSON.parse(updated_content)).to eq("overrides" => { "is-number" => to })
+          end
+        end
+      end
+
+      context "when the package is also declared" do
+        let(:requirements) { [{ file: "package.json", requirement: "^7.0.0", groups: ["dependencies"], source: nil }] }
+        let(:previous_requirements) do
+          [{ file: "package.json", requirement: "^6.0.0", groups: ["dependencies"], source: nil }]
+        end
+        let(:manifest) { { dependencies: { "is-number" => "^6.0.0" }, overrides: { "is-number" => override } } }
+
+        it "updates both" do
+          expect(JSON.parse(updated_content))
+            .to eq("dependencies" => { "is-number" => "^7.0.0" }, "overrides" => { "is-number" => "7.0.0" })
+        end
+
+        context "with an override that repeats its requirement" do
+          let(:requirements) do
+            [{ file: "package.json", requirement: "^6.0.1", groups: ["dependencies"], source: nil }]
+          end
+          let(:version) { "6.0.1" }
+          let(:override) { "^6.0.0" }
+
+          it "keeps them in step" do
+            expect(JSON.parse(updated_content))
+              .to eq("dependencies" => { "is-number" => "^6.0.1" }, "overrides" => { "is-number" => "^6.0.1" })
+          end
+        end
+
+        context "when only the lockfile may change" do
+          let(:requirements) { previous_requirements }
+          let(:metadata) { { bun_lockfile_only: true } }
+
+          it "leaves the override alone" do
+            expect(updated_content).to eq(content)
+          end
+        end
+      end
+
+      context "when they are resolutions with paths" do
+        let(:manifest) do
+          { resolutions: { "**/is-number" => "6.0.0", "@types/is-number" => "6.0.0", "is-odd/is-number" => "6.0.0" } }
+        end
+
+        it "updates only those that apply to the package everywhere" do
+          expect(JSON.parse(updated_content)["resolutions"])
+            .to eq("**/is-number" => "7.0.0", "@types/is-number" => "6.0.0", "is-odd/is-number" => "6.0.0")
+        end
+      end
+
+      context "when one for a parent has the same name and version" do
+        let(:manifest) { { overrides: { "is-odd" => { "is-number" => "6.0.0" }, "is-number" => "6.0.0" } } }
+
+        it "updates only the one that applies to the whole project" do
+          expect(JSON.parse(updated_content)["overrides"])
+            .to eq("is-odd" => { "is-number" => "6.0.0" }, "is-number" => "7.0.0")
+        end
+      end
+
+      context "when there are resolutions next to them" do
+        let(:manifest) { { overrides: {}, resolutions: { "is-number" => "6.0.0" } } }
+
+        it "leaves the resolutions alone, as Bun ignores them" do
+          expect(updated_content).to eq(content)
+        end
+      end
+
+      context "when they aren't an object" do
+        let(:manifest) { { overrides: ["is-number"] } }
+
+        it "ignores them, as Bun does" do
+          expect(updated_content).to eq(content)
+        end
+      end
+    end
   end
 end

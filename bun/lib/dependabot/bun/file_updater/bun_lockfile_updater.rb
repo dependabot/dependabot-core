@@ -92,6 +92,7 @@ module Dependabot
         sig { params(bun_lock: Dependabot::DependencyFile).returns(String) }
         def run_bun_update(bun_lock:)
           SharedHelpers.in_a_temporary_repo_directory(base_dir, repo_contents_path) do
+            write_dependency_files(bun_lock)
             File.write(".npmrc", npmrc_content(bun_lock))
 
             SharedHelpers.with_git_configured(credentials: credentials) do
@@ -103,6 +104,20 @@ module Dependabot
 
               File.read(bun_lock.name)
             end
+          end
+        end
+
+        # Grouped updates share one checkout, which can still hold the result of
+        # an earlier run, such as a fix that the update checker rejected.
+        sig { params(bun_lock: Dependabot::DependencyFile).void }
+        def write_dependency_files(bun_lock)
+          File.write(bun_lock.name, bun_lock.content)
+          package_files.each do |file|
+            FileUtils.mkdir_p(File.dirname(file.name))
+            pinned = dependencies.reduce(T.must(file.content)) do |content, dep|
+              OverridesUpdater.new(dependency: dep, path: file.path).pinned_content(content)
+            end
+            File.write(file.name, pinned)
           end
         end
 

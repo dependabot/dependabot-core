@@ -49,6 +49,20 @@ module Dependabot
         Dependabot::Package::NpmPackageJson.each_raw_dependency(json, &block)
       end
 
+      # The overrides that apply to the whole project, by package name and then by key.
+      # Bun ignores "resolutions" next to "overrides", and a section that isn't an object.
+      sig do
+        params(manifest: Dependabot::Package::NpmPackageJson).returns(T::Hash[String, T::Hash[String, String]])
+      end
+      def self.overrides(manifest)
+        section = manifest.dependency_names("overrides") ? "overrides" : "resolutions"
+        manifest.dependency_requirements(section)
+                .group_by { |key, _| key.delete_prefix("**/") }
+                .transform_values(&:to_h)
+      rescue TypeError
+        {}
+      end
+
       sig { override.returns(T::Array[Dependency]) }
       def parse
         locked = lockfile_dependencies

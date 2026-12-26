@@ -220,6 +220,14 @@ module Dependabot
 
       private
 
+      # The file updater can't tell this strategy from an update within the declared range.
+      sig { returns(Dependency) }
+      def updated_dependency_without_unlock
+        update = super
+        update.metadata[:bun_lockfile_only] = true unless requirements_unlocked_or_can_be?
+        update
+      end
+
       sig { returns(T::Boolean) }
       def vulnerability_audit_performed?
         !!defined?(@vulnerability_audit)

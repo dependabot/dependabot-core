@@ -6,6 +6,7 @@ require "sorbet-runtime"
 require "dependabot/bun/file_parser"
 require "dependabot/bun/file_updater"
 require "dependabot/bun/file_updater/json_object_members"
+require "dependabot/bun/file_updater/overrides_updater"
 require "dependabot/package/npm_package_json"
 
 module Dependabot
@@ -72,18 +73,7 @@ module Dependabot
               content = new_content
             end
 
-            new_requirements(dep).each do |new_req|
-              old_req = old_requirement(dep, new_req)
-
-              content = update_package_json_resolutions(
-                package_json_content: T.must(content),
-                new_req: new_req,
-                dependency: dep,
-                old_req: old_req
-              )
-            end
-
-            content
+            OverridesUpdater.new(dependency: dep, path: package_json.path).updated_content(T.must(content))
           end
         end
         sig do
@@ -100,11 +90,6 @@ module Dependabot
              r.groups == new_requirement.groups &&
                r.metadata_string("catalog") == new_requirement.metadata_string("catalog")
            end
-        end
-
-        sig { params(dependency: Dependabot::Dependency).returns(T::Array[Dependabot::DependencyRequirement]) }
-        def new_requirements(dependency)
-          dependency.requirements.select { |r| r.file == package_json.name }
         end
 
         sig { params(dependency: Dependabot::Dependency).returns(T.nilable(T::Array[Dependabot::DependencyRequirement])) }
@@ -168,51 +153,6 @@ module Dependabot
             original_line,
             replacement_line
           )
-        end
-
-        # For full details on how Yarn resolutions work, see
-        # https://github.com/yarnpkg/rfcs/blob/master/implemented/
-        # 0000-selective-versions-resolutions.md
-        sig do
-          params(
-            package_json_content: String,
-            new_req: Dependabot::DependencyRequirement,
-            dependency: Dependabot::Dependency,
-            old_req: T.nilable(Dependabot::DependencyRequirement)
-          )
-            .returns(String)
-        end
-        def update_package_json_resolutions(package_json_content:, new_req:, dependency:, old_req:)
-          dep = dependency
-          parsed_json_content = JSON.parse(package_json_content)
-          resolutions =
-            parsed_json_content.fetch("resolutions", parsed_json_content.dig("pnpm", "overrides") || {})
-                               .reject { |_, v| v != old_req && v != dep.previous_version }
-                               .select { |k, _| k == dep.name || k.end_with?("/#{dep.name}") }
-
-          return package_json_content unless resolutions.any?
-
-          content = package_json_content
-          resolutions.each do |_, resolution|
-            original_line = declaration_line(
-              dependency_name: dep.name,
-              dependency_req: Dependabot::DependencyRequirement.create(requirement: resolution),
-              content: content
-            )
-
-            new_resolution = resolution == old_req ? new_req : dep.version
-
-            replacement_line = replacement_declaration_line(
-              original_line: original_line,
-              old_req: Dependabot::DependencyRequirement.create(requirement: resolution),
-              new_req: Dependabot::DependencyRequirement.create(requirement: new_resolution)
-            )
-
-            content = update_package_json_sections(
-              %w(resolutions overrides), content, original_line, replacement_line
-            )
-          end
-          content
         end
 
         sig do

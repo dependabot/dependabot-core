@@ -124,7 +124,8 @@ module Dependabot
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def package_files
         @package_files ||= T.let(
-          filtered_dependency_files.select do |f|
+          # The root manifest can override the version of a package that it doesn't declare.
+          (filtered_dependency_files | [T.must(get_original_file("package.json"))]).select do |f|
             f.name.end_with?("package.json")
           end,
           T.nilable(T::Array[DependencyFile])
