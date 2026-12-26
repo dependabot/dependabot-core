@@ -5,6 +5,7 @@ require "dependabot/dependency"
 require "dependabot/file_parsers"
 require "dependabot/file_parsers/base"
 require "dependabot/shared_helpers"
+require "shellwords"
 require "sorbet-runtime"
 
 module Dependabot
@@ -81,6 +82,16 @@ module Dependabot
       rescue StandardError => e
         Dependabot.logger.error("Error running bun command: #{display_command}, Error: #{e.message}")
         raise
+      end
+
+      # Resolve the locked package within its parents' ranges. Installing it by
+      # version would add a direct dependency and leave nested copies behind.
+      sig { params(name: String).void }
+      def self.update_subdependency(name)
+        run_bun_command(
+          "update #{Shellwords.escape(name)} --save-text-lockfile --ignore-scripts",
+          fingerprint: "update <dependency_name> --save-text-lockfile --ignore-scripts"
+        )
       end
 
       sig { params(dependency_set: Dependabot::FileParsers::Base::DependencySet).returns(T::Array[Dependency]) }

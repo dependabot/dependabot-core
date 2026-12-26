@@ -109,7 +109,13 @@ module Dependabot
         sig { params(bun_lock: Dependabot::DependencyFile).void }
         def run_bun_updater(bun_lock)
           dependency_updates_by_target(bun_lock).each do |workspace_name, deps|
-            dependency_updates = deps.map { |d| "#{d.name}@#{d.version}" }
+            direct, indirect = deps.partition(&:top_level?)
+            indirect.each do |dep|
+              Dir.chdir(File.dirname(bun_lock.name)) { Helpers.update_subdependency(dep.name) }
+            end
+            next if direct.empty?
+
+            dependency_updates = direct.map { |d| "#{d.name}@#{d.version}" }
 
             command = T.let(["install", *dependency_updates], T::Array[String])
             command += ["--filter", workspace_name] if workspace_name
