@@ -205,6 +205,29 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
     expect(file.content).to eq(original)
   end
 
+  describe ".consumer_path" do
+    let(:data) do
+      {
+        "lockfileVersion" => 1,
+        "packages" => {
+          "@scope/parent" => ["@scope/parent@1.1.0", "", { "dependencies" => { "@scope/middle" => "^1.0.0" } }, ""],
+          "@scope/middle" => ["@scope/middle@1.1.0", "", { "dependencies" => { "child" => "^1.0.0" } }, ""],
+          "child" => ["child@1.0.1", "", {}, ""]
+        }
+      }
+    end
+
+    it "follows scoped packages to the copy that Bun hoisted" do
+      path = "@scope/parent/@scope/middle/child"
+
+      expect(described_class.consumer_path(reader.records, path)).to eq("child")
+    end
+
+    it "is nil if the parent no longer needs the package" do
+      expect(described_class.consumer_path(reader.records, "@scope/parent/child")).to be_nil
+    end
+  end
+
   describe "#overridden_names" do
     let(:data) do
       {

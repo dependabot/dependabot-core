@@ -86,7 +86,7 @@ module Dependabot
         def self.consumer_path(records, path)
           return path if records.key?(path)
 
-          names = path.scan(%r{(?:@[^/]+/)?[^/]+}).grep(String)
+          names = package_names(path)
           current = T.must(names.shift)
           names.each do |name|
             return nil unless records[current]&.dependency_requirement(name)
@@ -95,6 +95,18 @@ module Dependabot
           end
           current if records.key?(current)
         end
+
+        # The names along a path. A scoped name has a slash of its own.
+        sig { params(path: String).returns(T::Array[String]) }
+        def self.package_names(path)
+          segments = path.split("/")
+          names = T.let([], T::Array[String])
+          while (segment = segments.shift)
+            names << (segment.start_with?("@") ? "#{segment}/#{segments.shift}" : segment)
+          end
+          names
+        end
+        private_class_method :package_names
 
         # Every installed version of a package, at any path.
         sig { params(name: String).returns(T::Array[String]) }
