@@ -12,6 +12,9 @@ module Dependabot
         class Record
           extend T::Sig
 
+          DEPENDENCY_SECTIONS = %w(dependencies optionalDependencies peerDependencies).freeze
+          WORKSPACE_PROTOCOL = "workspace:"
+
           sig { params(data: Object, path: String, context: String).void }
           def initialize(data, path:, context:)
             @data = data
@@ -48,9 +51,25 @@ module Dependabot
             )
           end
 
+          sig { returns(T.nilable(String)) }
+          def workspace_path
+            resolution = package_resolution
+            resolution.delete_prefix(WORKSPACE_PROTOCOL) if resolution&.start_with?(WORKSPACE_PROTOCOL)
+          end
+
           sig { returns(T::Array[String]) }
           def dependency_names
             names_for("dependencies") | names_for("optionalDependencies")
+          end
+
+          sig { returns(T::Array[String]) }
+          def peer_dependency_names
+            names_for("peerDependencies")
+          end
+
+          sig { returns(T::Array[String]) }
+          def dependency_names_with_peers
+            dependency_names | peer_dependency_names
           end
 
           private

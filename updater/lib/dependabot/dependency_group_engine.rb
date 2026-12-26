@@ -25,7 +25,7 @@ module Dependabot
 
     class ConfigurationError < StandardError; end
 
-    PACKAGE_MANAGERS_SUPPORTING_DEPENDENCY_TYPE = %w(bundler composer hex maven npm_and_yarn pip uv silent).freeze
+    PACKAGE_MANAGERS_SUPPORTING_DEPENDENCY_TYPE = %w(bun bundler composer hex maven npm_and_yarn pip uv silent).freeze
 
     sig { params(job: Dependabot::Job).returns(Dependabot::DependencyGroupEngine) }
     def self.from_job_config(job:)

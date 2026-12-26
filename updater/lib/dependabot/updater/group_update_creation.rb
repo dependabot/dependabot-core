@@ -848,7 +848,8 @@ module Dependabot
           previous_version: original_dependency.version,
           requirements: dependency.requirements,
           previous_requirements: original_dependency.requirements,
-          package_manager: dependency.package_manager
+          package_manager: dependency.package_manager,
+          subdependency_metadata: original_dependency.subdependency_metadata
         }
 
         Dependabot::Dependency.new(**dependency_params)

@@ -516,7 +516,7 @@ RSpec.describe Dependabot::DependencyGroupEngine do
     end
 
     context "when dependency-type is used with a supported package manager" do
-      %w(bundler composer hex maven npm_and_yarn pip uv).each do |package_manager|
+      %w(bun bundler composer hex maven npm_and_yarn pip uv).each do |package_manager|
         context "with #{package_manager}" do
           let(:job) do
             instance_double(

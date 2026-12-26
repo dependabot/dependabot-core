@@ -16,6 +16,8 @@ module Dependabot
 
         require_relative "bun_lock/record"
 
+        DEVELOPMENT_SECTION = "devDependencies"
+
         # Bun stores a nested copy under the path of its consumer. Walk back
         # towards the root for hoisted dependencies, including scoped names.
         sig { params(records: T::Hash[String, Record], path: String, name: String).returns(String) }
@@ -87,7 +89,8 @@ module Dependabot
           packages = records
           raise_invalid!("expected 'packages' to be an object") unless packages
 
-          packages.each_value do |record|
+          development = development_paths(packages)
+          packages.each do |path, record|
             name = record.name
             next if name.empty?
 
@@ -98,7 +101,8 @@ module Dependabot
               name: name,
               version: semver,
               package_manager: "bun",
-              requirements: []
+              requirements: [],
+              subdependency_metadata: [{ production: !development.include?(path) }]
             )
           end
 
@@ -114,6 +118,64 @@ module Dependabot
         end
 
         private
+
+        # Bun doesn't record which packages only development dependencies need.
+        sig { params(entries: T::Hash[String, Record]).returns(T::Set[String]) }
+        def development_paths(entries)
+          paths = workspaces.keys
+          installed_paths(entries, paths, [DEVELOPMENT_SECTION]) -
+            installed_paths(entries, paths, Record::DEPENDENCY_SECTIONS)
+        end
+
+        # Follows the dependencies of some workspaces through packages and other workspaces.
+        sig do
+          params(entries: T::Hash[String, Record], paths: T::Array[String], sections: T::Array[String])
+            .returns(T::Set[String])
+        end
+        def installed_paths(entries, paths, sections)
+          installed = T.let(Set.new, T::Set[String])
+          pending = paths.flat_map { |path| workspace_dependencies(entries, path, sections) }
+          while (path = pending.shift)
+            record = entries[path]
+            next unless record && installed.add?(path)
+
+            workspace = record.workspace_path
+            pending.concat(
+              if workspace
+                workspace_dependencies(entries, workspace, Record::DEPENDENCY_SECTIONS)
+              else
+                record.dependency_names_with_peers.map { |name| BunLock.child_path(entries, path, name) }
+              end
+            )
+          end
+          installed
+        end
+
+        sig do
+          params(entries: T::Hash[String, Record], path: String, sections: T::Array[String]).returns(T::Array[String])
+        end
+        def workspace_dependencies(entries, path, sections)
+          workspace = workspaces.fetch(path, {})
+          names = sections.flat_map do |section|
+            declared = workspace[section]
+            declared.is_a?(Hash) ? declared.keys.grep(String) : []
+          end
+          names.map { |name| BunLock.child_path(entries, path.empty? ? path : workspace["name"].to_s, name) }
+        end
+
+        sig { returns(T::Hash[String, Dependabot::Package::NpmPackageJson::ObjectHash]) }
+        def workspaces
+          entries = T.let({}, T::Hash[String, Dependabot::Package::NpmPackageJson::ObjectHash])
+          parsed_workspaces = parsed["workspaces"]
+          return entries unless parsed_workspaces.is_a?(Hash)
+
+          parsed_workspaces.each do |raw_path, raw_entry|
+            path = T.cast(raw_path, Object)
+            entry = T.cast(raw_entry, Object)
+            entries[path] = entry if path.is_a?(String) && entry.is_a?(Hash)
+          end
+          entries
+        end
 
         sig { returns(T::Hash[Object, Object]) }
         def parse_document

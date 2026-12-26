@@ -112,6 +112,37 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
     end
   end
 
+  context "with development dependencies" do
+    let(:data) do
+      packages = {
+        "app" => ["app@workspace:apps/web"],
+        "lib" => ["lib@workspace:packages/lib"],
+        "test-tool" => ["test-tool@1.0.0", "", { "dependencies" => { "only-dev" => "1", "shared" => "1" } }],
+        "runtime" => ["runtime@1.0.0", "", { "dependencies" => { "shared" => "1" } }],
+        "only-dev" => ["only-dev@1.0.0", "", {}],
+        "shared" => ["shared@1.0.0", "", {}],
+        "lib-tool" => ["lib-tool@1.0.0", "", {}],
+        "root-only" => ["root-only@1.0.0", "", {}]
+      }
+      workspaces = {
+        "" => { "name" => "root", "dependencies" => { "root-only" => "1" } },
+        "apps/web" => {
+          "name" => "app", "dependencies" => { "lib" => "workspace:*" }, "devDependencies" => { "test-tool" => "1" }
+        },
+        "packages/lib" => {
+          "name" => "lib", "dependencies" => { "runtime" => "1" }, "devDependencies" => { "lib-tool" => "1" }
+        }
+      }
+      { "lockfileVersion" => 1, "workspaces" => workspaces, "packages" => packages }
+    end
+
+    it "marks the packages that only they need" do
+      production, development = reader.dependencies.dependencies.partition(&:production?)
+      expect(production.map(&:name)).to contain_exactly("runtime", "shared", "root-only")
+      expect(development.map(&:name)).to contain_exactly("test-tool", "only-dev", "lib-tool")
+    end
+  end
+
   context "with no packages map" do
     let(:data) { { "lockfileVersion" => 0 } }
 
