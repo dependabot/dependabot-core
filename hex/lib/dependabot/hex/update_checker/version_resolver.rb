@@ -65,17 +65,20 @@ module Dependabot
           params(
             dependency: Dependabot::Dependency,
             credentials: T::Array[Dependabot::Credential],
-            prepared_dependency_files: T::Array[Dependabot::DependencyFile]
+            prepared_dependency_files: T::Array[Dependabot::DependencyFile],
+            transitive_requirement: T.nilable(String)
           ).void
         end
         def initialize(
           dependency:,
           credentials:,
-          prepared_dependency_files:
+          prepared_dependency_files:,
+          transitive_requirement: nil
         )
           @dependency = dependency
           @prepared_dependency_files = prepared_dependency_files
           @credentials = credentials
+          @transitive_requirement = transitive_requirement
           @latest_resolvable_version = T.let(nil, T.nilable(T.any(Dependabot::Version, String)))
         end
 
@@ -94,6 +97,9 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :prepared_dependency_files
+
+        sig { returns(T.nilable(String)) }
+        attr_reader :transitive_requirement
 
         sig { returns(T.nilable(T.any(Dependabot::Version, String))) }
         def fetch_latest_resolvable_version
@@ -165,7 +171,7 @@ module Dependabot
 
         sig { params(env: T::Hash[String, String]).returns(T.nilable(String)) }
         def run_elixir_update_checker(env)
-          command = mix_run_command(elixir_helper_check_update_path, dependency.name)
+          command = mix_run_command(elixir_helper_check_update_path, dependency.name, transitive_requirement)
           run_resolution_command(
             command,
             fingerprint: "mix run check_update.exs <dependency_name>",
@@ -240,11 +246,11 @@ module Dependabot
             lines.last == RESOLUTION_DIVERGENCE_TRAILER
         end
 
-        sig { params(script: String, args: String).returns(T::Array[String]) }
+        sig { params(script: String, args: T.nilable(String)).returns(T::Array[String]) }
         def mix_run_command(script, *args)
           [
             "mix", "run", "--no-deps-check", "--no-start", "--no-compile",
-            "--no-elixir-version-check", script, "--", *args
+            "--no-elixir-version-check", script, "--", *args.compact
           ]
         end
 

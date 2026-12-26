@@ -45,7 +45,7 @@ module Dependabot
                 SharedHelpers.with_git_configured(credentials: credentials) do
                   CredentialHelpers.configure(credentials: credentials, env: env)
                   run_mix_command(
-                    mix_run_command("do_update.exs", dependency.name),
+                    mix_run_command("do_update.exs", dependency.name, transitive_requirement),
                     fingerprint: "mix run do_update.exs <dependency_name>",
                     env: env
                   )
@@ -83,6 +83,16 @@ module Dependabot
         def dependency
           # For now, we'll only ever be updating a single dep for Elixir
           T.must(dependencies.first)
+        end
+
+        # Transitive dependencies don't have a requirement in a mixfile that can
+        # be locked to the target version, so it's passed to the helper instead
+        sig { returns(T.nilable(String)) }
+        def transitive_requirement
+          return if dependency.requirements.any?
+          return unless Hex::Version.correct?(dependency.version)
+
+          "== #{dependency.version}"
         end
 
         sig { params(content: String).returns(String) }
@@ -130,11 +140,11 @@ module Dependabot
           SharedHelpers.run_shell_command(command, env: env, fingerprint: fingerprint)
         end
 
-        sig { params(script: String, args: String).returns(T::Array[String]) }
+        sig { params(script: String, args: T.nilable(String)).returns(T::Array[String]) }
         def mix_run_command(script, *args)
           [
             "mix", "run", "--no-deps-check", "--no-start", "--no-compile",
-            "--no-elixir-version-check", script, "--", *args
+            "--no-elixir-version-check", script, "--", *args.compact
           ]
         end
 
