@@ -109,6 +109,38 @@ RSpec.describe Dependabot::Cargo::FileUpdater::ManifestUpdater do
         end
       end
 
+      context "when the old requirement also appears later on the line" do
+        let(:manifest_body) do
+          <<~TOML
+            [dependencies]
+            time = "0.1.12" # 0.1.12 is the last release before the API change
+            regex = { version = "0.1.41", default-features = false } # keep 0.1.41 until #12
+          TOML
+        end
+
+        it "updates the requirement and leaves the rest of the line alone" do
+          expect(updated_manifest_content).to include(
+            %(time = "0.1.38" # 0.1.12 is the last release before the API change)
+          )
+        end
+
+        context "with an inline table" do
+          let(:dependency_name) { "regex" }
+          let(:previous_requirements) do
+            [{ file: "Cargo.toml", requirement: "0.1.41", groups: [], source: nil }]
+          end
+          let(:requirements) do
+            [{ file: "Cargo.toml", requirement: "1.0.0", groups: [], source: nil }]
+          end
+
+          it "updates the version key and leaves the comment alone" do
+            expect(updated_manifest_content).to include(
+              %(regex = { version = "1.0.0", default-features = false } # keep 0.1.41 until #12)
+            )
+          end
+        end
+      end
+
       context "with a dependency version in dotted key syntax" do
         let(:manifest_fixture_name) { "dotted_key_version" }
 

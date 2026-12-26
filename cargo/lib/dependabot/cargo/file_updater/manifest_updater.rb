@@ -137,7 +137,7 @@ module Dependabot
               /(?:^|["'])#{Regexp.escape(T.cast(simple_declaration, String))}/
             old_req_escaped = Regexp.escape(old_req)
             content.gsub(simple_declaration_regex) do |line|
-              line.gsub(/.+=.*\K(#{old_req_escaped})/, new_req)
+              line.sub(/=\s*["']?[^"'#]*?\K#{old_req_escaped}/, new_req)
             end
           elsif content.match?(feature_declaration_version_regex(dep))
             content.gsub(feature_declaration_version_regex(dep)) do |part|
