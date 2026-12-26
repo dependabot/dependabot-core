@@ -28,7 +28,7 @@ module Dependabot
 
           sig { returns(String) }
           def name
-            name = resolution_label.split(/(?<=\w)\@/).first
+            name = package_parts.first
             invalid!("#{@context}[0] must contain a package name") unless name
 
             name
@@ -87,7 +87,12 @@ module Dependabot
 
           sig { returns(T.nilable(String)) }
           def package_resolution
-            resolution_label.split(/(?<=\w)\@/)[1]
+            package_parts[1]
+          end
+
+          sig { returns(T::Array[String]) }
+          def package_parts
+            resolution_label.split(PACKAGE_SEPARATOR, 2)
           end
 
           sig { params(message: String).returns(T.noreturn) }

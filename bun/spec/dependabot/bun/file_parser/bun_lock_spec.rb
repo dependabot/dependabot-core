@@ -51,6 +51,15 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
     end
   end
 
+  context "with a Git SSH resolution" do
+    let(:entry) { ["example@git+ssh://git@example.com/org/repo.git#main", "", {}] }
+
+    it "keeps the user and host in the resolution" do
+      expect(reader.details("example", nil, "package.json"))
+        .to have_attributes(version: nil, resolution: "git+ssh://git@example.com/org/repo.git#main")
+    end
+  end
+
   context "with unused tuple fields" do
     let(:entry) { ["example@1.2.0", [], "unconsumed", false] }
 
