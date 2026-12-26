@@ -16,6 +16,20 @@ module Dependabot
 
         require_relative "bun_lock/record"
 
+        # Bun stores a nested copy under the path of its consumer. Walk back
+        # towards the root for hoisted dependencies, including scoped names.
+        sig { params(records: T::Hash[String, Record], path: String, name: String).returns(String) }
+        def self.child_path(records, path, name)
+          until path.empty?
+            key = "#{path}/#{name}"
+            return key if records.key?(key)
+
+            path = path.rpartition("/").first
+            path = path.rpartition("/").first if path.split("/").last&.start_with?("@")
+          end
+          name
+        end
+
         sig { params(dependency_file: DependencyFile).void }
         def initialize(dependency_file)
           @dependency_file = dependency_file

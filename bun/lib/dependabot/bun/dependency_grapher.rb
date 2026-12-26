@@ -25,18 +25,30 @@ module Dependabot
 
       sig { override.void }
       def prepare!
+        file_parser.dealias_packages!
         if lockfile.nil?
           Dependabot.logger.info("No bun.lock found, generating ephemeral lockfile for dependency graphing")
           generate_ephemeral_lockfile!
         end
         super
+
+        # The parser combines packages by name, but a snapshot needs a PURL for every installed version.
+        @dependencies = @dependencies.flat_map { |dep| dep.metadata_dependencies(:all_versions) || [dep] }
       end
 
       private
 
+      sig { override.returns(T::Hash[String, Dependabot::Dependency]) }
+      def dependencies_by_name
+        @dependencies_by_name ||= T.let(
+          @dependencies.to_h { |dep| ["#{dep.name}@#{dep.version}", dep] },
+          T.nilable(T::Hash[String, Dependabot::Dependency])
+        )
+      end
+
       sig { override.params(dependency: Dependabot::Dependency).returns(T::Array[String]) }
       def fetch_subdependencies(dependency)
-        package_relationships.fetch(dependency.name, [])
+        package_relationships.fetch("#{dependency.name}@#{dependency.version}", [])
       end
 
       sig { override.params(_dependency: Dependabot::Dependency).returns(String) }
@@ -113,14 +125,17 @@ module Dependabot
         packages = FileParser::BunLock.new(T.must(lockfile)).records
         return {} unless packages
 
-        packages.each_with_object({}) do |(_key, record), rels|
+        packages.each_with_object(T.let({}, T::Hash[String, T::Array[String]])) do |(path, record), rels|
           next unless record.graph_compatible?
 
-          parent_name = record.name
-          children = record.dependency_names
+          children = record.dependency_names.filter_map do |name|
+            child = packages[FileParser::BunLock.child_path(packages, path, name)]
+            "#{child.name}@#{child.version}" if child&.version
+          end
           next if children.empty?
 
-          rels[parent_name] = children
+          key = "#{record.name}@#{record.version}"
+          rels[key] = rels.fetch(key, []) | children
         end
       end
     end

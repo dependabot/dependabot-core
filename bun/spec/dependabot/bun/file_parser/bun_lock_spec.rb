@@ -45,9 +45,25 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
         .to have_attributes(version: nil, resolved: nil, resolution: "file:../local")
     end
 
-    it "does not add graph edges from slot-one details" do
-      expect(reader.records.fetch("example").dependency_names).to be_empty
+    it "reads its dependencies from the first field without listing the package itself" do
+      expect(reader.records.fetch("example").dependency_names).to eq(["hidden"])
       expect(reader.dependencies.dependencies).to be_empty
+    end
+  end
+
+  context "with a Git tuple" do
+    let(:entry) { ["example@github:owner/repo#abc12", { "dependencies" => { "child" => "1" } }, "owner-repo-abc12"] }
+
+    it "doesn't mistake its tag for the package details" do
+      expect(reader.records.fetch("example")).to have_attributes(version: nil, dependency_names: ["child"])
+    end
+  end
+
+  context "with an optional dependency" do
+    let(:entry) { ["example@1.2.0", "", { "dependencies" => { "a" => "" }, "optionalDependencies" => { "b" => "" } }] }
+
+    it "includes it in the dependency names" do
+      expect(reader.records.fetch("example").dependency_names).to eq(%w(a b))
     end
   end
 

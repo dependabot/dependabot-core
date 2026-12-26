@@ -50,23 +50,33 @@ module Dependabot
 
           sig { returns(T::Array[String]) }
           def dependency_names
-            details = entry[2]
-            return [] if details.nil?
+            names_for("dependencies") | names_for("optionalDependencies")
+          end
+
+          private
+
+          sig { params(section: String).returns(T::Hash[Object, Object]) }
+          def dependencies_for(section)
+            # Only registry packages have a registry in front of their details.
+            details = entry[1].is_a?(Hash) ? entry[1] : entry[2]
+            return {} if details.nil?
 
             invalid!("#{@context} details must be an object") unless details.is_a?(Hash)
-            dependencies = T.cast(details["dependencies"], Object)
-            return [] if dependencies.nil?
+            dependencies = T.cast(details[section], Object)
+            return {} if dependencies.nil?
 
-            invalid!("#{@context}.dependencies must be an object") unless dependencies.is_a?(Hash)
-            dependencies.keys.map do |raw_name|
-              child = T.cast(raw_name, Object)
-              invalid!("#{@context}.dependencies keys must be strings") unless child.is_a?(String)
+            invalid!("#{@context}.#{section} must be an object") unless dependencies.is_a?(Hash)
+            dependencies
+          end
+
+          sig { params(section: String).returns(T::Array[String]) }
+          def names_for(section)
+            dependencies_for(section).keys.map do |child|
+              invalid!("#{@context}.#{section} keys must be strings") unless child.is_a?(String)
 
               child
             end
           end
-
-          private
 
           sig { returns(T::Array[Object]) }
           def entry
