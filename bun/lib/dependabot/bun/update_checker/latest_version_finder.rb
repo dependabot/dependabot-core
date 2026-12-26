@@ -393,10 +393,23 @@ module Dependabot
           reqs = dependency.requirements.filter_map do |r|
             Bun::Requirement.requirements_array(r.requirement_string)
           end
+          override = override_requirements
+          reqs << override if override
 
           releases.select do |release|
             reqs.all? { |r| r.any? { |o| o.satisfied_by?(release.version) } }
           end
+        end
+
+        # Bun installs a version that the project's override allows, whatever the manifests declare.
+        sig { returns(T.nilable(T::Array[Bun::Requirement])) }
+        def override_requirements
+          lockfile = FileParser::BunLock.root(dependency_files)
+          override = FileParser::BunLock.new(lockfile).overrides[dependency.name] if lockfile
+          Bun::Requirement.requirements_array(override) if override.is_a?(String)
+        rescue Gem::Requirement::BadRequirementError
+          # An alias or a reference to a catalog has to change in the manifest.
+          []
         end
       end
     end

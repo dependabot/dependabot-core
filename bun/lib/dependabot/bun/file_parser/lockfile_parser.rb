@@ -71,6 +71,9 @@ module Dependabot
             Pathname.new(File.join(dir_name, f)).cleanpath.to_path
           end + DEFAULT_LOCKFILES
 
+          root = root_lockfile if manifest_filename == "package.json"
+          possible_lockfile_names << root.name if root
+
           possible_lockfile_names.uniq
                                  .filter_map { |nm| dependency_files.find { |f| f.name == nm } }
         end
@@ -84,6 +87,13 @@ module Dependabot
                                     else
                                       raise "Unexpected lockfile: #{file.name}"
                                     end
+        end
+
+        sig { returns(T.nilable(DependencyFile)) }
+        def root_lockfile
+          return @root_lockfile if defined?(@root_lockfile)
+
+          @root_lockfile = T.let(BunLock.root(bun_locks), T.nilable(DependencyFile))
         end
 
         sig { params(extension: String).returns(T::Array[DependencyFile]) }

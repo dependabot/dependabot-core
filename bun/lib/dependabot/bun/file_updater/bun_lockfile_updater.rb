@@ -12,6 +12,13 @@ require "dependabot/shared_helpers"
 module Dependabot
   module Bun
     class FileUpdater < Dependabot::FileUpdaters::Base
+      # The update checker passes the fix that it selected on in the metadata of each dependency:
+      #
+      # - bun_security_dependency: the vulnerable package that the update is for
+      # - bun_security_versions: every version of that package that Bun should lock
+      # - bun_intermediate_versions: the same for an indirect package that has to change as well
+      # - bun_refreshed: the packages to update within their ranges, after the declared ones
+      # - bun_direct_version: the version to lock for a direct dependency that didn't need an audit
       class BunLockfileUpdater
         extend T::Sig
 
@@ -22,16 +29,31 @@ module Dependabot
           params(
             dependencies: T::Array[Dependabot::Dependency],
             dependency_files: T::Array[Dependabot::DependencyFile],
-            repo_contents_path: String,
-            credentials: T::Array[Dependabot::Credential]
+            repo_contents_path: T.nilable(String),
+            credentials: T::Array[Dependabot::Credential],
+            security_updates_only: T::Boolean,
+            lockfile_only: T::Boolean
           )
             .void
         end
-        def initialize(dependencies:, dependency_files:, repo_contents_path:, credentials:)
-          @dependencies = dependencies
+        def initialize(
+          dependencies:,
+          dependency_files:,
+          repo_contents_path:,
+          credentials:,
+          security_updates_only: false,
+          lockfile_only: false
+        )
+          @dependencies = T.let(dependencies.reject(&:informational_only?), T::Array[Dependabot::Dependency])
           @dependency_files = dependency_files
           @repo_contents_path = repo_contents_path
           @credentials = credentials
+          @lockfile_only = lockfile_only
+          # A full install can keep a copy that the checker's lockfile-only run dropped, so always resolve
+          # a security update like the checker.
+          @options = T.let(
+            security_updates_only ? [Helpers::ANY_RELEASE_AGE, Helpers::LOCKFILE_ONLY] : [], T::Array[String]
+          )
         end
 
         sig { params(bun_lock: Dependabot::DependencyFile).returns(String) }
@@ -40,6 +62,7 @@ module Dependabot
           return T.must(@updated_bun_lock_content[bun_lock.name]) if @updated_bun_lock_content[bun_lock.name]
 
           new_content = run_bun_update(bun_lock: bun_lock)
+          verify_security_updates(bun_lock, new_content)
           @updated_bun_lock_content[bun_lock.name] = new_content
         rescue SharedHelpers::HelperSubprocessFailed => e
           handle_bun_lock_updater_error(e, bun_lock)
@@ -47,13 +70,43 @@ module Dependabot
 
         private
 
+        # The updater resolves packages again after the checker has selected a fix.
+        # Fail closed if a registry or manifest change altered the audited versions.
+        sig { params(lockfile: DependencyFile, content: String).void }
+        def verify_security_updates(lockfile, content)
+          audited = audited_versions
+          direct = dependencies.select { |dep| dep.metadata_string(:bun_direct_version) }
+          return if audited.empty? && direct.empty?
+
+          resolved = lockfile.dup
+          resolved.content = content
+          lock = FileParser::BunLock.new(resolved)
+          changed = audited.reject { |name, versions| lock.versions(name) == versions }.map(&:first)
+          # Without an audit, other workspaces can keep the previous version of a direct dependency.
+          changed += direct.reject { |dep| lock.versions(dep.name).include?(dep.version) }.map(&:name)
+          return if changed.empty?
+
+          raise DependencyFileNotResolvable, "The resolved versions of #{changed.first} differ from the selected fix"
+        end
+
+        # Every version of the vulnerable packages, and of those that bring them in, after the audited fixes.
+        sig { returns(T::Array[[String, T::Array[String]]]) }
+        def audited_versions
+          dependencies.flat_map do |dep|
+            [
+              [dep.metadata_string(:bun_security_dependency), dep.metadata_string_array(:bun_security_versions)],
+              [dep.name, dep.metadata_string_array(:bun_intermediate_versions)]
+            ].filter_map { |name, versions| [name, versions] if name && versions }
+          end
+        end
+
         sig { returns(T::Array[Dependabot::Dependency]) }
         attr_reader :dependencies
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :dependency_files
 
-        sig { returns(String) }
+        sig { returns(T.nilable(String)) }
         attr_reader :repo_contents_path
 
         sig { returns(T::Array[Dependabot::Credential]) }
@@ -89,6 +142,9 @@ module Dependabot
         WORKSPACE_NOT_FOUND = /error: Workspace not found "(?<path>[^"]+)"/
         WORKSPACE_FILTER_UNMATCHED = /error: No workspace packages matched the filter "(?<path>[^"]+)"/
 
+        # An earlier update dropped the package, or left it to a workspace that declares it itself.
+        NOTHING_TO_REFRESH = /error: "[^"]+" is not (?:in bun\.lock|a dependency of this workspace)/
+
         sig { params(bun_lock: Dependabot::DependencyFile).returns(String) }
         def run_bun_update(bun_lock:)
           SharedHelpers.in_a_temporary_repo_directory(base_dir, repo_contents_path) do
@@ -97,10 +153,12 @@ module Dependabot
 
             SharedHelpers.with_git_configured(credentials: credentials) do
               run_bun_updater(bun_lock)
-
+              update_indirect_dependencies
               write_final_package_json_files
 
-              run_bun_install
+              run_bun_install(@options)
+              # A resolved lockfile doesn't prove that Bun can download the packages.
+              run_bun_install([Helpers::ANY_RELEASE_AGE]) if @options.any? && !@lockfile_only
 
               File.read(bun_lock.name)
             end
@@ -124,22 +182,32 @@ module Dependabot
         sig { params(bun_lock: Dependabot::DependencyFile).void }
         def run_bun_updater(bun_lock)
           dependency_updates_by_target(bun_lock).each do |workspace_name, deps|
-            direct, indirect = deps.partition(&:top_level?)
-            indirect.each do |dep|
-              Dir.chdir(File.dirname(bun_lock.name)) { Helpers.update_subdependency(dep.name) }
-            end
-            next if direct.empty?
-
-            dependency_updates = direct.map { |d| "#{d.name}@#{d.version}" }
+            dependency_updates = deps.map { |d| "#{d.name}@#{d.version}" }
 
             command = T.let(["install", *dependency_updates], T::Array[String])
             command += ["--filter", workspace_name] if workspace_name
-            command += ["--save-text-lockfile", "--ignore-scripts"]
+            flags = ["--save-text-lockfile", "--ignore-scripts", *@options]
 
             Helpers.run_bun_command(
-              command,
-              fingerprint: "install <dependency_updates> --save-text-lockfile --ignore-scripts"
+              command + flags,
+              fingerprint: "install <dependency_updates> #{flags.join(' ')}"
             )
+          end
+        end
+
+        # Bun keeps a locked version that a changed parent still accepts, so
+        # refresh the indirect dependencies after installing the direct ones.
+        sig { void }
+        def update_indirect_dependencies
+          names = dependencies.flat_map { |dep| dep.metadata_string_array(:bun_refreshed) || [] }
+          names |= dependencies.reject(&:top_level?).map(&:name)
+          # Bun 1.4 can fail, or drop packages, when it updates a package together with one of its peers.
+          names.each do |name|
+            # Bun also rewrites the manifest of the directory it runs in. Stay in
+            # the job's own, since nothing restores that of an ancestor.
+            Helpers.update_subdependency(name, options: @options)
+          rescue SharedHelpers::HelperSubprocessFailed => e
+            raise unless e.message.match?(NOTHING_TO_REFRESH)
           end
         end
 
@@ -153,6 +221,7 @@ module Dependabot
         end
         def dependency_updates_by_target(bun_lock)
           dependencies
+            .select(&:top_level?)
             .flat_map { |dependency| install_targets_for(dependency, bun_lock).map { |target| [target, dependency] } }
             .group_by { |target, _dependency| target }
             .transform_values { |pairs| pairs.map { |_target, dependency| dependency } }
@@ -160,8 +229,7 @@ module Dependabot
 
         # Returns every install target (nil for the job's package.json, or a
         # workspace path) that declares +dependency+. Falls back to an
-        # unfiltered install if it isn't declared anywhere (e.g. a
-        # sub-dependency).
+        # unfiltered install if it isn't declared anywhere.
         sig do
           params(dependency: Dependabot::Dependency, bun_lock: Dependabot::DependencyFile)
             .returns(T::Array[T.nilable(String)])
@@ -235,10 +303,25 @@ module Dependabot
         end
         def package_json_declares?(package_json_file, dependency)
           declared = T.let(false, T::Boolean)
-          Dependabot::Package::NpmPackageJson.from_file(package_json_file).each_dependency do |name, _req, _type|
-            declared ||= name == dependency.name
+          Dependabot::Package::NpmPackageJson.from_file(package_json_file).each_dependency do |name, requirement, _type|
+            declared ||= name == dependency.name && updates_declaration?(dependency, package_json_file, requirement)
           end
           declared
+        end
+
+        # A security update can leave out some of the manifests that declare a package. The requirement
+        # of a catalog belongs to the root manifest, but the update installs it where it is used.
+        sig do
+          params(dependency: Dependabot::Dependency, file: Dependabot::DependencyFile, requirement: String)
+            .returns(T::Boolean)
+        end
+        def updates_declaration?(dependency, file, requirement)
+          return true unless dependency.metadata_string(:bun_security_dependency)
+
+          catalog = FileParser.catalog_name(requirement)
+          dependency.requirements.any? do |req|
+            req.metadata_string("catalog") == catalog && (catalog || req.file == file.name)
+          end
         end
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
@@ -246,10 +329,10 @@ module Dependabot
           package_files.find { |f| f.name == "package.json" }
         end
 
-        sig { void }
-        def run_bun_install
+        sig { params(options: T::Array[String]).void }
+        def run_bun_install(options)
           Helpers.run_bun_command(
-            "install --save-text-lockfile --ignore-scripts"
+            ["install --save-text-lockfile --ignore-scripts", *options].join(" ")
           )
         end
 

@@ -72,6 +72,15 @@ module Dependabot
             dependency_names | peer_dependency_names
           end
 
+          sig { params(name: String).returns(T.nilable(String)) }
+          def dependency_requirement(name)
+            DEPENDENCY_SECTIONS.each do |section|
+              requirement = dependencies_for(section)[name]
+              return requirement if requirement.is_a?(String)
+            end
+            nil
+          end
+
           private
 
           sig { params(section: String).returns(T::Hash[Object, Object]) }

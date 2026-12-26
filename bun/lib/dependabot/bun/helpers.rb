@@ -17,6 +17,11 @@ module Dependabot
       BUN_V1 = 1
       BUN_DEFAULT_VERSION = BUN_V1
 
+      # A release age gate in bunfig.toml must not hold back a security fix.
+      ANY_RELEASE_AGE = "--minimum-release-age=0"
+      # Resolve the lockfile without downloading or linking any package.
+      LOCKFILE_ONLY = "--lockfile-only"
+
       sig { params(_bun_lock: T.nilable(DependencyFile)).returns(Integer) }
       def self.bun_version_numeric(_bun_lock)
         BUN_DEFAULT_VERSION
@@ -86,11 +91,12 @@ module Dependabot
 
       # Resolve the locked package within its parents' ranges. Installing it by
       # version would add a direct dependency and leave nested copies behind.
-      sig { params(name: String).void }
-      def self.update_subdependency(name)
+      sig { params(name: String, options: T::Array[String]).void }
+      def self.update_subdependency(name, options: [])
+        flags = ["--save-text-lockfile", "--ignore-scripts", *options].join(" ")
         run_bun_command(
-          "update #{Shellwords.escape(name)} --save-text-lockfile --ignore-scripts",
-          fingerprint: "update <dependency_name> --save-text-lockfile --ignore-scripts"
+          "update #{Shellwords.escape(name)} #{flags}",
+          fingerprint: "update <dependency_name> #{flags}"
         )
       end
 

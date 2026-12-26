@@ -21,6 +21,9 @@ module Dependabot
       class SubdependencyVersionResolver
         extend T::Sig
 
+        sig { returns(T.nilable(T::Array[String])) }
+        attr_reader :resolved_versions
+
         sig { returns(Dependency) }
         attr_reader :dependency
 
@@ -46,7 +49,8 @@ module Dependabot
             dependency_files: T::Array[Dependabot::DependencyFile],
             ignored_versions: T::Array[String],
             latest_allowable_version: T.nilable(T.any(String, Gem::Version)),
-            repo_contents_path: T.nilable(String)
+            repo_contents_path: T.nilable(String),
+            security_advisories: T::Array[SecurityAdvisory]
           ).void
         end
         def initialize(
@@ -55,8 +59,11 @@ module Dependabot
           dependency_files:,
           ignored_versions:,
           latest_allowable_version:,
-          repo_contents_path:
+          repo_contents_path:,
+          security_advisories: []
         )
+          @resolved_versions = T.let(nil, T.nilable(T::Array[String]))
+          @security_advisories = security_advisories
           @dependency = dependency
           @credentials = credentials
           @dependency_files = dependency_files
@@ -78,6 +85,8 @@ module Dependabot
               updated_content = update_subdependency_in_lockfile(lockfile)
               updated_lockfile = lockfile.dup
               updated_lockfile.content = updated_content
+              return nil unless valid_replacements?(lockfile, updated_lockfile)
+
               updated_lockfile
             end
 
@@ -112,26 +121,54 @@ module Dependabot
                           dependency_files_builder.lockfiles +
                           updated_lockfiles
 
-          updated_version = Bun::FileParser.new(
+          updated = Bun::FileParser.new(
             dependency_files: updated_files,
             source: nil,
             credentials: credentials
-          ).parse.find { |d| d.name == dependency.name }&.version
-          return unless updated_version
+          ).parse.find { |d| d.name == dependency.name }
+          return unless updated&.version
+          return if still_vulnerable?(updated)
 
-          version_class.new(updated_version)
+          @resolved_versions = updated.all_versions.compact.uniq.sort
+          version_class.new(@replacement_version || updated.version)
+        end
+
+        # A newer version within the parent range can still be vulnerable.
+        # Let the checker try a parent upgrade if any copy remains affected.
+        sig { params(updated: Dependency).returns(T::Boolean) }
+        def still_vulnerable?(updated)
+          return false if @security_advisories.empty?
+
+          updated.all_versions.any? do |version|
+            !version_class.correct?(version) ||
+              @security_advisories.any? { |advisory| advisory.vulnerable?(version_class.new(version)) }
+          end
+        end
+
+        sig { params(original: DependencyFile, updated: DependencyFile).returns(T::Boolean) }
+        def valid_replacements?(original, updated)
+          return true if @security_advisories.empty?
+
+          ignored = ignored_versions.flat_map { |range| Bun::Requirement.requirements_array(range) }
+          before = FileParser::BunLock.new(original)
+          after = FileParser::BunLock.new(updated)
+          resolution = VulnerabilityAuditor::Resolution.new(dependency, before, ignored)
+          return false if resolution.invalid_replacement?(after)
+
+          # The parser can pick a lower, unaffected release from another branch.
+          @replacement_version = T.let(resolution.replacement_version(after), T.nilable(String))
+          true
         end
 
         sig { params(path: String, lockfile_name: String).returns(T::Hash[String, String]) }
         def run_bun_updater(path, lockfile_name)
           SharedHelpers.with_git_configured(credentials: credentials) do
-            Dir.chdir(path) do
-              Helpers.run_bun_command(
-                "update #{dependency.name} --save-text-lockfile --ignore-scripts",
-                fingerprint: "update <dependency_name> --save-text-lockfile --ignore-scripts"
-              )
-              { lockfile_name => File.read(lockfile_name) }
-            end
+            options = @security_advisories.any? ? [Helpers::ANY_RELEASE_AGE, Helpers::LOCKFILE_ONLY] : []
+            # Bun also moves what the manifest in its directory declares. Run in a workspace member's own
+            # directory, like the file updater, to end up with the same lockfile.
+            directory = path.start_with?("..") ? "." : path
+            Dir.chdir(directory) { Helpers.update_subdependency(dependency.name, options: options) }
+            { lockfile_name => File.read(File.join(path, lockfile_name)) }
           end
         end
 

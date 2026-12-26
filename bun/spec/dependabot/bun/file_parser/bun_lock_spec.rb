@@ -112,6 +112,22 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
     end
   end
 
+  context "with a package that has the same name as a scoped one" do
+    let(:data) do
+      packages = {
+        "child" => ["child@1.0.0", "", {}],
+        "@scope/child" => ["@scope/child@2.0.0", "", {}],
+        "@scope/parent" => ["@scope/parent@1.0.0", "", { "dependencies" => { "child" => "^1" } }]
+      }
+      { "lockfileVersion" => 1, "packages" => packages }
+    end
+
+    it "resolves the unscoped package for a scoped parent" do
+      expect(described_class.consumer_versions(reader.records, "child")).to eq(["@scope/parent", "child"] => "1.0.0")
+      expect(described_class.consumer_versions(reader.records, "@scope/child")).to be_empty
+    end
+  end
+
   context "with development dependencies" do
     let(:data) do
       packages = {
@@ -141,6 +157,32 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
       expect(production.map(&:name)).to contain_exactly("runtime", "shared", "root-only")
       expect(development.map(&:name)).to contain_exactly("test-tool", "only-dev", "lib-tool")
     end
+
+    context "when the job targets a workspace member" do
+      let(:file) do
+        Dependabot::DependencyFile.new(name: "../../bun.lock", content: data.to_json, directory: "/apps/web")
+      end
+
+      it "lists the packages that the member needs, including through another workspace" do
+        production, development = reader.dependencies.dependencies.partition(&:production?)
+        expect(production.map(&:name)).to contain_exactly("runtime", "shared")
+        expect(development.map(&:name)).to contain_exactly("test-tool", "only-dev")
+      end
+    end
+  end
+
+  context "with a Git dependency in an ancestor lockfile" do
+    let(:entry) { ["example@github:owner/repo#abc1234", {}, "owner-repo-abc1234"] }
+    let(:data) do
+      workspaces = { "app" => { "name" => "app", "dependencies" => { "example" => "github:owner/repo" } } }
+      { "lockfileVersion" => 1, "workspaces" => workspaces, "packages" => { "example" => entry } }
+    end
+    let(:file) { Dependabot::DependencyFile.new(name: "../bun.lock", content: data.to_json, directory: "/app") }
+
+    it "leaves the dependency to the member's manifest" do
+      expect(reader.records).to have_key("example")
+      expect(reader.details("example", nil, "package.json")).to be_nil
+    end
   end
 
   context "with no packages map" do
@@ -161,5 +203,40 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
     reader.dependencies
     reader.details("example", nil, "package.json")
     expect(file.content).to eq(original)
+  end
+
+  describe "#overridden_names" do
+    let(:data) do
+      {
+        "lockfileVersion" => 3,
+        "overrides" => {
+          "plain" => "1.0.0", "@scope/ranged@^1.0.0" => { "." => "1.0.1", "@scope/child@2" => { "." => "2.0.1" } }
+        }
+      }
+    end
+
+    it "includes scoped, ranged and nested entries" do
+      expect(reader.overridden_names).to include("plain", "@scope/ranged", "@scope/child")
+    end
+  end
+
+  describe "#independent?" do
+    let(:data) do
+      {
+        "lockfileVersion" => 1,
+        "workspaces" => {
+          "" => { "name" => "root", "dependencies" => { "tagged" => "latest", "example" => "^1.0.0" } },
+          "apps/api" => { "name" => "api", "dependencies" => { "child" => "^1.0.0" } },
+          "apps/web" => { "name" => "web", "dependencies" => { "tagged" => "release-1.x", "other" => "^1.0.0" } }
+        },
+        "overrides" => { "pinned" => "1.0.0" },
+        "packages" => %w(tagged example child other pinned).to_h { |name| [name, ["#{name}@1.0.0", "", {}, ""]] }
+      }
+    end
+
+    it "is false only if an override or a dist-tag of the same workspace member can change the version" do
+      expect(%w(example child other pinned missing).to_h { |name| [name, reader.independent?(name)] })
+        .to eq("example" => true, "child" => true, "other" => false, "pinned" => false, "missing" => true)
+    end
   end
 end

@@ -32,6 +32,7 @@ module Dependabot
 
       DEPENDENCY_TYPES = Dependabot::Package::NpmPackageJson::DEPENDENCY_TYPES
       DEFAULT_CATALOG = "default"
+      CATALOG_PROTOCOL = "catalog:"
       ALIAS_PROTOCOL = "npm:"
       # A leading @ belongs to the scope. Split once to preserve any @ in the resolution (e.g. Git SSH).
       PACKAGE_SEPARATOR = /(?<=.)@/
@@ -47,6 +48,15 @@ module Dependabot
       end
       def self.each_dependency(json, &block)
         Dependabot::Package::NpmPackageJson.each_raw_dependency(json, &block)
+      end
+
+      # The catalog that a manifest's requirement refers to, if any.
+      sig { params(requirement: String).returns(T.nilable(String)) }
+      def self.catalog_name(requirement)
+        return unless requirement.start_with?(CATALOG_PROTOCOL)
+
+        name = requirement.delete_prefix(CATALOG_PROTOCOL).strip
+        name.empty? ? DEFAULT_CATALOG : name
       end
 
       # The overrides that apply to the whole project, by package name and then by key.
@@ -177,7 +187,7 @@ module Dependabot
 
           manifest.each_dependency do |name, requirement, type|
             # Skip dependencies using Yarn workspace cross-references as requirements
-            next if requirement.start_with?("workspace:", "catalog:")
+            next if requirement.start_with?("workspace:", CATALOG_PROTOCOL)
 
             requirement = "*" if requirement == ""
             dep = build_dependency(

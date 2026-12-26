@@ -595,6 +595,7 @@ RSpec.describe Dependabot::Bun::UpdateChecker do
             dependency_files: dependency_files,
             ignored_versions: ignored_versions,
             latest_allowable_version: Dependabot::Bun::Version.new("1.0.1"),
+            security_advisories: security_advisories,
             repo_contents_path: nil
           ).and_return(dummy_version_resolver)
         expect(dummy_version_resolver)
@@ -660,6 +661,7 @@ RSpec.describe Dependabot::Bun::UpdateChecker do
               dependency_files: dependency_files,
               ignored_versions: ignored_versions,
               latest_allowable_version: Dependabot::Bun::Version.new("1.0.1"),
+              security_advisories: security_advisories,
               repo_contents_path: nil
             ).and_return(dummy_version_resolver)
           expect(dummy_version_resolver)
@@ -828,6 +830,7 @@ RSpec.describe Dependabot::Bun::UpdateChecker do
             dependency_files: dependency_files,
             ignored_versions: ignored_versions,
             latest_allowable_version: Dependabot::Bun::Version.new("1.0.1"),
+            security_advisories: security_advisories,
             repo_contents_path: nil
           ).and_return(dummy_version_resolver)
         expect(dummy_version_resolver)
