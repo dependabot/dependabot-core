@@ -273,14 +273,21 @@ module Dependabot
             source: git ? git.source : registry_source_for(name, lockfile_details),
             **catalog_metadata(catalog)
           }],
-          metadata: production_metadata(manifest_copy)
+          metadata: production_metadata(file, manifest_copy)
         )
       end
 
       # A package declared only in devDependencies is still production when the copy it
       # resolves to is installed through a production dependency. Only that copy counts.
-      sig { params(manifest_copy: T.nilable(LockfileParser::ManifestCopy)).returns(T::Hash[Symbol, T::Boolean]) }
-      def production_metadata(manifest_copy)
+      # Support files are left out: their requirements are removed after the declarations
+      # are combined, but a combined flag can no longer be traced back to its file.
+      sig do
+        params(file: DependencyFile, manifest_copy: T.nilable(LockfileParser::ManifestCopy))
+          .returns(T::Hash[Symbol, T::Boolean])
+      end
+      def production_metadata(file, manifest_copy)
+        return {} if support_package_files.include?(file)
+
         manifest_copy&.reachable_from_production ? { reachable_from_production: true } : {}
       end
 

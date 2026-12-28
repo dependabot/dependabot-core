@@ -483,6 +483,31 @@ RSpec.describe Dependabot::Bun::FileParser do
             expect(versions_by_file).to eq(["package.json"] => "2.0.0", ["packages/app/package.json"] => "2.1.2")
           end
         end
+
+        context "when only a support file declares a production-reachable copy" do
+          # As above, but app is a support file, so only the root's development-only ms@2.0.0 is updated.
+          let(:files) do
+            project_dependency_files("bun/multi_manifest_dev_dependency").each do |file|
+              file.support_file = true if file.name == "packages/app/package.json"
+            end
+          end
+
+          it "keeps the root's devDependency development" do
+            ms = dependencies.find { |dep| dep.name == "ms" }
+
+            expect(ms.version).to eq("2.0.0")
+            expect(ms.requirements.map(&:file)).to eq(["package.json"])
+            expect(ms.metadata).not_to include(:reachable_from_production)
+            expect(ms.production?).to be(false)
+          end
+
+          it "leaves the support file's flag out of every version" do
+            ms = dependencies.find { |dep| dep.name == "ms" }
+
+            expect(ms.metadata[:all_versions].flat_map { |dep| dep.metadata.keys })
+              .not_to include(:reachable_from_production)
+          end
+        end
       end
     end
   end
