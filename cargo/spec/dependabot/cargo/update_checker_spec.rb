@@ -410,6 +410,34 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
       it { is_expected.to eq(Gem::Version.new("0.1.59")) }
     end
 
+    context "when an incompatible transitive version shares a direct dependency's name" do
+      let(:dependency_name) { "base64" }
+      let(:dependency_version) { "0.22.1" }
+      let(:manifest_fixture_name) { "lockfile_only_multiple_versions" }
+      let(:lockfile_fixture_name) { "lockfile_only_multiple_versions" }
+      let(:crates_response) { nil }
+      let(:requirements) do
+        [{ file: "Cargo.toml", requirement: ">=0.22, <=0.22.1", groups: ["dependencies"], source: nil }]
+      end
+      let(:requirements_update_strategy) { Dependabot::RequirementsUpdateStrategy::LockfileOnly }
+
+      before do
+        allow(checker).to receive(:latest_version).and_return(Dependabot::Cargo::Version.new("0.23.1"))
+      end
+
+      it "keeps the version resolved under the direct requirement" do
+        expect(checker.latest_resolvable_version_with_no_unlock).to eq(Gem::Version.new("0.22.1"))
+      end
+
+      it "does not propose a lockfile-only update" do
+        expect(checker.can_update?(requirements_to_unlock: :none)).to be(false)
+      end
+
+      it "can resolve the newer version when the direct requirement is unlocked" do
+        expect(checker.latest_resolvable_version).to eq(Gem::Version.new("0.23.1"))
+      end
+    end
+
     context "with a git dependency" do
       let(:dependency_name) { "utf8-ranges" }
       let(:dependency_version) { "83141b376b93484341c68fbca3ca110ae5cd2708" }
