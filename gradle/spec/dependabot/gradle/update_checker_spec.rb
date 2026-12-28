@@ -223,6 +223,20 @@ RSpec.describe Dependabot::Gradle::UpdateChecker do
 
     it { is_expected.to eq(version_class.new("23.6-jre")) }
 
+    context "when no versions have a release date" do
+      let(:maven_central_releases) do
+        fixture("maven_central_metadata", "without_release_dates.xml")
+      end
+
+      before { allow(Dependabot.logger).to receive(:info) }
+
+      it "applies cooldown only once across repeated lookups" do
+        expect(checker.latest_version).to be_nil
+        expect(checker.latest_resolvable_version).to be_nil
+        expect(Dependabot.logger).to have_received(:info).with("Initializing cooldown filter").once
+      end
+    end
+
     context "when Maven Central doesn't return a release tag" do
       let(:maven_central_releases) do
         fixture("maven_central_metadata", "with_release.xml")

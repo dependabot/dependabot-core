@@ -1,0 +1,10 @@
+<metadata modelVersion="1.1.0">
+  <groupId>com.google.guava</groupId>
+  <artifactId>guava</artifactId>
+  <versioning>
+    <versions>
+      <version>23.2-jre</version>
+      <version>23.3-jre</version>
+    </versions>
+  </versioning>
+</metadata>
