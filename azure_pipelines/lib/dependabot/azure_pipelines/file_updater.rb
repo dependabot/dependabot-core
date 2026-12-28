@@ -9,11 +9,15 @@ require "dependabot/file_updaters"
 require "dependabot/file_updaters/base"
 
 require "dependabot/azure_pipelines/constants"
+require "dependabot/azure_pipelines/image_references"
 
 module Dependabot
   module AzurePipelines
     class FileUpdater < Dependabot::FileUpdaters::Base
       extend T::Sig
+
+      ImagePin = T.type_alias { [T.nilable(String), T.nilable(String)] }
+      ScalarEdit = T.type_alias { [[Integer, Integer], String] }
 
       sig { returns(T::Array[Regexp]) }
       def self.updated_files_regex
@@ -45,7 +49,11 @@ module Dependabot
         return nil if content.nil?
 
         dependencies.each do |dependency|
-          content = replace_task_versions(content, dependency, file)
+          content = if dependency.package_manager == "docker"
+                      replace_image_versions(content, dependency, file)
+                    else
+                      replace_task_versions(content, dependency, file)
+                    end
         end
 
         content
@@ -93,17 +101,76 @@ module Dependabot
           reference = TASK_REFERENCE_PATTERN.match(T.cast(node.value, String))
           next unless reference && matching_task_reference?(reference, name, old_requirement)
 
-          node_range_replacement(content, offsets, node, new_requirement)
+          replacement = reference.string.sub(/@[^@]+\z/, "@#{new_requirement}")
+          node_range_replacement(content, offsets, node, replacement)
         end
 
-        matches.sort_by(&:first).reverse_each do |(range, replacement)|
-          binary_content = content.dup.force_encoding(Encoding::BINARY)
+        apply_replacements(content, matches)
+      end
+
+      sig do
+        params(content: String, dependency: Dependabot::Dependency, file: Dependabot::DependencyFile)
+          .returns(String)
+      end
+      def replace_image_versions(content, dependency, file)
+        pins = image_replacements(dependency, file)
+        return content if pins.empty?
+
+        offsets = line_offsets(content)
+        matched = T.let({}, T::Hash[String, T::Boolean])
+        edits = ImageReferences.in_yaml(content).filter_map do |reference|
+          next if reference.requires_explicit_registry?
+
+          pin = pins[reference.literal]
+          next unless pin
+
+          replacement = reference.with_pin(tag: pin[0], digest: pin[1])
+          edit = node_range_replacement(content, offsets, reference.node, replacement)
+          matched[reference.literal] = true if edit
+          edit
+        end
+
+        raise Dependabot::DependencyFileContentNotChanged, file.path unless matched.length == pins.length
+
+        apply_replacements(content, edits)
+      end
+
+      sig do
+        params(dependency: Dependabot::Dependency, file: Dependabot::DependencyFile)
+          .returns(T::Hash[String, ImagePin])
+      end
+      def image_replacements(dependency, file)
+        previous = dependency.previous_requirements || []
+        dependency.requirements.each_with_index.with_object({}) do |(requirement, index), replacements|
+          old_requirement = previous[index]
+          next unless old_requirement && requirement.file == file.name && old_requirement.file == file.name
+
+          pin = image_pin(requirement)
+          next if pin == image_pin(old_requirement)
+
+          literal = old_requirement.metadata&.fetch(:image, nil)
+          raise Dependabot::DependencyFileContentNotChanged, file.path unless literal.is_a?(String)
+
+          replacements[literal] = pin
+        end
+      end
+
+      sig { params(requirement: Dependabot::DependencyRequirement).returns(ImagePin) }
+      def image_pin(requirement)
+        source = requirement.source
+        tag = source&.fetch(:tag, nil)
+        digest = source&.fetch(:digest, nil)
+        [tag.is_a?(String) ? tag : nil, digest.is_a?(String) ? digest : nil]
+      end
+
+      sig { params(content: String, edits: T::Array[ScalarEdit]).returns(String) }
+      def apply_replacements(content, edits)
+        binary_content = content.b
+        edits.sort_by(&:first).reverse_each do |(range, replacement)|
           start_offset, end_offset = range
           binary_content[start_offset...end_offset] = replacement.b
-          content = binary_content.force_encoding(content.encoding)
         end
-
-        content
+        binary_content.force_encoding(content.encoding)
       end
 
       sig do
@@ -127,16 +194,17 @@ module Dependabot
           content: String,
           offsets: T::Array[Integer],
           node: Psych::Nodes::Scalar,
-          new_requirement: String
-        ).returns(T.nilable([[Integer, Integer], String]))
+          replacement_value: String
+        ).returns(T.nilable(ScalarEdit))
       end
-      def node_range_replacement(content, offsets, node, new_requirement)
+      def node_range_replacement(content, offsets, node, replacement_value)
         start_line = T.cast(node.start_line, Integer)
-        end_line = T.cast(node.end_line, Integer)
-        return nil unless start_line == end_line
+        return nil unless start_line == T.cast(node.end_line, Integer)
 
-        start_offset = T.must(offsets[start_line]) + T.cast(node.start_column, Integer)
-        end_offset = T.must(offsets[end_line]) + T.cast(node.end_column, Integer)
+        line_offset = T.must(offsets[start_line])
+        line = T.must(content.byteslice(line_offset...T.must(offsets[start_line + 1])))
+        start_offset = line_offset + T.must(line[0...T.cast(node.start_column, Integer)]).bytesize
+        end_offset = line_offset + T.must(line[0...T.cast(node.end_column, Integer)]).bytesize
         raw = content.byteslice(start_offset...end_offset)
         return nil unless raw
 
@@ -145,7 +213,6 @@ module Dependabot
         value = quote ? T.must(raw.byteslice(1...-1)) : raw
         return nil unless value == T.cast(node.value, String)
 
-        replacement_value = value.sub(/@[^@]+\z/, "@#{new_requirement}")
         replacement = quote ? "#{quote}#{replacement_value}#{quote}" : replacement_value
         [[start_offset, end_offset], replacement]
       end

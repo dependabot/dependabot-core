@@ -215,6 +215,29 @@ RSpec.describe Dependabot::Docker::MetadataFinder do
       end
     end
 
+    context "with a registry-qualified dependency name" do
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "registry.example.com/team/app",
+          version: "1.2.3",
+          requirements: [{
+            file: "azure-pipelines.yml", requirement: nil, groups: [],
+            source: { registry: "registry.example.com", repository: "team/app", tag: "1.2.3" }
+          }],
+          package_manager: "docker"
+        )
+      end
+
+      it "uses the repository path without repeating the registry hostname" do
+        labels = { "org.opencontainers.image.source" => "https://github.com/team/app" }
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+          .with("regctl image inspect registry.example.com/team/app:1.2.3")
+          .and_return({ config: { Labels: labels } }.to_json)
+
+        expect(finder.source_url).to eq("https://github.com/team/app")
+      end
+    end
+
     context "with an OCI registry URL (oci:// prefix)" do
       let(:dependency) do
         Dependabot::Dependency.new(

@@ -1,0 +1,45 @@
+resources:
+  containers:
+    - container: db
+      image: 'postgres:16.4' # Keep this comment.
+    - container: cache
+      image: example.azurecr.io/team/redis:7.2
+      endpoint: acr
+    - container: ambiguous
+      image: team/redis:7.2
+      endpoint: acr
+    - container: dynamic
+      type: acr
+      image: example.com/team/redis:7.2
+      repository: team/redis
+    - container: locally-built
+      image: locally-built:1.0
+      localImage: true
+    - container: unpinned
+      image: nginx:latest
+
+stages:
+  - stage: build
+    jobs:
+      - job: test
+        container: docker.io/library/postgres:16.3
+        services:
+          db: db
+          cache: cache
+          inline:
+            image: example.com/team/redis:7.2
+          expression:
+            image: postgres:$(PG_TAG)
+          anchored:
+            image: &pin postgres:16.4
+        steps:
+          - task: Docker@2
+            inputs:
+              image: postgres:16.4
+      - deployment: deploy
+        environment: test
+        container:
+          image: python:3.12@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+variables:
+  image: postgres:16.4

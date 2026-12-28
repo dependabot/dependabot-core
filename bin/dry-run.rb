@@ -691,7 +691,7 @@ begin
   end
 
   def update_checker_for(dependency)
-    Dependabot::UpdateCheckers.for_package_manager($package_manager).new(
+    Dependabot::UpdateCheckers.for_dependency($package_manager, dependency).new(
       dependency: dependency,
       dependency_files: $files,
       credentials: $options[:credentials],

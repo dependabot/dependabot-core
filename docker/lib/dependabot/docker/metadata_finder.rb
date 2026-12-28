@@ -53,15 +53,16 @@ module Dependabot
       end
       def image_details(source)
         registry = source[:registry].to_s.sub(%r{^oci://}, "")
+        repository = source[:repository] || dependency.name
         tag = source[:tag]
         digest = source[:digest]
 
         image_ref =
           # If both tag and digest are present, use the digest as docker ignores the tag when a digest is present
           if digest
-            "#{registry}/#{dependency.name}@sha256:#{digest}"
+            "#{registry}/#{repository}@sha256:#{digest}"
           else
-            "#{registry}/#{dependency.name}:#{tag}"
+            "#{registry}/#{repository}:#{tag}"
           end
 
         Dependabot.logger.info("Looking up Docker source #{image_ref}")

@@ -10,7 +10,9 @@ require "dependabot/file_parsers"
 require "dependabot/file_parsers/base"
 
 require "dependabot/azure_pipelines/constants"
+require "dependabot/azure_pipelines/image_references"
 require "dependabot/azure_pipelines/package_manager"
+require "dependabot/shared/utils/credentials_finder"
 # DependencySet compares versions when it merges two occurrences of the same task,
 # which needs the version class registered.
 require "dependabot/azure_pipelines/version"
@@ -24,13 +26,16 @@ module Dependabot
 
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def parse
-        dependency_set = DependencySet.new
+        tasks = DependencySet.new
+        images = DependencySet.new
 
         dependency_files.each do |file|
-          parse_file(file).each { |dependency| dependency_set << dependency }
+          parse_file(file).each do |dependency|
+            (dependency.package_manager == "docker" ? images : tasks) << dependency
+          end
         end
 
-        dependency_set.dependencies
+        tasks.dependencies + images.dependencies
       end
 
       sig { returns(Ecosystem) }
@@ -55,13 +60,51 @@ module Dependabot
         content = file.content
         return [] if content.nil? || content.strip.empty?
 
-        parsed = begin
-          YAML.safe_load(content, aliases: true, permitted_classes: [Date, Time])
-        rescue Psych::Exception => e
-          raise Dependabot::DependencyFileNotParseable.new(file.path, e.message)
+        parsed = YAML.safe_load(content, aliases: true, permitted_classes: [Date, Time])
+        task_references(parsed).filter_map { |reference| build_dependency(reference, file) } +
+          ImageReferences.in_yaml(content).filter_map { |reference| build_image_dependency(reference, file) }
+      rescue Psych::Exception => e
+        raise Dependabot::DependencyFileNotParseable.new(file.path, e.message)
+      end
+
+      sig do
+        params(reference: ImageReferences::Reference, file: Dependabot::DependencyFile)
+          .returns(T.nilable(Dependabot::Dependency))
+      end
+      def build_image_dependency(reference, file)
+        if reference.requires_explicit_registry?
+          Dependabot.logger.warn(
+            "Skipping image #{reference.literal} in #{file.path}: " \
+            "include the registry hostname in image when using a service connection"
+          )
+          return
         end
 
-        task_references(parsed).filter_map { |reference| build_dependency(reference, file) }
+        registry = ImageReferences.normalized_registry(reference.registry || default_registry)
+        docker_hub = registry == ImageReferences::DOCKER_HUB
+        repository = reference.repository
+        repository = "library/#{repository}" if docker_hub && !repository.include?("/")
+        source = { registry: registry, repository: repository, tag: reference.tag, digest: reference.digest }.compact
+        Dependency.new(
+          name: "#{docker_hub ? 'docker.io' : registry}/#{repository}",
+          package_manager: "docker",
+          version: reference.tag || reference.digest,
+          requirements: [{
+            requirement: nil,
+            file: file.name,
+            groups: [],
+            source: source,
+            metadata: { image: reference.literal }
+          }]
+        )
+      end
+
+      sig { returns(String) }
+      def default_registry
+        @default_registry ||= T.let(
+          Shared::Utils::CredentialsFinder.new(credentials).base_registry || ImageReferences::DOCKER_HUB,
+          T.nilable(String)
+        )
       end
 
       # Task references occur in step lists, including deployment hooks and

@@ -27,6 +27,41 @@ RSpec.describe Dependabot::AzurePipelines::FileParser do
         expect(parser.parse.map(&:name)).to contain_exactly("UseDotNet", "PublishTestResults")
       end
 
+      context "with named, inline service, and job containers" do
+        let(:pipeline_content) { fixture("projects", "containers", "azure-pipelines.yml") }
+
+        it "finds literal pinned images and keeps tasks and registries distinct" do
+          expect(parser.parse.map { |dependency| [dependency.package_manager, dependency.name] }).to contain_exactly(
+            %w(azure_pipelines Docker),
+            %w(docker docker.io/library/postgres),
+            %w(docker docker.io/library/python),
+            %w(docker example.azurecr.io/team/redis),
+            %w(docker example.com/team/redis)
+          )
+        end
+
+        it "keeps the distinct pins for the same image" do
+          image = parser.parse.find { |dependency| dependency.name == "docker.io/library/postgres" }
+          expect(image.requirements.map { |requirement| requirement.source[:tag] }).to contain_exactly("16.4", "16.3")
+        end
+      end
+
+      context "with root-level job container and inline service containers" do
+        let(:pipeline_content) do
+          <<~YAML
+            container: ubuntu:24.04
+            services:
+              db: {image: postgres:16.4, ports: [5432]}
+            steps:
+              - script: echo test
+          YAML
+        end
+
+        it "finds both images in the single-job pipeline" do
+          expect(parser.parse.map(&:name)).to contain_exactly("docker.io/library/ubuntu", "docker.io/library/postgres")
+        end
+      end
+
       it "records the pinned version and requirement" do
         dependency = parser.parse.find { |dep| dep.name == "UseDotNet" }
 
