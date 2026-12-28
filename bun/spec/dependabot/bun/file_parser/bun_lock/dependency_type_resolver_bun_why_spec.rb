@@ -1,7 +1,5 @@
-# typed: false
+# typed: strict
 # frozen_string_literal: true
-
-# Sorbet cannot resolve the child-context-only fixtures and the bun subprocess results.
 
 require "fileutils"
 require "open3"
@@ -14,12 +12,10 @@ require "dependabot/bun/file_parser/bun_lock/dependency_type_resolver"
 # packages are keyed or linked shows up here. `bun why` prints every path to a
 # package and starts a path with "dev" when it begins at a devDependencies entry.
 RSpec.describe Dependabot::Bun::FileParser::BunLock::DependencyTypeResolver do
+  extend T::Sig
+
+  sig { returns(String) }
   let(:project_dir) { Dir.mktmpdir }
-  let(:lockfile) do
-    Dependabot::Bun::FileParser::BunLock.new(
-      Dependabot::DependencyFile.new(name: "bun.lock", content: File.read(File.join(project_dir, "bun.lock")))
-    )
-  end
 
   before do
     skip "bun is not installed" unless system("bun", "--version", out: File::NULL, err: File::NULL)
@@ -28,6 +24,7 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock::DependencyTypeResolver do
   after { FileUtils.remove_entry(project_dir) }
 
   # Returns { "name@version" => true } for packages bun why reports as development only.
+  sig { params(dir: String).returns(T::Hash[String, T::Boolean]) }
   def bun_why_development(dir)
     output, status = Open3.capture2e("bun", "why", "*", chdir: dir)
     output = output.force_encoding(Encoding::UTF_8)
@@ -46,6 +43,7 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock::DependencyTypeResolver do
   end
 
   # The last line of each printed path, which names the workspace the path starts from.
+  sig { params(lines: T::Array[String]).returns(T::Array[String]) }
   def path_starts(lines)
     nodes = lines.filter_map do |line|
       marker = line.index("─ ")
@@ -58,11 +56,16 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock::DependencyTypeResolver do
     end
   end
 
+  sig { returns(T::Hash[String, T::Boolean]) }
   def resolver_development
-    production_by_key = described_class.new(workspaces: lockfile.workspaces, records: lockfile.records)
-                                       .production_by_key
+    content = File.read(File.join(project_dir, "bun.lock"))
+    lockfile = Dependabot::Bun::FileParser::BunLock.new(
+      Dependabot::DependencyFile.new(name: "bun.lock", content: content)
+    )
+    records = T.must(lockfile.records)
+    production_by_key = described_class.new(workspaces: lockfile.workspaces, records: records).production_by_key
 
-    lockfile.records.each_with_object({}) do |(key, record), result|
+    records.each_with_object({}) do |(key, record), result|
       next unless record.version
 
       # bun why reports each name@version once, across every copy (such as "app/ms" and
@@ -72,27 +75,41 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock::DependencyTypeResolver do
     end
   end
 
-  %w(
-    simple_v1
-    grapher_with_subdeps
-    wildcard
-    workspace_dependency_types
-    direct_dev_transitive_production
-    direct_dev_unrelated_production_copy
-    multi_manifest_dev_dependency
-  ).each do |fixture_name|
-    context "with the #{fixture_name} fixture" do
-      before do
-        fixture_dir = File.expand_path("../../../../fixtures/projects/bun/#{fixture_name}", __dir__)
-        FileUtils.cp_r("#{fixture_dir}/.", project_dir)
-      end
+  sig { params(fixture_name: String).void }
+  def expect_agreement_with_bun_why(fixture_name)
+    fixture_dir = File.expand_path("../../../../fixtures/projects/bun/#{fixture_name}", __dir__)
+    FileUtils.cp_r("#{fixture_dir}/.", project_dir)
+    expected = bun_why_development(project_dir)
 
-      it "agrees with bun why" do
-        expected = bun_why_development(project_dir)
+    expect(expected).not_to be_empty
+    expect(resolver_development.select { |label, _| expected.key?(label) }).to eq(expected)
+  end
 
-        expect(expected).not_to be_empty
-        expect(resolver_development.slice(*expected.keys)).to eq(expected)
-      end
-    end
+  it "agrees with bun why for the simple_v1 fixture" do
+    expect_agreement_with_bun_why("simple_v1")
+  end
+
+  it "agrees with bun why for the grapher_with_subdeps fixture" do
+    expect_agreement_with_bun_why("grapher_with_subdeps")
+  end
+
+  it "agrees with bun why for the wildcard fixture" do
+    expect_agreement_with_bun_why("wildcard")
+  end
+
+  it "agrees with bun why for the workspace_dependency_types fixture" do
+    expect_agreement_with_bun_why("workspace_dependency_types")
+  end
+
+  it "agrees with bun why for the direct_dev_transitive_production fixture" do
+    expect_agreement_with_bun_why("direct_dev_transitive_production")
+  end
+
+  it "agrees with bun why for the direct_dev_unrelated_production_copy fixture" do
+    expect_agreement_with_bun_why("direct_dev_unrelated_production_copy")
+  end
+
+  it "agrees with bun why for the multi_manifest_dev_dependency fixture" do
+    expect_agreement_with_bun_why("multi_manifest_dev_dependency")
   end
 end
