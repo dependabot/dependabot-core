@@ -491,6 +491,7 @@ module Dependabot
       sig { params(tag: Dependabot::Docker::Tag).returns(T.nilable(Time)) }
       def registry_tag_release_date(tag)
         return docker_hub_tag_release_date(tag) if using_dockerhub?
+        return google_registry_tag_release_date(tag) if using_google_container_registry?
 
         Dependabot.logger.info(
           "No verified registry publication date source for #{registry_hostname}; " \
@@ -535,6 +536,26 @@ module Dependabot
 
         timestamp = metadata["tag_last_pushed"]
         Time.iso8601(timestamp) if timestamp.is_a?(String)
+      end
+
+      sig { params(tag: Dependabot::Docker::Tag).returns(T.nilable(Time)) }
+      def google_registry_tag_release_date(tag)
+        tags_from_registry
+        digest = digest_of(tag.name)
+        return unless digest
+
+        metadata = @google_registry_manifests&.fetch("sha256:#{digest}", nil)
+        return unless metadata.is_a?(Hash)
+
+        # The listing and manifest lookup may disagree if the tag moved.
+        tags = metadata["tag"]
+        return unless tags.is_a?(Array) && tags.include?(tag.name)
+
+        timestamp = metadata["timeUploadedMs"]
+        return unless timestamp.is_a?(String) && timestamp.match?(/\A[0-9]+\z/)
+
+        milliseconds = timestamp.to_i
+        Time.at(Rational(milliseconds, 1000)).utc if milliseconds.positive?
       end
 
       sig { params(metadata_digest: Object, digest: String).returns(T::Boolean) }
@@ -772,6 +793,7 @@ module Dependabot
           else
             client.tags(docker_repo_name, auto_paginate: true)
           end
+        cache_google_registry_manifests(response)
         response.fetch("tags").map { |name| Tag.new(name) }
       rescue *transient_docker_errors
         attempt ||= 1
@@ -783,6 +805,17 @@ module Dependabot
         raise if page_size || registry_http_status(e) == 429
 
         fetch_tags_from_registry(page_size: TAGS_PAGE_SIZE)
+      end
+
+      sig { params(response: T::Hash[String, Object]).void }
+      def cache_google_registry_manifests(response)
+        return unless using_google_container_registry? && !should_skip_cooldown?
+
+        manifests = response["manifest"]
+        @google_registry_manifests = T.let(
+          manifests.is_a?(Hash) ? manifests : nil,
+          T.nilable(T::Hash[String, Object])
+        )
       end
 
       # docker_registry2 1.19.0 only exposes the status in the exception message.
@@ -889,6 +922,11 @@ module Dependabot
       sig { returns(T::Boolean) }
       def using_dockerhub?
         registry_hostname == "registry.hub.docker.com"
+      end
+
+      sig { returns(T::Boolean) }
+      def using_google_container_registry?
+        %w(gcr.io us.gcr.io eu.gcr.io asia.gcr.io).include?(registry_hostname)
       end
 
       sig { returns(T.nilable(Dependabot::Credential)) }
