@@ -258,6 +258,31 @@ module Dependabot
         )
       end
 
+      # Preserve the job's experiments while allowing package managers
+      # to supply additional dependency-specific checker options.
+      sig { params(job: Dependabot::Job, dependency: Dependabot::Dependency).returns(T::Hash[Symbol, T.anything]) }
+      def version_checker_options(job, dependency)
+        options = job.experiments
+        return options.merge(cargo_version_checker_options(job, dependency)) if job.package_manager == "cargo"
+
+        options
+      end
+
+      # Cargo can lock a dependency at multiple versions. Semver ignore ranges
+      # are relative to each locked version, so provide separate ranges when they differ.
+      sig { params(job: Dependabot::Job, dependency: Dependabot::Dependency).returns(T::Hash[Symbol, T.anything]) }
+      def cargo_version_checker_options(job, dependency)
+        return {} if job.security_updates_only?
+
+        locked = dependency.metadata_dependencies(:all_versions)
+        return {} if locked.nil? || locked.size <= 1
+
+        ranges = locked.to_h { |dep| [dep.version, job.ignore_conditions_for(dep)] }
+        return {} if ranges.values.uniq.one?
+
+        { cargo_ignored_versions_by_locked_version: ranges }
+      end
+
       # Emits a counter when a GitHub Security blocklist entry applies to a
       # dependency Core is actively checking for updates.
       #
