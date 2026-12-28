@@ -14,6 +14,7 @@ require "dependabot/uv/language_version_manager"
 require "dependabot/uv/native_helpers"
 require "dependabot/uv/name_normaliser"
 require "dependabot/uv/authed_url_builder"
+require "dependabot/python/dependency_hashes"
 
 module Dependabot
   module Uv
@@ -202,7 +203,8 @@ module Dependabot
               removed: dep.removed?
             )],
             dependency_files: files,
-            credentials: credentials
+            credentials: credentials,
+            index_urls: @index_urls
           ).updated_dependency_files
         end
         sig do
@@ -245,9 +247,9 @@ module Dependabot
           )
         end
 
-        sig { returns(T::Hash[String, T.untyped]) }
+        sig { returns(T::Hash[String, String]) }
         def python_env
-          env = {}
+          env = T.let({}, T::Hash[String, String])
 
           # Handle Apache Airflow 1.10.x installs
           if dependency_files.any? { |f| T.must(f.content).include?("apache-airflow") }
@@ -293,7 +295,8 @@ module Dependabot
             dependency_name: T.must(dependency).name,
             old_requirement: old_req.requirement_string,
             new_requirement: "==#{T.must(dependency).version}",
-            index_urls: @index_urls
+            index_urls: @index_urls,
+            dependency_file_name: file.name
           ).updated_content
         end
 
@@ -313,7 +316,8 @@ module Dependabot
             dependency_name: T.must(dependency).name,
             old_requirement: old_req.requirement_string,
             new_requirement: T.must(T.must(new_req).requirement_string),
-            index_urls: @index_urls
+            index_urls: @index_urls,
+            dependency_file_name: file.name
           ).updated_content
         end
 
@@ -388,50 +392,59 @@ module Dependabot
             deps_to_augment_hashes_for(updated_content, original_content)
 
           updated_content_with_hashes = updated_content
-          deps_to_update.each do |mtch|
-            updated_string = mtch.to_s.sub(
+          deps_to_update.each do |entry|
+            updated_string = entry.text.sub(
               RequirementParser::HASHES,
               package_hashes_for(
-                name: mtch.named_captures.fetch("name"),
-                version: mtch.named_captures.fetch("version"),
-                algorithm: mtch.named_captures.fetch("algorithm")
-              ).sort.join(T.must(hash_separator(mtch.to_s)))
+                name: entry.name,
+                version: entry.version,
+                algorithm: entry.required_algorithm
+              ).sort.join(T.must(hash_separator(entry.text)))
             )
 
-            updated_content_with_hashes = updated_content_with_hashes
-                                          .gsub(mtch.to_s, updated_string)
+            updated_content_with_hashes = updated_content_with_hashes.gsub(entry.text, updated_string)
           end
           updated_content_with_hashes
         end
 
-        sig { params(updated_content: String, original_content: String).returns(T::Array[T.untyped]) }
+        sig do
+          params(updated_content: String, original_content: String)
+            .returns(T::Array[RequirementParser::CompiledRequirement])
+        end
         def deps_to_augment_hashes_for(updated_content, original_content)
-          regex = /^#{RequirementParser::INSTALL_REQ_WITH_REQUIREMENT}/o
+          updated = RequirementParser.compiled_requirements(updated_content)
+          original = RequirementParser.compiled_requirements(original_content)
+          new_deps = T.let([], T::Array[RequirementParser::CompiledRequirement])
+          changed_hashes_deps = T.let([], T::Array[RequirementParser::CompiledRequirement])
 
-          new_matches = []
-          updated_content.scan(regex) { new_matches << Regexp.last_match }
+          updated.each do |entry|
+            previous = matching_old_requirement(original, entry)
+            next new_deps << entry unless previous
 
-          old_matches = []
-          original_content.scan(regex) { old_matches << Regexp.last_match }
+            old_hashes = previous.hashes
+            new_hashes = entry.hashes
+            # `uv export` writes an entry without hashes when the package's index publishes none
+            next unless old_hashes && new_hashes
 
-          new_deps = []
-          changed_hashes_deps = []
-
-          new_matches.each do |mtch|
-            nm = mtch.named_captures["name"]
-            old_match = old_matches.find { |m| m.named_captures["name"] == nm }
-
-            next new_deps << mtch unless old_match
-            next unless old_match.named_captures["hashes"]
-
-            old_count = old_match.named_captures["hashes"].split("--hash").count
-            new_count = mtch.named_captures["hashes"].split("--hash").count
-            changed_hashes_deps << mtch if new_count < old_count
+            changed_hashes_deps << entry if new_hashes.split("--hash").count < old_hashes.split("--hash").count
           end
 
           return [] if changed_hashes_deps.none?
 
           [*new_deps, *changed_hashes_deps]
+        end
+
+        # A package can be listed more than once, for example once per platform when each platform resolves from its
+        # own index, so compare with the entry for the same version before falling back to the first one of that name.
+        sig do
+          params(
+            original: T::Array[RequirementParser::CompiledRequirement],
+            entry: RequirementParser::CompiledRequirement
+          ).returns(T.nilable(RequirementParser::CompiledRequirement))
+        end
+        def matching_old_requirement(original, entry)
+          same_name = original.select { |candidate| candidate.name == entry.name }
+          same_name.find { |candidate| candidate.version == entry.version } || same_name.first
         end
 
         sig { params(name: String, version: String, algorithm: String).returns(T::Array[String]) }
@@ -453,10 +466,8 @@ module Dependabot
               # Skip this index if helper returned nil (can happen with unavailable registries)
               next if helper_result.nil?
 
-              native_helper_hashes = T.cast(
-                helper_result,
-                T::Array[T::Hash[String, String]]
-              ).map { |h| "--hash=#{algorithm}:#{h['hash']}" }
+              native_helper_hashes = Python::DependencyHashes.from_helper_result(helper_result)
+                                                             .map { |hash| "--hash=#{algorithm}:#{hash}" }
 
               hashes.concat(native_helper_hashes)
             rescue SharedHelpers::HelperSubprocessFailed => e

@@ -1,8 +1,16 @@
 {
   "repositories": [
       {
-          "type": "vcs",
-          "url": "https://github.com/dependabot/monolog"
+          "type": "package",
+          "package": {
+              "name": "monolog/monolog",
+              "version": "dev-example",
+              "source": {
+                  "type": "git",
+                  "url": "https://github.com/dependabot/monolog.git",
+                  "reference": "bad7b03b1e4861c4657ede17a88f13ef479db482"
+              }
+          }
       }
   ],
   "require": {

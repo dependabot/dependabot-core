@@ -17,6 +17,9 @@ end
 
 require "#{common_dir}/spec/spec_helper.rb"
 
+# turbo_tests splits spec files by size, so one worker can finish more than ten minutes before the slowest one.
+SimpleCov.merge_timeout(3600)
+
 sig do
   params(
     name: String,
@@ -52,4 +55,15 @@ def create_dependency(
       source: source
     }]
   )
+end
+
+# Runtime and package-manager selection use thread-local job state. Clear active selections after each example
+# so one repository cannot decide which Node, npm, or pnpm a later spec runs.
+RSpec.configure do |config|
+  config.after do
+    Thread.current[:npm_and_yarn_dependency_files] = nil
+    Thread.current[:npm_and_yarn_credentials] = nil
+    Thread.current[:npm_and_yarn_node_version_manager] = nil
+    Thread.current[:npm_and_yarn_npm_version_selector] = nil
+  end
 end

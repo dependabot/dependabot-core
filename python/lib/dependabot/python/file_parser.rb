@@ -8,6 +8,7 @@ require "dependabot/file_parsers/base"
 require "dependabot/file_parsers/base/dependency_set"
 require "dependabot/shared_helpers"
 require "dependabot/python/requirement"
+require "dependabot/python/requirement_parser"
 require "dependabot/errors"
 require "dependabot/python/language"
 require "dependabot/python/native_helpers"
@@ -15,6 +16,8 @@ require "dependabot/python/name_normaliser"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/package_manager"
+require "dependabot/python/marker_evaluator"
+require "dependabot/python/requirement_references"
 
 module Dependabot
   module Python
@@ -126,7 +129,7 @@ module Dependabot
 
         return PipCompilePackageManager.new(T.must(detect_pipcompile_version)) if detect_pipcompile_version
 
-        PipPackageManager.new(detect_pip_version)
+        PipPackageManager.new(T.must(detect_pip_version))
       end
 
       # Detects the version of poetry. If the version cannot be detected, it returns nil
@@ -135,13 +138,8 @@ module Dependabot
         if poetry_files
           package_manager = PoetryPackageManager::NAME
 
-          version = package_manager_version(package_manager)
-                    .to_s.split("version ").last&.split(")")&.first
-
-          log_if_version_malformed(package_manager, version)
-
-          # makes sure we have correct version format returned
-          version if version&.match?(/^\d+(?:\.\d+)*$/)
+          version = package_manager_version(package_manager)&.split("version ")&.last&.split(")")&.first
+          version if version && valid_package_manager_version?(package_manager, version)
         end
       rescue StandardError
         nil
@@ -166,13 +164,8 @@ module Dependabot
         if pipcompile_in_file
           package_manager = PipCompilePackageManager::NAME
 
-          version = package_manager_version(package_manager)
-                    .to_s.split("version ").last&.split(")")&.first
-
-          log_if_version_malformed(package_manager, version)
-
-          # makes sure we have correct version format returned
-          version if version&.match?(/^\d+(?:\.\d+)*$/)
+          version = package_manager_version(package_manager)&.split("version ")&.last&.split(")")&.first
+          version if version && valid_package_manager_version?(package_manager, version)
         end
       rescue StandardError
         nil
@@ -184,34 +177,25 @@ module Dependabot
         if pipenv_files
           package_manager = PipenvPackageManager::NAME
 
-          version = package_manager_version(package_manager)
-                    .to_s.split("version ").last&.strip
-
-          log_if_version_malformed(package_manager, version)
-
-          # makes sure we have correct version format returned
-          version if version&.match?(/^\d+(?:\.\d+)*$/)
+          version = package_manager_version(package_manager)&.split("version ")&.last&.strip
+          version if version && valid_package_manager_version?(package_manager, version)
         end
       rescue StandardError
         nil
       end
 
-      # Detects the version of pip. If the version cannot be detected, it returns 0.0
-      sig { returns(String) }
+      sig { returns(T.nilable(String)) }
       def detect_pip_version
         package_manager = PipPackageManager::NAME
+        version = package_manager_version(package_manager)&.split("from")&.first&.split("pip")&.last&.strip
+        return unless version
 
-        version = package_manager_version(package_manager)
-                  .split("from").first&.split("pip")&.last&.strip
-
-        log_if_version_malformed(package_manager, version)
-
-        version&.match?(/^\d+(?:\.\d+)*$/) ? version : UNDETECTED_PACKAGE_MANAGER_VERSION
+        valid_package_manager_version?(package_manager, version) ? version : UNDETECTED_PACKAGE_MANAGER_VERSION
       rescue StandardError
         nil
       end
 
-      sig { params(package_manager: String).returns(T.any(String, T.untyped)) }
+      sig { params(package_manager: String).returns(T.nilable(String)) }
       def package_manager_version(package_manager)
         version_info = SharedHelpers.run_shell_command("pyenv exec #{package_manager} --version")
         Dependabot.logger.info("Package manager #{package_manager}, Info : #{version_info}")
@@ -234,14 +218,11 @@ module Dependabot
       end
 
       sig { params(package_manager: String, version: String).returns(T::Boolean) }
-      def log_if_version_malformed(package_manager, version)
-        # logs warning if malformed version is found
-        if version.match?(/^\d+(?:\.\d+)*$/)
-          true
-        else
-          Dependabot.logger.warn("Detected #{package_manager} with malformed version #{version}")
-          false
-        end
+      def valid_package_manager_version?(package_manager, version)
+        return true if version.match?(/^\d+(?:\.\d+)*$/)
+
+        Dependabot.logger.warn("Detected #{package_manager} with malformed version #{version}")
+        false
       end
 
       sig { returns(String) }
@@ -292,14 +273,16 @@ module Dependabot
       sig { returns(DependencySet) }
       def requirement_dependencies
         dependencies = DependencySet.new
-        parsed_requirement_files.each do |dep|
-          # If a requirement has a `<`, `<=` or '==' marker then updating it is
-          # probably blocked. Ignore it.
-          next if blocking_marker?(dep)
+        # If a requirement has a `<`, `<=` or '==' marker then updating it is
+        # probably blocked. Ignore it.
+        unblocked = parsed_requirement_files.reject { |dep| blocking_marker?(dep) }
+        entries, constraints = split_constraints(unblocked)
+        pins = constraint_pins(constraints)
 
+        entries.each do |dep|
           name = dep.name
           file = dep.file
-          version = dep.version
+          version = dep.version || pins[NameNormaliser.normalise(name)]
           original_file = get_original_file(file)
 
           requirements =
@@ -328,6 +311,51 @@ module Dependabot
         dependencies
       end
 
+      # Without roots every requirements file is parsed as its own manifest, so `-c` entries are kept as
+      # requirements of the constraints file. From roots, they follow pip and only pin versions.
+      sig do
+        params(parsed: T::Array[PepDependency])
+          .returns([T::Array[PepDependency], T::Array[PepDependency]])
+      end
+      def split_constraints(parsed)
+        return [parsed, []] unless requirement_roots
+
+        parsed.partition { |dep| !dep.constraint }
+      end
+
+      sig { params(constraints: T::Array[PepDependency]).returns(T::Hash[String, String]) }
+      def constraint_pins(constraints)
+        constraints.each_with_object({}) do |dep, pins|
+          version = dep.version
+          pins[NameNormaliser.normalise(dep.name)] ||= version if version
+        end
+      end
+
+      # Updates need every file parsed as a manifest so they can update pins in constraints files, so parsing
+      # from roots is opt-in. A root is any requirements file not pulled in by another via `-r`/`-c`, as pip
+      # would only read those through the reference. A reference loop leaves files no root reaches; parse
+      # everything so pip reports it.
+      sig { returns(T.nilable(T::Array[String])) }
+      def requirement_roots
+        return unless options[:requirement_roots]
+
+        references = requirement_files.to_h do |file|
+          [Pathname.new(file.name).cleanpath.to_path, RequirementReferences.paths(file)]
+        end
+        roots = references.keys - references.values.flatten
+        # A root pip-compile input may constrain itself to its own output, which is still installed directly.
+        roots |= roots.filter_map { |name| name.sub(/\.in\z/, ".txt") if name.end_with?(".in") } & references.keys
+        roots if reaches_every_file?(roots, references)
+      end
+
+      sig { params(roots: T::Array[String], references: T::Hash[String, T::Array[String]]).returns(T::Boolean) }
+      def reaches_every_file?(roots, references)
+        reached = T.let(Set.new(roots), T::Set[String])
+        queue = roots.dup
+        references.fetch(T.must(queue.shift), []).each { |path| queue << path if reached.add?(path) } until queue.empty?
+        references.keys.all? { |name| reached.include?(name) }
+      end
+
       sig { params(name: T.nilable(String), version: T.nilable(String)).returns(T::Boolean) }
       def old_pyyaml?(name, version)
         major_version = version&.split(".")&.first
@@ -351,8 +379,8 @@ module Dependabot
 
         version = python_raw_version
 
-        if marker.include?("python_version")
-          !marker_satisfied?(marker, version)
+        if marker.match?(/\bpython(?:_full)?_version\b/)
+          !marker_evaluator.marker_satisfied?(marker: marker, python_version: version)
         else
           return true if marker.include?("<")
           return false if marker.include?(">")
@@ -361,52 +389,12 @@ module Dependabot
         end
       end
 
-      sig { params(marker: String, python_version: T.any(String, Integer, Gem::Version)).returns(T::Boolean) }
-      def marker_satisfied?(marker, python_version)
-        conditions = marker.split(/\s+(and|or)\s+/)
-
-        # Explicitly define the type of result as T::Boolean
-        result = T.let(evaluate_condition(T.must(conditions.shift), python_version), T::Boolean)
-
-        until conditions.empty?
-          operator = conditions.shift
-          next_condition = T.must(conditions.shift)
-          next_result = evaluate_condition(next_condition, python_version)
-
-          result = if operator == "and"
-                     result && next_result
-                   else
-                     result || next_result
-                   end
-        end
-
-        result
-      end
-
-      sig do
-        params(
-          condition: String,
-          python_version: T.any(String, Integer, Gem::Version)
-        ).returns(T::Boolean)
-      end
-      def evaluate_condition(condition, python_version)
-        operator, version = condition.match(/([<>=!]=?)\s*"?([\d.]+)"?/)&.captures
-        return false unless version
-
-        case operator
-        when "<"
-          Dependabot::Python::Version.new(python_version) < Dependabot::Python::Version.new(version)
-        when "<="
-          Dependabot::Python::Version.new(python_version) <= Dependabot::Python::Version.new(version)
-        when ">"
-          Dependabot::Python::Version.new(python_version) > Dependabot::Python::Version.new(version)
-        when ">="
-          Dependabot::Python::Version.new(python_version) >= Dependabot::Python::Version.new(version)
-        when "=="
-          Dependabot::Python::Version.new(python_version) == Dependabot::Python::Version.new(version)
-        else
-          false
-        end
+      sig { returns(MarkerEvaluator) }
+      def marker_evaluator
+        @marker_evaluator ||= T.let(
+          MarkerEvaluator.new(non_python_markers_satisfied: true),
+          T.nilable(MarkerEvaluator)
+        )
       end
 
       sig { returns(DependencySet) }
@@ -426,7 +414,7 @@ module Dependabot
           result = SharedHelpers.run_helper_subprocess(
             command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
             function: "parse_requirements",
-            args: [Dir.pwd]
+            args: [Dir.pwd, requirement_roots].compact
           )
 
           requirements = PepDependency.from_requirements_helper_result(result)
@@ -474,18 +462,8 @@ module Dependabot
           .each do |file|
             path = file.name
             FileUtils.mkdir_p(Pathname.new(path).dirname)
-            File.write(path, remove_imports(file))
+            File.write(path, RequirementParser.content_for_helper(file))
           end
-      end
-
-      sig { params(file: T.untyped).returns(T.untyped) }
-      def remove_imports(file)
-        return file.content if file.path.end_with?(".tar.gz", ".whl", ".zip")
-
-        file.content.lines
-            .reject { |l| l.match?(/^['"]?(?<path>\..*?)(?=\[|#|'|"|$)/) }
-            .reject { |l| l.match?(/^(?:-e)\s+['"]?(?<path>.*?)(?=\[|#|'|"|$)/) }
-            .join
       end
 
       sig { params(name: String, extras: T::Array[String]).returns(String) }
@@ -500,7 +478,7 @@ module Dependabot
         { extras: extras.join(",") }
       end
 
-      sig { override.returns(T.untyped) }
+      sig { override.void }
       def check_required_files
         filenames = dependency_files.map(&:name)
         return if filenames.any? { |name| name.end_with?(".txt", ".in") }

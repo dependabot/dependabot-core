@@ -416,6 +416,59 @@ RSpec.describe Dependabot::SharedHelpers do
     end
   end
 
+  describe Dependabot::SharedHelpers::HelperSubprocessFailed do
+    subject(:fingerprint) do
+      described_class.new(message: "failed", error_context: error_context).sentry_context[:fingerprint]
+    end
+
+    context "with an explicit fingerprint" do
+      let(:error_context) { { command: "git clone https://example.com/a.git /tmp/x", fingerprint: "git clone <url>" } }
+
+      it "uses it unchanged" do
+        expect(fingerprint).to eq(["git clone <url>"])
+      end
+    end
+
+    context "with a command containing run-specific values" do
+      let(:error_context) do
+        {
+          command: "git clone --no-recurse-submodules https://github.com/org/repo.git " \
+                   "/home/dependabot/dependabot-updater/tmp/d20250101-1-abc123/repo"
+        }
+      end
+
+      it "replaces URLs and paths with placeholders" do
+        expect(fingerprint).to eq(["git clone --no-recurse-submodules <url> <path>"])
+      end
+    end
+
+    context "with commands that differ only by package version" do
+      it "groups them together" do
+        fingerprints = ["corepack npm@12.2.3 install", "corepack npm@12 install"].map do |command|
+          described_class.new(message: "failed", error_context: { command: command }).sentry_context[:fingerprint]
+        end
+
+        expect(fingerprints.uniq).to eq([["corepack npm@<version> install"]])
+      end
+    end
+
+    context "with values that only look like run-specific ones" do
+      let(:error_context) { { command: "git ls-remote git@github.com:org/repo.git /tmpfile" } }
+
+      it "leaves them unchanged" do
+        expect(fingerprint).to eq(["git ls-remote git@github.com:org/repo.git /tmpfile"])
+      end
+    end
+
+    context "without a command or fingerprint" do
+      let(:error_context) { { function: "update" } }
+
+      it "has no fingerprint" do
+        expect(fingerprint).to eq([nil])
+      end
+    end
+  end
+
   describe ".escape_command" do
     subject(:escape_command) do
       described_class.escape_command(command)
@@ -847,16 +900,22 @@ RSpec.describe Dependabot::SharedHelpers do
       expect(sanitized["registry"]).to eq("https://jfrogghdemo.jfrog.io/artifactory/api/npm/db-dependabot-local/")
     end
 
-    it "does not redact non-token keys" do
+    it "redacts keys ending in a KEY segment" do
       env = {
         "SHORT_KEY" => "short",
+        "hex_api_key" => "api-key",
+        "COREPACK_INTEGRITY_KEYS" => "integrity-config",
+        "KEY_PATH" => "/path/to/key",
         "LONG_VALUE" => "a" * 50,
         "SOME_TOKEN" => "should-be-redacted"
       }
 
       sanitized = described_class.sanitize_env_for_logging(env)
 
-      expect(sanitized["SHORT_KEY"]).to eq("short")
+      expect(sanitized["SHORT_KEY"]).to eq("<redacted>")
+      expect(sanitized["hex_api_key"]).to eq("<redacted>")
+      expect(sanitized["COREPACK_INTEGRITY_KEYS"]).to eq("integrity-config")
+      expect(sanitized["KEY_PATH"]).to eq("/path/to/key")
       expect(sanitized["LONG_VALUE"]).to eq("a" * 50)
       expect(sanitized["SOME_TOKEN"]).to eq("<redacted>")
     end

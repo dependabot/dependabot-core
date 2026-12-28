@@ -6,6 +6,7 @@ require "sorbet-runtime"
 require "uri"
 
 require "dependabot/bundler/update_checker"
+require "dependabot/bundler/checksum_mismatch"
 require "dependabot/bundler/native_helpers"
 require "dependabot/bundler/helpers"
 require "dependabot/logger"
@@ -24,7 +25,7 @@ module Dependabot
 
         abstract!
 
-        sig { abstract.returns(T::Hash[Symbol, T.untyped]) }
+        sig { abstract.returns(T::Hash[Symbol, T.anything]) }
         def options; end
 
         sig { abstract.returns(T::Array[Dependabot::DependencyFile]) }
@@ -118,6 +119,8 @@ module Dependabot
         # rubocop:disable Metrics/MethodLength
         sig { params(error: Dependabot::SharedHelpers::HelperSubprocessFailed).returns(T.noreturn) }
         def handle_bundler_errors(error)
+          raise_if_checksum_mismatch(error)
+
           if error.error_class == "JSON::ParserError"
             msg = "Error evaluating your dependency files: #{error.message}"
             raise Dependabot::DependencyFileNotEvaluatable, msg
@@ -206,6 +209,15 @@ module Dependabot
         # rubocop:enable Metrics/AbcSize
         # rubocop:enable Metrics/MethodLength
 
+        sig { params(error: Dependabot::SharedHelpers::HelperSubprocessFailed).void }
+        def raise_if_checksum_mismatch(error)
+          return unless error.error_class == ChecksumMismatch::ERROR_CLASS
+
+          # A mismatch that isn't mapped (on Bundler itself) is re-raised as-is,
+          # so callers don't mistake it for an ordinary resolution failure.
+          raise ChecksumMismatch.error_for(error) || error
+        end
+
         # When Bundler fails to parse gem metadata served by a registry's compact
         # index, surface it as a private source error (the registry returned bad
         # data) rather than blaming the user's dependency files. Returns nil when
@@ -245,10 +257,10 @@ module Dependabot
           private_registry_credentials.filter_map { |cred| cred["host"] }.first
         end
 
-        sig { returns(T::Array[T::Hash[String, T.untyped]]) }
+        sig { returns(T::Array[T::Hash[String, String]]) }
         def inaccessible_git_dependencies
           in_a_native_bundler_context(error_handling: false) do |tmp_dir|
-            git_specs = NativeHelpers.run_bundler_subprocess(
+            result = NativeHelpers.run_bundler_subprocess(
               bundler_version: bundler_version,
               function: "git_specs",
               options: options,
@@ -258,16 +270,22 @@ module Dependabot
                 credentials: credentials
               }
             )
-            git_specs.reject do |spec|
-              uri = URI.parse(spec.fetch("auth_uri"))
-              next false unless uri.scheme&.match?(/https?/o)
+            specs_with_uris = HelperRecords.git_specs(result).map do |spec|
+              [spec, URI.parse(spec.fetch("auth_uri"))]
+            rescue URI::InvalidURIError
+              raise URI::InvalidURIError.new("Invalid git_specs auth_uri"), cause: nil
+            end
 
-              Dependabot::RegistryClient.get(
+            specs_with_uris.filter_map do |spec, uri|
+              next spec unless uri.scheme&.match?(/https?/o)
+
+              response = Dependabot::RegistryClient.get(
                 url: uri.to_s,
                 headers: { "Accept-Encoding" => "gzip" }
-              ).status == 200
+              )
+              spec unless response.status == 200
             rescue Excon::Error::Socket, Excon::Error::Timeout
-              false
+              spec
             end
           end
         end

@@ -12,6 +12,7 @@ require "dependabot/npm_and_yarn/pnpm_package_manager"
 require "dependabot/npm_and_yarn/language"
 require "dependabot/npm_and_yarn/constraint_helper"
 require "dependabot/npm_and_yarn/shrinkwrap_compatibility"
+require "dependabot/npm_and_yarn/npm_engines_compatibility"
 require "dependabot/package/npm_package_manager_config"
 
 module Dependabot
@@ -345,11 +346,11 @@ module Dependabot
       sig { params(name: String, version: Integer).returns(T::Boolean) }
       def should_install_guessed_version?(name, version)
         return true if name == PNPMPackageManager::NAME
+        return false unless name == NpmPackageManager::NAME && version != Helpers::NPM_DEFAULT_VERSION
 
-        # If an unpinned repository uses npm-shrinkwrap.json (which routes to npm 11 because
-        # npm 12 dropped shrinkwrap support), install/activate npm 11 through Corepack so the
-        # updater runs npm 11 rather than falling back to the image-local npm 12.
-        name == NpmPackageManager::NAME && version == Helpers::NPM_V11
+        # Without an installed version the updater runs the image-local npm 12. Install the guessed npm when
+        # npm 12 can't handle the shrinkwrap (dropped in npm 12) or can't run on the job's Node.js.
+        shrinkwrap_lockfile?(@lockfiles[:npm]) || !Helpers.image_npm_supports_node?(language.version&.to_s)
       end
       private :should_install_guessed_version?
 
@@ -446,18 +447,18 @@ module Dependabot
 
       private
 
-      # The name Corepack is asked to run. An unpinned pnpm with a lockfile older than the default pnpm reads runs
-      # as the pnpm major that wrote it, so the reported version matches the one that updates the lockfile.
+      # The name Corepack is asked to run: the pnpm major an older lockfile needs, or a version `engines.pnpm`
+      # accepts, so the reported version matches the one that updates the lockfile.
       sig { params(name: String).returns(String) }
       def runnable_package_manager_name(name)
         return name unless name == PNPMPackageManager::NAME
 
-        lockfile = @lockfiles[name.to_sym]
-        matching_major = Helpers.matching_pnpm_major(
-          lockfile_version: lockfile&.content && Helpers.pnpm_lockfile_version(lockfile),
+        version = Helpers.selected_pnpm_version(
+          lockfile: @lockfiles[name.to_sym],
+          engines_requirement: @engines&.fetch(name, nil),
           package_manager_pin: @manifest_package_manager
         )
-        matching_major ? "#{name}@#{matching_major}" : name
+        version ? "#{name}@#{version}" : name
       end
 
       sig { params(name: String).void }
@@ -564,18 +565,18 @@ module Dependabot
 
         return if engine_versions.empty?
 
-        version = shrinkwrap_compatible_version(name, engine_versions[name])
+        version = compatible_engines_version(name, engine_versions[name])
         Dependabot.logger.info("Returned (#{MANIFEST_ENGINES_KEY}) info \"#{name}\" : \"#{version}\"")
         version
       end
 
       sig { params(name: String, version: T.nilable(String)).returns(T.nilable(String)) }
-      def shrinkwrap_compatible_version(name, version)
-        return version unless version && name == NpmPackageManager::NAME && shrinkwrap_lockfile?(@lockfiles[:npm])
+      def compatible_engines_version(name, version)
+        return version unless version && name == NpmPackageManager::NAME
 
-        ShrinkwrapCompatibility.engines_version(raw_engine_constraint(name), version)
+        NpmEnginesCompatibility.version(raw_engine_constraint(name), version, language.version&.to_s, @lockfiles[:npm])
       end
-      private :shrinkwrap_compatible_version
+      private :compatible_engines_version
 
       sig { params(name: String, version: String).void }
       def ensure_shrinkwrap_supports!(name, version)
@@ -606,9 +607,7 @@ module Dependabot
       def numeric_lockfile_version(name, lockfile)
         case name
         when NpmPackageManager::NAME
-          return Helpers::NPM_V11 if shrinkwrap_lockfile?(lockfile)
-
-          Helpers.npm_version_numeric(lockfile)
+          Helpers.npm_version_numeric(lockfile, node_version: language.version&.to_s)
         when YarnPackageManager::NAME
           Helpers.yarn_version_numeric(lockfile)
         when PNPMPackageManager::NAME

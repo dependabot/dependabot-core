@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "uri"
@@ -11,6 +11,13 @@ module Dependabot
     # Parses flake.nix input URL declarations and updates their refs.
     class FlakeNixParser
       extend T::Sig
+
+      class UrlMatch < T::ImmutableStruct
+        const :url, String
+        const :url_start, Integer
+        const :url_end, Integer
+      end
+      private_constant :UrlMatch
 
       # Matches shorthand flake URLs: github:owner/repo/ref or github:owner/repo
       # Also handles gitlab: and sourcehut:~owner/repo/ref
@@ -63,15 +70,18 @@ module Dependabot
         match = find_url_match
         return unless match
 
-        url_str = match[:url]
+        url_str = match.url
 
         build_shorthand_input(url_str, match) ||
           build_tarball_input(url_str, match) ||
-          build_git_input(url_str, match) ||
+          build_git_input(
+            url_str,
+            { url: match.url, url_start: match.url_start, url_end: match.url_end }
+          ) ||
           build_indirect_input(url_str, match)
       end
 
-      sig { params(url_str: String, match: T::Hash[Symbol, T.untyped]).returns(T.nilable(InputUrl)) }
+      sig { params(url_str: String, match: T::Hash[Symbol, Object]).returns(T.nilable(InputUrl)) }
       def build_git_input(url_str, match)
         uri = URI.parse(url_str)
         return unless uri.scheme&.match?(GENERIC_GIT_SCHEME)
@@ -85,8 +95,8 @@ module Dependabot
           repo: "",
           ref: ref,
           query: uri.query,
-          match_start: match[:url_start],
-          match_end: match[:url_end]
+          match_start: match_position(match[:url_start], "url_start"),
+          match_end: match_position(match[:url_end], "url_end")
         )
       rescue URI::InvalidURIError
         nil
@@ -110,6 +120,13 @@ module Dependabot
 
       private
 
+      sig { params(value: Object, field: String).returns(Integer) }
+      def match_position(value, field)
+        return value if value.is_a?(Integer)
+
+        raise TypeError, "Nix URL match #{field} must be an integer"
+      end
+
       sig { returns(String) }
       attr_reader :content
 
@@ -117,7 +134,7 @@ module Dependabot
       attr_reader :input_name
 
       # Shorthand scheme URLs: github:, gitlab:, sourcehut:
-      sig { params(url_str: String, match: T::Hash[Symbol, T.untyped]).returns(T.nilable(InputUrl)) }
+      sig { params(url_str: String, match: UrlMatch).returns(T.nilable(InputUrl)) }
       def build_shorthand_input(url_str, match)
         url_match = FLAKE_URL_PATTERN.match(url_str)
         return unless url_match
@@ -129,13 +146,13 @@ module Dependabot
           repo: T.must(url_match[:repo]),
           ref: url_match[:ref],
           query: url_match[:query],
-          match_start: match[:url_start],
-          match_end: match[:url_end]
+          match_start: match.url_start,
+          match_end: match.url_end
         )
       end
 
       # NixOS channel tarball URL, e.g. channels.nixos.org/nixos-26.05/nixexprs.tar.xz
-      sig { params(url_str: String, match: T::Hash[Symbol, T.untyped]).returns(T.nilable(InputUrl)) }
+      sig { params(url_str: String, match: UrlMatch).returns(T.nilable(InputUrl)) }
       def build_tarball_input(url_str, match)
         channel = Channel.channel_name_from_url(url_str)
         return unless channel
@@ -147,13 +164,13 @@ module Dependabot
           repo: "",
           ref: channel,
           query: nil,
-          match_start: match[:url_start],
-          match_end: match[:url_end]
+          match_start: match.url_start,
+          match_end: match.url_end
         )
       end
 
       # Indirect/registry shorthand (e.g. nixpkgs/nixos-24.11)
-      sig { params(url_str: String, match: T::Hash[Symbol, T.untyped]).returns(T.nilable(InputUrl)) }
+      sig { params(url_str: String, match: UrlMatch).returns(T.nilable(InputUrl)) }
       def build_indirect_input(url_str, match)
         indirect_match = INDIRECT_URL_PATTERN.match(url_str)
         return unless indirect_match
@@ -165,13 +182,12 @@ module Dependabot
           repo: "",
           ref: indirect_match[:ref],
           query: nil,
-          match_start: match[:url_start],
-          match_end: match[:url_end]
+          match_start: match.url_start,
+          match_end: match.url_end
         )
       end
 
-      # Returns a hash with :url, :url_start, :url_end if found, or nil.
-      sig { returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+      sig { returns(T.nilable(UrlMatch)) }
       def find_url_match
         escaped_name = Regexp.escape(input_name)
         # Nix identifiers can contain letters, digits, underscores, hyphens, and apostrophes.
@@ -182,13 +198,13 @@ module Dependabot
         # Pattern 2: NAME.url = "URL";  (inside inputs block)
         url_assignment = /(?:inputs\.)?#{bounded_name}\.url\s*=\s*"(?<url>[^"]+)"/
         match = find_uncommented_match(url_assignment)
-        return url_match_hash(match) if match
+        return url_match(match) if match
 
         # Pattern 3: NAME = { ... url = "URL"; ... }
         # Use a non-greedy match to find the url inside the attribute set
         attr_set = /#{bounded_name}\s*=\s*\{[^}]*?\burl\s*=\s*"(?<url>[^"]+)"/m
         match = find_uncommented_match(attr_set)
-        return url_match_hash(match) if match
+        return url_match(match) if match
 
         nil
       end
@@ -220,15 +236,13 @@ module Dependabot
         last_open > (last_close || -1)
       end
 
-      sig { params(match: MatchData).returns(T::Hash[Symbol, T.untyped]) }
-      def url_match_hash(match)
-        url_capture_start = match.begin(:url)
-        url_capture_end = match.end(:url)
-        {
-          url: match[:url],
-          url_start: url_capture_start,
-          url_end: url_capture_end
-        }
+      sig { params(match: MatchData).returns(UrlMatch) }
+      def url_match(match)
+        UrlMatch.new(
+          url: T.must(match[:url]),
+          url_start: match.begin(:url),
+          url_end: match.end(:url)
+        )
       end
 
       sig { params(input_url: InputUrl, new_ref: String).returns(String) }
@@ -253,7 +267,7 @@ module Dependabot
         query = URI.decode_www_form(uri.query || "")
         query.each { |parameter| parameter[1] = new_ref if parameter.first == "ref" }
         uri.query = URI.encode_www_form(query)
-        uri.to_s
+        T.let(uri.to_s, String)
       end
 
       # Represents a parsed flake input URL from flake.nix

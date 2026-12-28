@@ -2,12 +2,14 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require "uri"
 
 require "dependabot/nix/update_checker"
 require "dependabot/nix/versioned_name"
 require "dependabot/nix/ignore_filter"
 require "dependabot/git_metadata_fetcher"
 require "dependabot/git_ref"
+require "dependabot/shared_helpers"
 
 module Dependabot
   module Nix
@@ -82,8 +84,32 @@ module Dependabot
           return unless candidate.same_family?(current_name)
           return unless candidate.newer_than?(current_name)
           return if ignore_filter.ignored?(candidate.version_string)
+          # NixOS creates stable-series branches before the release is stable.
+          return if nixpkgs_repository? && !final_release_tag?(T.must(candidate.version_string))
 
           { branch: ref.name, commit_sha: ref.commit_sha, version: candidate.version }
+        end
+
+        sig { returns(T::Boolean) }
+        def nixpkgs_repository?
+          url = dependency.source_string("url")
+          return false unless url
+
+          uri = URI.parse(Dependabot::SharedHelpers.scp_to_standard(url))
+          path = uri.path
+          return false unless path
+
+          uri.host == "github.com" &&
+            path.downcase.sub(%r{/+\z}, "").delete_suffix(".git") == "/nixos/nixpkgs"
+        rescue URI::InvalidURIError
+          false
+        end
+
+        sig { params(version: String).returns(T::Boolean) }
+        def final_release_tag?(version)
+          git_metadata_fetcher.refs_for_upload_pack.any? do |ref|
+            ref.ref_type == Dependabot::RefType::Tag && ref.name == version
+          end
         end
 
         sig { returns(IgnoreFilter) }

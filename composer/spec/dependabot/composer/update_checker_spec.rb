@@ -1,4 +1,4 @@
-# typed: false
+# typed: true
 # frozen_string_literal: true
 
 require "spec_helper"
@@ -50,8 +50,10 @@ RSpec.describe Dependabot::Composer::UpdateChecker do
   end
 
   before do
-    url = "https://repo.packagist.org/p2/#{dependency_name.downcase}.json"
-    stub_request(:get, url).to_return(status: 200, body: packagist_response)
+    if packagist_response
+      url = "https://repo.packagist.org/p2/#{dependency_name.downcase}.json"
+      stub_request(:get, url).to_return(status: 200, body: packagist_response)
+    end
   end
 
   it_behaves_like "an update checker"
@@ -234,7 +236,7 @@ RSpec.describe Dependabot::Composer::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "composer",
-            vulnerable_versions: ["<= 1.22.0"]
+            vulnerable_versions: [Dependabot::Composer::Requirement.new("<= 1.22.0")]
           )
         ]
       end
@@ -786,24 +788,25 @@ RSpec.describe Dependabot::Composer::UpdateChecker do
 
     context "when a sub-dependency would block the update" do
       let(:project_name) { "subdependency_update_required" }
-      let(:dependency_name) { "illuminate/support" }
-      let(:dependency_version) { "6.20.44" }
+      let(:dependency_name) { "example/root-package" }
+      let(:dependency_version) { "1.0.0" }
+      let(:packagist_response) { nil }
       let(:requirements) do
         [{
           file: "composer.json",
-          requirement: "^6.0.0",
+          requirement: "^1.0.0",
           groups: ["runtime"],
           source: nil
         }]
       end
 
       before do
-        allow(checker).to receive(:latest_version_from_registry)
-          .and_return(Gem::Version.new("9.52.16"))
+        allow(checker).to receive(:latest_version_from_registry).and_call_original
       end
 
-      # Should be able to update to a newer version
-      it { is_expected.to be >= Gem::Version.new("6.20.44") }
+      it "resolves a newer version by updating the locked subdependency" do
+        expect(latest_resolvable_version).to eq(Gem::Version.new("1.2.0"))
+      end
     end
   end
 
@@ -821,7 +824,7 @@ RSpec.describe Dependabot::Composer::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "composer",
-            vulnerable_versions: ["<= 1.15.0"]
+            vulnerable_versions: [Dependabot::Composer::Requirement.new("<= 1.15.0")]
           )
         ]
       end
@@ -881,7 +884,7 @@ RSpec.describe Dependabot::Composer::UpdateChecker do
     end
 
     it "delegates to the RequirementsUpdater" do
-      expect(described_class::RequirementsUpdater)
+      expect(Dependabot::Composer::UpdateChecker::RequirementsUpdater)
         .to receive(:new)
         .with(
           requirements: dependency_requirements,
@@ -906,7 +909,7 @@ RSpec.describe Dependabot::Composer::UpdateChecker do
           Dependabot::SecurityAdvisory.new(
             dependency_name: dependency_name,
             package_manager: "composer",
-            vulnerable_versions: ["<= 1.15.0"]
+            vulnerable_versions: [Dependabot::Composer::Requirement.new("<= 1.15.0")]
           )
         ]
       end
@@ -918,7 +921,7 @@ RSpec.describe Dependabot::Composer::UpdateChecker do
       end
 
       it "delegates to the RequirementsUpdater" do
-        expect(described_class::RequirementsUpdater)
+        expect(Dependabot::Composer::UpdateChecker::RequirementsUpdater)
           .to receive(:new)
           .with(
             requirements: dependency_requirements,

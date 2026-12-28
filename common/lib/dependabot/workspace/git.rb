@@ -115,7 +115,7 @@ module Dependabot
       sig { params(memo: T.nilable(String)).returns(String) }
       def stash(memo = nil)
         msg = memo || "workspace change attempt"
-        run_shell_command("git add --all --force .")
+        run_shell_command("git add --all --force .", fingerprint: "git add --all --force .")
         run_shell_command(
           %(git stash push --all -m "#{msg}"),
           fingerprint: "git stash push --all -m \"<msg>\"",
@@ -127,7 +127,7 @@ module Dependabot
 
       sig { params(memo: T.nilable(String)).returns(String) }
       def commit(memo = nil)
-        run_shell_command(["git", "add", "--", path.to_s])
+        run_shell_command(["git", "add", "--", path.to_s], fingerprint: "git add -- <path>")
 
         msg = memo || "workspace change"
         run_shell_command(

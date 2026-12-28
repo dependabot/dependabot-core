@@ -1,6 +1,7 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "cgi"
 require "dependabot/shared_helpers"
 require "dependabot/errors"
 require "dependabot/npm_and_yarn/file_parser"
@@ -88,6 +89,24 @@ module Dependabot
           dependency_set
         end
 
+        sig { returns(T::Hash[String, String]) }
+        def source_urls
+          urls = T.let({}, T::Hash[String, String])
+
+          parsed.each do |reqs, details|
+            version = Version.semver_for(details.version)
+            url = version ? source_url_from_details(details.lookup_details) : nil
+            next unless url
+
+            reqs.split(", ").each do |req|
+              name = package_name_for_descriptor(req)
+              urls["#{name}@#{version}"] ||= url if name
+            end
+          end
+
+          urls
+        end
+
         sig do
           params(
             dependency_name: String,
@@ -106,8 +125,8 @@ module Dependabot
           details = if details_candidates.one?
                       T.must(details_candidates.first).last
                     else
-                      details_candidates.find do |k, _|
-                        k.scan(/(?<=\w)\@(?:npm:)?([^\s,]+)/).flatten.include?(requirement)
+                      details_candidates.find do |descriptor_key, _|
+                        descriptor_key_includes_requirement?(descriptor_key, dependency_name, requirement)
                       end&.last
                     end
           return if details.nil?
@@ -143,6 +162,46 @@ module Dependabot
         sig { returns(T::Boolean) }
         def dealias_packages?
           @dealias_packages
+        end
+
+        sig { params(details: Dependabot::Package::NpmLockfileDetails).returns(T.nilable(String)) }
+        def source_url_from_details(details)
+          resolved = details.resolved
+          return resolved if resolved && !resolved.empty?
+
+          archive_url = details.resolution&.[](/__archiveUrl=([^&]+)/, 1)
+          CGI.unescape(archive_url) if archive_url
+        end
+
+        sig { params(descriptor: String).returns(T.nilable(String)) }
+        def package_name_for_descriptor(descriptor)
+          return nil if workspace_package?(descriptor) || descriptor == "__metadata"
+
+          if alias_package?(descriptor)
+            return nil unless dealias_packages?
+
+            extract_real_name_from_yarn_alias(descriptor)
+          else
+            descriptor.split(/(?<=\w)\@/).first
+          end
+        end
+
+        sig do
+          params(
+            descriptor_key: String,
+            dependency_name: String,
+            requirement: T.nilable(String)
+          )
+            .returns(T::Boolean)
+        end
+        def descriptor_key_includes_requirement?(descriptor_key, dependency_name, requirement)
+          return false unless requirement
+
+          # Requirements can contain spaces; compare complete descriptors
+          # rather than interpreting or truncating the range.
+          descriptor_key.split(/ *, */).any? do |descriptor|
+            descriptor == "#{dependency_name}@#{requirement}" || descriptor == "#{dependency_name}@npm:#{requirement}"
+          end
         end
 
         sig { params(requirement: String).returns(T::Boolean) }

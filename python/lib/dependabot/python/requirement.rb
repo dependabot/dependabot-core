@@ -20,7 +20,7 @@ module Dependabot
           "==" => ->(v, r) { v == r },
           "===" => ->(v, r) { v.to_s == r.to_s }
         ),
-        T::Hash[String, T.proc.params(arg0: T.untyped, arg1: T.untyped).returns(T.untyped)]
+        T::Hash[String, T.proc.params(arg0: Gem::Version, arg1: Gem::Version).returns(T::Boolean)]
       )
 
       quoted = OPS.keys.sort_by(&:length).reverse

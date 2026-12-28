@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve fixtures and matchers in class-scope generated examples.
+
 require "spec_helper"
 require "dependabot/dependency"
 require "dependabot/dependency_file"
@@ -60,6 +62,12 @@ RSpec.describe Dependabot::Composer::FileUpdater::LockfileUpdater do
     subject(:updated_lockfile_content) do
       raw = updater.updated_lockfile_content
       JSON.parse(raw).to_json
+    end
+
+    let(:updated_package_versions) do
+      JSON.parse(updated_lockfile_content).fetch("packages").to_h do |package|
+        [package.fetch("name"), package.fetch("version")]
+      end
     end
 
     it "has details of the updated item" do
@@ -153,6 +161,52 @@ RSpec.describe Dependabot::Composer::FileUpdater::LockfileUpdater do
         it "has details of the updated item" do
           expect(updated_lockfile_content).to include("\"version\":\"3.3.2\"")
         end
+
+        %w(require requires).each do |wording|
+          context "when Composer reports an implicit PHP requirement using #{wording}" do
+            it "retries with a PHP version satisfying the dependency requirement" do
+              allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+                .with(hash_including(function: "get_content_hash")).and_return("updated-content-hash")
+
+              expect(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+                .with(hash_including(function: "update")).ordered do
+                  manifest = JSON.parse(File.read("composer.json"))
+                  expect(manifest.dig("config", "platform", "php")).to eq("5.2.0")
+
+                  raise Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+                    message: "phpdocumentor/reflection-docblock 3.3.2 #{wording} php ^5.3.0 -> " \
+                             "your php version (5.2.0) does not satisfy that requirement.",
+                    error_context: {}
+                  )
+                end
+              expect(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+                .with(hash_including(function: "update")).ordered do
+                  manifest = JSON.parse(File.read("composer.json"))
+                  expect(manifest.dig("config", "platform", "php")).to eq("5.3.0")
+
+                  lockfile = JSON.parse(files.find { |file| file.name == "composer.lock" }.content)
+                  lockfile.fetch("packages") << { "name" => dependency.name, "version" => dependency.version }
+                  { "composer.lock" => JSON.generate(lockfile) }
+                end
+
+              expect(updated_lockfile_content).to include("\"version\":\"3.3.2\"")
+            end
+
+            it "raises a dependency resolution error when PHP constraints are incompatible" do
+              message = "Your requirements could not be resolved to an installable set of packages.\n" \
+                        "phpdocumentor/reflection-docblock 3.3.2 #{wording} php >=7.0 -> " \
+                        "your php version (5.2.0) does not satisfy that requirement."
+
+              expect(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+                .with(hash_including(function: "update")).once.and_raise(
+                  Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: message, error_context: {})
+                )
+
+              expect { updater.updated_lockfile_content }
+                .to raise_error(Dependabot::DependencyFileNotResolvable, /#{Regexp.escape(message)}/)
+            end
+          end
+        end
       end
 
       context "when an extension is specified that we don't have" do
@@ -226,6 +280,33 @@ RSpec.describe Dependabot::Composer::FileUpdater::LockfileUpdater do
           expect(error.message).to include("Your requirements could not be resolved to an installable set of packages.")
           expect(error.message).to include("requires composer-plugin-api ^1.0 -> found composer-plugin-api[2.9.0]")
           expect(error).to be_a Dependabot::DependencyFileNotResolvable
+        end
+      end
+    end
+
+    context "when PHP runs out of memory" do
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_raise(
+          Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: oom_message, error_context: {})
+        )
+      end
+
+      context "when it hits the memory limit" do
+        let(:oom_message) { "Allowed memory size of 134217728 bytes exhausted (tried to allocate 20480 bytes)" }
+
+        it "raises a Dependabot::OutOfMemory error" do
+          expect { updated_lockfile_content }.to raise_error(Dependabot::OutOfMemory)
+        end
+      end
+
+      context "when the OS can't allocate memory" do
+        let(:oom_message) do
+          "mmap() failed: [12] Cannot allocate memory\n\n" \
+            "mmap() failed: [12] Cannot allocate memory\nOut of memory"
+        end
+
+        it "raises a Dependabot::OutOfMemory error" do
+          expect { updated_lockfile_content }.to raise_error(Dependabot::OutOfMemory)
         end
       end
     end
@@ -348,19 +429,20 @@ RSpec.describe Dependabot::Composer::FileUpdater::LockfileUpdater do
 
       let(:dependency) do
         Dependabot::Dependency.new(
-          name: "illuminate/contracts",
-          version: "6.20.44",
-          previous_version: "6.20.0",
+          name: "example/transitive-package",
+          version: "1.1.0",
+          previous_version: "1.0.0",
           requirements: [],
           previous_requirements: [],
           package_manager: "composer"
         )
       end
 
-      it "has details of the updated item" do
-        expect(updated_lockfile_content).to include("\"version\":\"v6.20.44\"")
-        expect(updated_lockfile_content)
-          .to include("6978681bcac4d5d6ce08ece13ebba319")
+      it "updates the subdependency without changing the locked root version" do
+        expect(updated_package_versions).to eq(
+          "example/root-package" => "1.0.0",
+          "example/transitive-package" => "1.1.0"
+        )
       end
 
       context "when it is limited by a library's PHP version" do
@@ -685,18 +767,18 @@ RSpec.describe Dependabot::Composer::FileUpdater::LockfileUpdater do
 
       let(:dependency) do
         Dependabot::Dependency.new(
-          name: "illuminate/support",
-          version: "10.1.5",
+          name: "example/root-package",
+          version: "1.2.0",
           requirements: [{
             file: "composer.json",
-            requirement: "^10.1.5",
+            requirement: "^1.2.0",
             groups: ["runtime"],
             source: nil
           }],
-          previous_version: "v6.20.44",
+          previous_version: "1.0.0",
           previous_requirements: [{
             file: "composer.json",
-            requirement: "^6.0.0",
+            requirement: "^1.0.0",
             groups: ["runtime"],
             source: nil
           }],
@@ -704,9 +786,11 @@ RSpec.describe Dependabot::Composer::FileUpdater::LockfileUpdater do
         )
       end
 
-      it "has details of the updated item" do
-        expect(updated_lockfile_content).to include("\"version\":\"v10.1.5\"")
-        expect(updated_lockfile_content).to include("6c4f052bc0659316b73f186334da5a07")
+      it "updates the root dependency and its incompatible locked subdependency" do
+        expect(updated_package_versions).to eq(
+          "example/root-package" => "1.2.0",
+          "example/transitive-package" => "2.0.0"
+        )
       end
     end
 
@@ -715,18 +799,18 @@ RSpec.describe Dependabot::Composer::FileUpdater::LockfileUpdater do
 
       let(:dependency) do
         Dependabot::Dependency.new(
-          name: "illuminate/support",
-          version: "6.20.1",
+          name: "example/root-package",
+          version: "1.1.0",
           requirements: [{
             file: "composer.json",
-            requirement: "^6.0.0",
+            requirement: "^1.0.0",
             groups: ["runtime"],
             source: nil
           }],
-          previous_version: "6.20.0",
+          previous_version: "1.0.0",
           previous_requirements: [{
             file: "composer.json",
-            requirement: "^6.0.0",
+            requirement: "^1.0.0",
             groups: ["runtime"],
             source: nil
           }],
@@ -734,9 +818,8 @@ RSpec.describe Dependabot::Composer::FileUpdater::LockfileUpdater do
         )
       end
 
-      it "has details of the updated item" do
-        expect(updated_lockfile_content).to include("\"version\":\"v6.20.1\"")
-        expect(updated_lockfile_content).to include("6978681bcac4d5d6ce08ece13ebba319")
+      it "locks the requested root version instead of the higher compatible candidate" do
+        expect(updated_package_versions.fetch("example/root-package")).to eq("1.1.0")
       end
     end
 

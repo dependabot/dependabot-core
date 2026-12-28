@@ -2,13 +2,20 @@
 # frozen_string_literal: true
 
 require "json"
+require "yaml"
 require "dependabot/dependency"
 require "dependabot/file_parsers"
 require "dependabot/file_parsers/base"
 require "dependabot/shared_helpers"
 require "dependabot/npm_and_yarn/pnpm_error_message"
+require "dependabot/npm_and_yarn/constraint_helper"
 require "dependabot/npm_and_yarn/registry_helper"
+require "dependabot/npm_and_yarn/subprocess_error_context"
+require "dependabot/npm_and_yarn/node_version_manager"
 require "dependabot/experiments"
+require "dependabot/package/release_cooldown_options"
+require "dependabot/package/npm_package_json"
+require "dependabot/package/npm_yaml_settings"
 require "sorbet-runtime"
 
 module Dependabot
@@ -67,7 +74,37 @@ module Dependabot
           self.npm_version_selector = manifest && npm_version_selector_for(manifest.directory)
         end
 
+        # A version a package manager printed for `-v`, reported with later failures of the same runnable name. It
+        # is scoped to the working directory and project, since `yarnPath`, `packageManager` and Corepack can make
+        # the same name run a different version elsewhere.
+        sig { params(name: String, version: String).void }
+        def register_package_manager_version(name, version)
+          return unless SubprocessErrorContext.valid_version?(version)
+
+          package_manager_versions[package_manager_version_key(name)] = version
+        end
+
+        sig { params(name: String).returns(T.nilable(String)) }
+        def package_manager_version_for(name)
+          package_manager_versions[package_manager_version_key(name)]
+        end
+
         private
+
+        sig { params(name: String).returns(T::Array[T.nilable(String)]) }
+        def package_manager_version_key(name)
+          manifest = dependency_files&.find { |file| file.name == "package.json" && !file.support_file }
+          [Dir.pwd, manifest&.directory, name]
+        end
+
+        sig { returns(T::Hash[T::Array[T.nilable(String)], String]) }
+        def package_manager_versions
+          Thread.current[:npm_and_yarn_package_manager_versions] ||= {}
+          T.cast(
+            Thread.current[:npm_and_yarn_package_manager_versions],
+            T::Hash[T::Array[T.nilable(String)], String]
+          )
+        end
 
         sig { returns(T::Hash[String, T.nilable(String)]) }
         def npm_version_selectors
@@ -86,9 +123,22 @@ module Dependabot
       NPM_V12 = 12
       NPM_V11 = 11
       NPM_V10 = 10
+      NPM_V9 = 9
       NPM_V8 = 8
       NPM_V6 = 6
       NPM_DEFAULT_VERSION = NPM_V12
+
+      # Node.js ranges (inclusive minimum, exclusive maximum) supported by each npm major, newest first.
+      # Taken from the `engines.node` field of each npm release line.
+      NPM_NODE_SUPPORT = T.let(
+        {
+          NPM_V12 => [["22.22.2", "23"], ["24.15.0", "25"], ["26.0.0", nil]],
+          NPM_V11 => [["20.17.0", "21"], ["22.9.0", nil]],
+          NPM_V10 => [["18.17.0", "19"], ["20.5.0", nil]],
+          NPM_V9 => [["14.17.0", "15"], ["16.13.0", "17"], ["18.0.0", nil]]
+        }.freeze,
+        T::Hash[Integer, T::Array[[String, T.nilable(String)]]]
+      )
 
       # Minimum npm version that supports the `--min-release-age` CLI flag.
       NPM_MINIMUM_RELEASE_AGE_VERSION = "11.10.0"
@@ -119,6 +169,9 @@ module Dependabot
       # corepack supported package managers
       SUPPORTED_COREPACK_PACKAGE_MANAGERS = %w(npm yarn pnpm).freeze
       COREPACK_SIGNATURE_METADATA_ERROR = "No compatible signature found in package metadata"
+
+      # Commands whose output is recorded as the version for later subprocess error context.
+      VERSION_COMMANDS = %w(-v --version).freeze
 
       # pnpm's `minimumReleaseAge` and yarn's `npmMinimalAgeGate` are expressed in
       # minutes, whereas dependabot.yml cooldown and npm's `min-release-age` use
@@ -156,6 +209,108 @@ module Dependabot
         const :separator, String
       end
 
+      class PnpmReleaseAgePolicy < T::Struct
+        extend T::Sig
+
+        const :minutes, Integer
+        const :exclusions, T::Array[String]
+
+        sig { params(name: String, version: T.nilable(Dependabot::Version)).returns(T::Boolean) }
+        def excluded?(name, version: nil)
+          exclusions.any? do |selector|
+            package, separator, versions = selector.rpartition("@")
+            package = selector if separator.empty? || package.empty?
+            pattern = Regexp.new("\\A#{Regexp.escape(package).gsub('\\*', '.*')}\\z")
+            next false unless pattern.match?(name)
+            next true if package == selector
+
+            version && versions.split("||").any? { |candidate| candidate.strip == version.to_s }
+          end
+        end
+      end
+
+      NPMRC_MIN_RELEASE_AGE_SETTING =
+        ReleaseAgeGateSetting.new(filename: ".npmrc", key: "min-release-age", separator: "=")
+      sig { params(files: T::Array[DependencyFile]).returns(T::Boolean) }
+      def self.pnpm_project?(files)
+        # Loading this eagerly creates a cycle through ShrinkwrapCompatibility.
+        require "dependabot/npm_and_yarn/package_manager"
+
+        manifest = files.find { |file| file.name == "package.json" }
+        config = if manifest
+                   Dependabot::Package::NpmPackageJson.from_file(manifest).package_manager_config
+                 else
+                   Dependabot::Package::NpmPackageManagerConfig.new
+                 end
+        lockfiles = {
+          npm: files.find { |file| File.basename(file.name) == "npm-shrinkwrap.json" } ||
+               files.find { |file| File.basename(file.name) == "package-lock.json" },
+          yarn: files.find { |file| File.basename(file.name) == "yarn.lock" },
+          pnpm: files.find { |file| File.basename(file.name) == "pnpm-lock.yaml" }
+        }
+
+        PackageManagerDetector.new(lockfiles, config).detect_package_manager == PNPMPackageManager::NAME
+      end
+
+      sig { params(content: String, filename: String).returns(Dependabot::Package::NpmYamlSettings) }
+      def self.yaml_settings(content, filename:)
+        Dependabot::Package::NpmYamlSettings.new(YAML.safe_load(content, aliases: true), filename)
+      end
+      private_class_method :yaml_settings
+
+      sig { params(files: T::Array[DependencyFile]).returns(T::Array[PnpmReleaseAgePolicy]) }
+      def self.pnpm_release_age_policies(files)
+        return [] unless pnpm_project?(files)
+
+        files.filter_map do |file|
+          next unless File.basename(file.name) == "pnpm-workspace.yaml"
+
+          settings = yaml_settings(file.content.to_s, filename: file.name)
+          minutes = settings.release_age("minimumReleaseAge")
+          Dependabot.logger.debug("Ignoring non-numeric release-age value in #{file.name}.") if minutes.is_a?(Float)
+          next unless minutes.is_a?(Integer) && minutes.positive?
+
+          PnpmReleaseAgePolicy.new(minutes: minutes, exclusions: settings.pnpm_release_age_exclusions)
+        end
+      end
+
+      # Selection can enforce numeric gates from other files even when one gate is unreadable.
+      # Native command overrides must instead use max_configured_release_age to preserve unreadable gates.
+      sig do
+        params(
+          dependency_files: T::Array[DependencyFile],
+          settings: T::Array[ReleaseAgeGateSetting]
+        ).returns(T.nilable(Integer))
+      end
+      def self.max_numeric_configured_release_age(dependency_files, settings)
+        dependency_files.filter_map do |file|
+          value = max_configured_release_age([file], settings)
+          next value if value.is_a?(Integer)
+
+          Dependabot.logger.debug("Ignoring non-numeric release-age value in #{file.name}.") if value
+          nil
+        end.max
+      end
+
+      # A positive native gate applies globally and raises every existing cooldown field.
+      sig do
+        params(
+          cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
+          days: T.nilable(Integer)
+        ).returns(T.nilable(Dependabot::Package::ReleaseCooldownOptions))
+      end
+      def self.cooldown_with_native_release_age(cooldown, days)
+        return cooldown unless days&.positive?
+        return Dependabot::Package::ReleaseCooldownOptions.new(default_days: days) if cooldown.nil?
+
+        Dependabot::Package::ReleaseCooldownOptions.new(
+          default_days: [cooldown.default_days, days].max,
+          semver_major_days: [cooldown.semver_major_days, days].max,
+          semver_minor_days: [cooldown.semver_minor_days, days].max,
+          semver_patch_days: [cooldown.semver_patch_days, days].max
+        )
+      end
+
       # The largest explicitly-configured native release-age gate across the repo's
       # dependency files, or nil when none is set. Each file whose basename matches
       # one of `settings` is parsed for a bare integer value; a present-but-non-
@@ -177,25 +332,17 @@ module Dependabot
         values.max
       end
 
-      # Resolves the effective release-age value a single file sets for `setting`,
-      # or nil when the key is absent. npmrc/INI and YAML both let the *last*
-      # occurrence of a key win, so we read the last matching line rather than the
-      # first (e.g. `min-release-age=30` then `min-release-age=3` resolves to 3). A
-      # present-but-non-numeric value is reported as Float::INFINITY.
+      # YAML settings must be top-level keys; npmrc/INI uses the last matching line.
+      # A present-but-non-numeric value is reported as Float::INFINITY.
       sig { params(content: String, setting: ReleaseAgeGateSetting).returns(T.nilable(T.any(Integer, Float))) }
       def self.configured_release_age(content, setting)
+        return yaml_settings(content, filename: setting.filename).release_age(setting.key) if setting.separator == ":"
+
         key = Regexp.escape(setting.key)
         separator = Regexp.escape(setting.separator)
-        # Match an optionally quoted key (`"minimumReleaseAge":`) so a valid quoted
-        # YAML key is not treated as absent.
         quoted_key = /["']?#{key}["']?/
         presence = /^\s*#{quoted_key}\s*#{separator}/
-        # Allow an optionally quoted value and an optional trailing comment
-        # (e.g. `minimumReleaseAge: "4320" # 3 days`). npmrc/INI treats both `#` and
-        # `;` as comment delimiters; YAML uses `#` only. Otherwise a quoted or
-        # commented value is treated as non-numeric (Float::INFINITY).
-        comment_chars = setting.separator == "=" ? "#;" : "#"
-        value = /^\s*#{quoted_key}\s*#{separator}\s*["']?(\d+)["']?\s*(?:[#{comment_chars}].*)?$/
+        value = /^\s*#{quoted_key}\s*#{separator}\s*["']?(\d+)["']?\s*(?:[#;].*)?$/
 
         last_line = content.lines.reverse_each.find { |line| line.match?(presence) }
         return unless last_line
@@ -205,13 +352,46 @@ module Dependabot
       end
       private_class_method :configured_release_age
 
+      # The npm major for an unpinned project, capped to one that runs on `node_version` when it is known.
+      sig { params(lockfile: T.nilable(DependencyFile), node_version: T.nilable(String)).returns(Integer) }
+      def self.npm_version_numeric(lockfile, node_version: nil)
+        npm_major_for_node(lockfile_npm_version(lockfile), node_version)
+      end
+
       sig { params(lockfile: T.nilable(DependencyFile)).returns(Integer) }
-      def self.npm_version_numeric(lockfile)
+      def self.lockfile_npm_version(lockfile)
+        # npm 12 dropped npm-shrinkwrap.json support.
+        return NPM_V11 if lockfile&.name&.end_with?(NpmPackageManager::SHRINKWRAP_LOCKFILE_NAME)
+
         detected_npm_version = detect_npm_version(lockfile)
 
         return NPM_DEFAULT_VERSION if detected_npm_version.nil? || detected_npm_version == NPM_V6
 
         detected_npm_version
+      end
+      private_class_method :lockfile_npm_version
+
+      # Unpinned projects run the image's npm unless another version is activated.
+      sig { params(node_version: T.nilable(String)).returns(T::Boolean) }
+      def self.image_npm_supports_node?(node_version)
+        npm_major_for_node(NPM_DEFAULT_VERSION, node_version) == NPM_DEFAULT_VERSION
+      end
+
+      # The newest npm major, not newer than `npm_version`, whose `engines.node` range includes `node_version`.
+      # Older Node.js falls back to npm 8 (engines: ^12.13.0 || ^14.15.0 || >=16.0.0).
+      sig { params(npm_version: Integer, node_version: T.nilable(String)).returns(Integer) }
+      def self.npm_major_for_node(npm_version, node_version)
+        return npm_version if npm_version < NPM_V9
+        return npm_version unless node_version && Dependabot::Version.correct?(node_version)
+
+        node = Dependabot::Version.new(node_version)
+        supported = NPM_NODE_SUPPORT.select { |major, _| major <= npm_version }.find do |_, ranges|
+          ranges.any? do |min, max|
+            node >= Dependabot::Version.new(min) && (max.nil? || node < Dependabot::Version.new(max))
+          end
+        end
+
+        supported ? supported.first : NPM_V8
       end
 
       sig { params(lockfile: T.nilable(DependencyFile)).returns(T.nilable(Integer)) }
@@ -292,16 +472,42 @@ module Dependabot
         message.scan(PNPM_INDIRECT_DEP_NAME).flatten
       end
 
+      # A one-off failure of `pnpm -v` (for example while Corepack fetches the binary) should not leave the version
+      # unknown, so the probe is tried this many times.
+      PNPM_VERSION_PROBE_ATTEMPTS = 2
+
       # The concrete pnpm version that will run for this update. Returns nil when
       # the version can't be determined. Used to gate version-specific config such as
       # `minimumReleaseAge` (added in pnpm 10.16) and `minimumReleaseAgeStrict`
       # (added in pnpm 11.0), which older pnpm versions silently ignore.
       sig { returns(T.nilable(Dependabot::Version)) }
       def self.pnpm_version
-        Version.new(version_from_output(run_selected_pnpm("-v", fingerprint: "-v")))
+        pnpm_version!
       rescue StandardError => e
         Dependabot.logger.warn("Could not determine pnpm version to gate release-age settings: #{e.message}")
         nil
+      end
+
+      # Like pnpm_version, but raises the error of the last attempt, so a caller that cannot go on without the
+      # version can report why it is unknown.
+      sig { returns(Dependabot::Version) }
+      def self.pnpm_version!
+        last_error = T.let(nil, T.nilable(StandardError))
+
+        PNPM_VERSION_PROBE_ATTEMPTS.times do |attempt|
+          version = version_from_output(run_selected_pnpm("-v", fingerprint: "-v"))
+          raise ArgumentError, "pnpm printed an empty version" if version.empty?
+
+          return Version.new(version)
+        rescue StandardError => e
+          last_error = e
+          Dependabot.logger.warn(
+            "Could not determine pnpm version (attempt #{attempt + 1} of #{PNPM_VERSION_PROBE_ATTEMPTS}): " \
+            "#{e.message}"
+          )
+        end
+
+        raise T.must(last_error)
       end
 
       # The concrete npm version that will run. Returns nil when it can't be determined.
@@ -323,6 +529,50 @@ module Dependabot
         Dependabot.logger.warn("Could not determine npm version to gate release-age settings: #{e.message}")
         nil
       end
+
+      sig { params(env: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
+      def self.node_env(env = nil)
+        directory = node_version_manager&.bin_directory
+        return env unless directory
+
+        inherited_path = (env || {}).fetch("PATH", ENV.fetch("PATH"))
+        path = [NodeVersionManager::TOOLS_DIRECTORY, directory, inherited_path].join(":")
+        (env || {}).merge("PATH" => path, "DEPENDABOT_PROJECT_NODE" => File.join(directory, "node"))
+      end
+
+      sig { returns(T.nilable(NodeVersionManager)) }
+      def self.node_version_manager
+        return unless ENV.key?("NVM_DIR")
+
+        files = dependency_files
+        return unless files
+
+        manifest = files.find { |file| file.name == "package.json" && !file.support_file }
+        return unless manifest
+
+        requirements, preferred = NodeVersionManager.requirements_from_file(
+          manifest, version_file: node_version_file(files)
+        )
+        return if requirements.empty? && !preferred
+
+        manager = T.cast(Thread.current[:npm_and_yarn_node_version_manager], T.nilable(NodeVersionManager))
+        return manager if [manager&.requirements, manager&.preferred_requirement] == [requirements, preferred]
+
+        manager = NodeVersionManager.new(requirements, preferred_requirement: preferred)
+        Thread.current[:npm_and_yarn_node_version_manager] = manager
+        manager
+      end
+      private_class_method :node_version_manager
+
+      sig { params(files: T::Array[DependencyFile]).returns(T.nilable(DependencyFile)) }
+      def self.node_version_file(files)
+        %w(.nvmrc .node-version).each do |name|
+          file = files.find { |candidate| candidate.name == name }
+          return file if file
+        end
+        nil
+      end
+      private_class_method :node_version_file
 
       # True when the running npm supports `--min-release-age` (npm 11.10+).
       sig { returns(T::Boolean) }
@@ -386,13 +636,27 @@ module Dependabot
         flags
       end
 
-      sig { params(key: String, default_value: String).returns(T.untyped) }
-      def self.fetch_yarnrc_yml_value(key, default_value)
-        if File.exist?(".yarnrc.yml") && (yarnrc = YAML.load_file(".yarnrc.yml"))
-          yarnrc.fetch(key, default_value)
-        else
-          default_value
-        end
+      sig do
+        params(
+          key: String,
+          default_value: String,
+          dependency_files: T.nilable(T::Array[DependencyFile])
+        ).returns(String)
+      end
+      def self.fetch_yarnrc_yml_value(key, default_value, dependency_files: nil)
+        yarnrc_file = dependency_files&.find { |file| file.name.end_with?(".yarnrc.yml") }
+        yarnrc_content = if dependency_files
+                           yarnrc_file&.content
+                         elsif File.exist?(".yarnrc.yml")
+                           File.read(".yarnrc.yml")
+                         end
+        return default_value unless yarnrc_content
+
+        yarnrc = YAML.safe_load(yarnrc_content)
+        return default_value unless yarnrc
+
+        settings = Dependabot::Package::NpmYamlSettings.new(yarnrc, yarnrc_file&.path || ".yarnrc.yml")
+        settings.string(key, default: default_value)
       end
 
       sig { params(package_lock: T.nilable(DependencyFile)).returns(T::Boolean) }
@@ -417,8 +681,7 @@ module Dependabot
       sig { returns(T.any(Integer, T.noreturn)) }
       def self.yarn_major_version
         retries = 0
-        output = run_single_yarn_command("--version")
-        Version.new(output).major
+        yarn_version.major
       rescue Dependabot::SharedHelpers::HelperSubprocessFailed => e
         # Should never happen, can probably be removed once this settles
         raise "Failed to replace ENV, not sure why" if T.must(retries).positive?
@@ -494,9 +757,21 @@ module Dependabot
         yarn_major_version >= 4
       end
 
+      sig { returns(Version) }
+      def self.yarn_version
+        output = run_single_yarn_command("--version", stderr_to_stdout: false)
+        # Require a standalone version line: Version.new would otherwise extract a version embedded in other text,
+        # such as the URL in a Corepack download notice.
+        version = output.lines.map(&:strip).reverse.find { |line| line.match?(/\A\d+\.\d+\.\d+\S*\z/) }
+        raise ArgumentError, "Yarn version output did not contain a version: #{output.strip.inspect}" unless version
+
+        Version.new(version)
+      end
+      private_class_method :yarn_version
+
       sig { returns(T::Boolean) }
       def self.yarn_berry_supports_minimal_age_gate?
-        version = Version.new(run_single_yarn_command("--version"))
+        version = yarn_version
         supported = version >= Version.new("4.10.0")
         if supported
           Dependabot.logger.info("Yarn #{version} supports npmMinimalAgeGate.")
@@ -562,12 +837,14 @@ module Dependabot
       end
       def self.run_npm_command(command, fingerprint: command, env: nil)
         unless npm_version_selector
-          return Dependabot::SharedHelpers.run_shell_command(
-            "#{NpmPackageManager::NAME} #{command}",
-            fingerprint: "#{NpmPackageManager::NAME} #{fingerprint || command}",
-            output_observer: ->(output) { command_observer(output) },
-            env: env
-          )
+          return with_subprocess_error_context(NpmPackageManager::NAME, command, env) do
+            Dependabot::SharedHelpers.run_shell_command(
+              "#{NpmPackageManager::NAME} #{command}",
+              fingerprint: "#{NpmPackageManager::NAME} #{fingerprint || command}",
+              output_observer: ->(output) { command_observer(output) },
+              env: node_env(env)
+            )
+          end
         end
 
         package_manager_run_command(
@@ -586,22 +863,26 @@ module Dependabot
       end
       private_class_method :npm_package_manager_name
 
-      sig do
-        params(output: String)
-          .returns(T::Hash[Symbol, T.untyped])
-      end
+      sig { params(output: String).returns(T::Hash[Symbol, T.any(T::Boolean, String)]) }
       def self.command_observer(output)
         # Observe the output for specific error
         return {} unless output.include?("npm ERR! ERESOLVE")
 
         {
-          gracefully_stop: true, # value must be a String
+          gracefully_stop: true,
           reason: "NPM Resolution Error"
         }
       end
 
       sig { returns(T.nilable(String)) }
       def self.node_version
+        # Runtime selection failures must not be swallowed by optional version detection.
+        node_env
+        detect_node_version
+      end
+
+      sig { returns(T.nilable(String)) }
+      def self.detect_node_version
         version = run_node_command("-v", fingerprint: "-v").strip
 
         # Validate the output format (e.g., "v20.18.1" or "20.18.1")
@@ -614,16 +895,22 @@ module Dependabot
         Dependabot.logger.error("Error retrieving Node.js version: #{e.message}")
         nil
       end
+      private_class_method :detect_node_version
 
       sig { params(command: String, fingerprint: T.nilable(String)).returns(String) }
       def self.run_node_command(command, fingerprint: nil)
-        full_command = "node #{command}"
+        env = node_env
+        directory = node_version_manager&.bin_directory
+        # Ruby resolves a bare executable against the parent's PATH, not the subprocess environment.
+        executable = directory ? File.join(directory, "node") : "node"
+        full_command = "#{executable} #{command}"
 
         Dependabot.logger.info("Running node command: #{full_command}")
 
         result = Dependabot::SharedHelpers.run_shell_command(
           full_command,
-          fingerprint: "node #{fingerprint || command}"
+          fingerprint: "node #{fingerprint || command}",
+          **(env ? { env: env } : {})
         )
 
         Dependabot.logger.info("Command executed successfully: #{full_command}")
@@ -667,23 +954,40 @@ module Dependabot
         ).returns(String)
       end
       def self.run_selected_pnpm(command, fingerprint: nil, env: nil)
-        matching_major = matching_pnpm_major_for_files(dependency_files)
+        selected_version = selected_pnpm_version_for_files(dependency_files)
 
-        if matching_major
+        if selected_version
           return package_manager_run_command(
-            "#{PNPMPackageManager::NAME}@#{matching_major}",
+            "#{PNPMPackageManager::NAME}@#{selected_version}",
             command,
             fingerprint: fingerprint,
             env: merge_corepack_env(env)
           )
         end
 
-        Dependabot::SharedHelpers.run_shell_command(
-          "pnpm #{command}",
-          fingerprint: "pnpm #{fingerprint || command}",
-          env: env
-        )
+        with_subprocess_error_context(PNPMPackageManager::NAME, command, env) do
+          Dependabot::SharedHelpers.run_shell_command(
+            "pnpm #{command}",
+            fingerprint: "pnpm #{fingerprint || command}",
+            env: node_env(merge_pnpm_integrity_keys(env))
+          )
+        end
       end
+
+      # pnpm's launcher downloads its native binary from the registry in pnpm's config and verifies it against
+      # COREPACK_INTEGRITY_KEYS, so it needs the keys a replaces-base registry re-signs packages with. Only the keys
+      # are passed: they include npm's own, and the registry stays with pnpm's config and Corepack's default.
+      sig { params(env: T.nilable(T::Hash[String, String])).returns(T.nilable(T::Hash[String, String])) }
+      def self.merge_pnpm_integrity_keys(env)
+        return env if env&.key?(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV)
+        return env if ENV.key?(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV)
+
+        keys = build_corepack_env_variables&.fetch(RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV, nil)
+        return env unless keys
+
+        { RegistryHelper::COREPACK_INTEGRITY_KEYS_ENV => keys }.merge(env || {})
+      end
+      private_class_method :merge_pnpm_integrity_keys
 
       # The pnpm major to run for a repository whose lockfile is older than the default pnpm reads (5.4 is pnpm 7,
       # 6.x is pnpm 8). Nil when the default should run: the lockfile is readable, unknown, or too old for any
@@ -705,6 +1009,10 @@ module Dependabot
         PNPM_V7.to_s if version >= 5.4
       end
 
+      # The pnpm major for the repository's lockfile (see matching_pnpm_major). Only a lockfile in the job's own
+      # directory is used. A lockfile in an ancestor directory (a workspace root above the job) is not: Corepack
+      # honors a `packageManager` pin in that ancestor's package.json, which the file fetcher does not fetch, so
+      # choosing a pnpm here could override a pin that is not visible.
       sig { params(files: T.nilable(T::Array[Dependabot::DependencyFile])).returns(T.nilable(String)) }
       def self.matching_pnpm_major_for_files(files)
         return unless files
@@ -714,12 +1022,112 @@ module Dependabot
 
         matching_pnpm_major(
           lockfile_version: pnpm_lockfile_version(lockfile),
-          package_manager_pin: root_package_manager_pin(files)
+          package_manager_pin: package_manager_pin(files)
         )
       end
 
+      # The pnpm to run for a repository: the major its lockfile needs, or a version its `engines.pnpm` accepts.
+      sig { params(files: T.nilable(T::Array[Dependabot::DependencyFile])).returns(T.nilable(String)) }
+      def self.selected_pnpm_version_for_files(files)
+        return unless files
+
+        matching_pnpm_major_for_files(files) || engines_pnpm_version_for_files(files)
+      end
+
+      # See selected_pnpm_version_for_files, for callers that already hold the lockfile and the requirements.
+      sig do
+        params(
+          lockfile: T.nilable(Dependabot::DependencyFile),
+          engines_requirement: T.nilable(String),
+          package_manager_pin: T.nilable(String)
+        ).returns(T.nilable(String))
+      end
+      def self.selected_pnpm_version(lockfile:, engines_requirement:, package_manager_pin:)
+        matching_pnpm_major(
+          lockfile_version: lockfile&.content && pnpm_lockfile_version(lockfile),
+          package_manager_pin: package_manager_pin
+        ) || engines_pnpm_version(requirement: engines_requirement, package_manager_pin: package_manager_pin)
+      end
+
+      # See engines_pnpm_version. Only the job's own package.json is read, as for a `packageManager` pin.
+      sig { params(files: T.nilable(T::Array[Dependabot::DependencyFile])).returns(T.nilable(String)) }
+      def self.engines_pnpm_version_for_files(files)
+        return unless files
+
+        engines_pnpm_version(
+          requirement: pnpm_engines_requirement(files),
+          package_manager_pin: package_manager_pin(files)
+        )
+      end
+
+      # The pnpm to run for a repository whose `engines.pnpm` the pnpm in the image does not satisfy: pnpm enforces
+      # the requirement on the project itself, so the default pnpm refuses to install. Nil when the default pnpm is
+      # accepted, pnpm is pinned, in which case Corepack already runs the pinned version, or no supported pnpm
+      # satisfies the requirement, which pnpm then reports as an unsupported engine.
+      sig do
+        params(
+          requirement: T.nilable(String),
+          package_manager_pin: T.nilable(String)
+        ).returns(T.nilable(String))
+      end
+      def self.engines_pnpm_version(requirement:, package_manager_pin:)
+        return if requirement.nil?
+        return if package_manager_pin&.start_with?("#{PNPMPackageManager::NAME}@")
+
+        supported = PNPMPackageManager::SUPPORTED_VERSIONS
+        # A major is only accepted when every release in it satisfies the requirement, since Corepack resolves
+        # `pnpm@<major>` to whichever release of that major it finds (see ConstraintHelper).
+        accepted_majors = ConstraintHelper.matching_versions_for(requirement, supported, supported)
+        # The image provides the latest supported pnpm, so a requirement that major satisfies needs no selection
+        return if accepted_majors.include?(supported.max)
+
+        highest_major = accepted_majors.max
+        return highest_major.to_s if highest_major
+
+        exact_pnpm_version_for(requirement)
+      rescue Gem::Requirement::BadRequirementError
+        nil
+      end
+
+      # An exact requirement (e.g. "12.3.4") is satisfied by no whole major, so the version itself is run, as long
+      # as Dependabot supports its major.
+      sig { params(requirement: String).returns(T.nilable(String)) }
+      def self.exact_pnpm_version_for(requirement)
+        version = ConstraintHelper.find_highest_version_from_constraint_expression(
+          requirement, PNPMPackageManager::SUPPORTED_VERSIONS
+        )
+        version if version && supported_pnpm_major?(version)
+      end
+      private_class_method :exact_pnpm_version_for
+
+      sig { params(version: String).returns(T::Boolean) }
+      def self.supported_pnpm_major?(version)
+        major = Version.new(version).segments.first
+        PNPMPackageManager::SUPPORTED_VERSIONS.any? { |supported| supported.segments.first == major }
+      rescue ArgumentError
+        false
+      end
+      private_class_method :supported_pnpm_major?
+
+      # The `engines.pnpm` of the job's own package.json.
       sig { params(files: T::Array[Dependabot::DependencyFile]).returns(T.nilable(String)) }
-      def self.root_package_manager_pin(files)
+      def self.pnpm_engines_requirement(files)
+        manifest = files.find { |file| file.name == "package.json" }
+        return unless manifest&.content
+
+        engines = JSON.parse(T.must(manifest.content))["engines"]
+        return unless engines.is_a?(Hash)
+
+        requirement = engines[PNPMPackageManager::NAME]
+        requirement if requirement.is_a?(String) && !requirement.strip.empty?
+      rescue JSON::ParserError
+        nil
+      end
+      private_class_method :pnpm_engines_requirement
+
+      # The `packageManager` of the job's own package.json.
+      sig { params(files: T::Array[Dependabot::DependencyFile]).returns(T.nilable(String)) }
+      def self.package_manager_pin(files)
         manifest = files.find { |file| file.name == "package.json" }
         return unless manifest&.content
 
@@ -729,20 +1137,24 @@ module Dependabot
         nil
       end
 
-      # Run single yarn command returning stdout/stderr
+      # Run a single Yarn command, merging stderr into stdout by default.
       sig do
         params(
           command: String,
           fingerprint: T.nilable(String),
-          env: T.nilable(T::Hash[String, String])
+          env: T.nilable(T::Hash[String, String]),
+          stderr_to_stdout: T::Boolean
         ).returns(String)
       end
-      def self.run_single_yarn_command(command, fingerprint: nil, env: nil)
-        Dependabot::SharedHelpers.run_shell_command(
-          "yarn #{command}",
-          fingerprint: "yarn #{fingerprint || command}",
-          env: env
-        )
+      def self.run_single_yarn_command(command, fingerprint: nil, env: nil, stderr_to_stdout: true)
+        with_subprocess_error_context(YarnPackageManager::NAME, command, env) do
+          Dependabot::SharedHelpers.run_shell_command(
+            "yarn #{command}",
+            fingerprint: "yarn #{fingerprint || command}",
+            env: node_env(env),
+            stderr_to_stdout: stderr_to_stdout
+          )
+        end
       end
 
       # Activate the package manager for specified version by using corepack
@@ -831,10 +1243,16 @@ module Dependabot
       # from the system without involving Corepack
       sig { params(name: String).returns(String) }
       def self.local_package_manager_version(name)
-        Dependabot::SharedHelpers.run_shell_command(
+        env = node_env
+        output = Dependabot::SharedHelpers.run_shell_command(
           "#{name} -v",
-          fingerprint: "#{name} -v"
-        ).strip
+          fingerprint: "#{name} -v",
+          stderr_to_stdout: false,
+          **(env ? { env: env } : {})
+        )
+        version = version_from_output(output)
+        register_package_manager_version(name, version)
+        version
       end
 
       # Corepack can't provide the requested npm, so the image's npm would be used. Fail instead of silently
@@ -891,12 +1309,14 @@ module Dependabot
         output_observer: nil,
         env: nil
       )
-        run_corepack_command(
-          "corepack #{name} #{command}",
-          fingerprint: "corepack #{name} #{fingerprint || command}",
-          output_observer: output_observer,
-          env: env
-        )
+        with_subprocess_error_context(name, command, env) do
+          run_corepack_command(
+            "corepack #{name} #{command}",
+            fingerprint: "corepack #{name} #{fingerprint || command}",
+            output_observer: output_observer,
+            env: env
+          )
+        end
       end
 
       # Run a corepack shell command, retrying once with signature verification
@@ -954,12 +1374,16 @@ module Dependabot
 
       sig { returns(T.nilable(T::Hash[String, String])) }
       def self.build_corepack_env_variables
-        return nil if dependency_files.nil? || credentials.nil?
+        registry_helper&.find_corepack_env_variables
+      end
 
-        files = T.must(dependency_files)
-        creds = T.must(credentials)
+      sig { returns(T.nilable(RegistryHelper)) }
+      def self.registry_helper
+        files = dependency_files
+        creds = credentials
+        return nil if files.nil? || creds.nil?
 
-        registry_helper = RegistryHelper.new(
+        RegistryHelper.new(
           {
             npmrc: files.find { |f| f.name.end_with?(".npmrc") },
             yarnrc: files.find { |f| f.name.end_with?(".yarnrc") && !f.name.end_with?(".yarnrc.yml") },
@@ -967,9 +1391,59 @@ module Dependabot
           },
           creds
         )
-
-        registry_helper.find_corepack_env_variables
       end
+      private_class_method :registry_helper
+
+      # Runs a package manager subprocess, attaching safe `error-context` (the subcommand, package manager
+      # version and registry host) to a failure before re-raising it. The fingerprint is unchanged.
+      sig do
+        params(
+          package_manager: String,
+          command: String,
+          env: T.nilable(T::Hash[String, String]),
+          block: T.proc.returns(String)
+        ).returns(String)
+      end
+      def self.with_subprocess_error_context(package_manager, command, env, &block)
+        output = yield
+        if VERSION_COMMANDS.include?(command)
+          register_package_manager_version(package_manager, version_from_output(output))
+        end
+        output
+      rescue SharedHelpers::HelperSubprocessFailed => e
+        attach_subprocess_error_context(e, package_manager, command, env)
+        raise
+      end
+      private_class_method :with_subprocess_error_context
+
+      sig do
+        params(
+          error: SharedHelpers::HelperSubprocessFailed,
+          package_manager: String,
+          command: String,
+          env: T.nilable(T::Hash[String, String])
+        ).void
+      end
+      def self.attach_subprocess_error_context(error, package_manager, command, env)
+        name, selector = package_manager.split("@", 2)
+        SubprocessErrorContext.attach(
+          error,
+          package_manager: T.must(name),
+          command: command,
+          # An exact Corepack selector is the version that ran; otherwise use a version the same runnable name
+          # (e.g. `pnpm@8`) printed for `-v` in this directory and project. Omitted when there is none.
+          version: if SubprocessErrorContext.valid_version?(selector)
+                     selector
+                   else
+                     package_manager_version_for(package_manager)
+                   end,
+          registry: env&.fetch(RegistryHelper::NPM_CONFIG_REGISTRY_ENV, nil) || registry_helper&.registry_url
+        )
+      rescue StandardError => e
+        # Diagnostics must never replace the original failure.
+        Dependabot.logger.warn("Could not attach subprocess error context (#{e.class})")
+      end
+      private_class_method :attach_subprocess_error_context
 
       sig do
         params(
@@ -985,14 +1459,14 @@ module Dependabot
             full_command,
             fingerprint: fingerprint,
             output_observer: output_observer,
-            env: env
+            env: node_env(env)
           ).strip
         end
 
         Dependabot::SharedHelpers.run_shell_command(
           full_command,
           fingerprint: fingerprint,
-          env: env
+          env: node_env(env)
         ).strip
       end
 

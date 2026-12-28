@@ -4,6 +4,8 @@
 require "dependabot/git_commit_checker"
 require "dependabot/requirements_update_strategy"
 require "dependabot/shared_helpers"
+require "dependabot/npm_and_yarn/helpers"
+require "dependabot/npm_and_yarn/package_manager"
 require "dependabot/update_checkers"
 require "dependabot/update_checkers/base"
 
@@ -14,6 +16,7 @@ module Dependabot
 
       Audit = Dependabot::UpdateCheckers::VulnerabilityAudit
       FixUpdate = Dependabot::UpdateCheckers::VulnerabilityAudit::FixUpdate
+      LatestVersionDetails = T.type_alias { T::Hash[Symbol, T.nilable(T.any(String, Gem::Version))] }
 
       require_relative "update_checker/requirements_updater"
       require_relative "update_checker/library_detector"
@@ -35,7 +38,7 @@ module Dependabot
           requirements_update_strategy: T.nilable(Dependabot::RequirementsUpdateStrategy),
           dependency_group: T.nilable(Dependabot::DependencyGroup),
           update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
-          options: T::Hash[Symbol, T.untyped]
+          options: T::Hash[Symbol, T.anything]
         )
           .void
       end
@@ -60,7 +63,7 @@ module Dependabot
 
         @latest_version_for_git_dependency = T.let(nil, T.nilable(T.any(String, Gem::Version)))
         @latest_released_version = T.let(nil, T.nilable(Gem::Version))
-        @latest_version_details = T.let(nil, T.nilable(T::Hash[Symbol, T.untyped]))
+        @latest_version_details = T.let(nil, T.nilable(LatestVersionDetails))
         @latest_version_finder = T.let(nil, T.nilable(PackageLatestVersionFinder))
         @version_resolver = T.let(nil, T.nilable(VersionResolver))
         @subdependency_version_resolver = T.let(nil, T.nilable(SubdependencyVersionResolver))
@@ -72,6 +75,9 @@ module Dependabot
         Helpers.credentials = credentials
         Helpers.activate_npm_version_selector(dependency_files)
         apply_npmrc_min_release_age
+        # Native per-version exemptions must not erase Dependabot's own cooldown.
+        @selection_cooldown = T.let(@update_cooldown, T.nilable(Dependabot::Package::ReleaseCooldownOptions))
+        apply_pnpm_minimum_release_age
       end
 
       sig { returns(T::Boolean) }
@@ -96,7 +102,7 @@ module Dependabot
           if git_dependency?
             latest_version_for_git_dependency
           else
-            latest_version_details&.fetch(:version)
+            latest_version_details.fetch(:version)
           end
       end
 
@@ -179,7 +185,7 @@ module Dependabot
             # If the preferred_resolvable_version came back as anything other
             # than a version class or `nil` it must be because this is a git
             # dependency, for which we don't check resolvability.
-            latest_version_details&.fetch(:version, nil)&.to_s
+            latest_version_details[:version]&.to_s
           end
 
         @updated_requirements ||=
@@ -212,7 +218,8 @@ module Dependabot
           credentials: credentials
         ).conflicting_dependencies(
           dependency: dependency,
-          target_version: lowest_security_fix_version
+          target_version: lowest_security_fix_version,
+          affected_versions: affected_lockfile_versions
         )
         return conflicts unless vulnerability_audit_performed?
 
@@ -239,6 +246,35 @@ module Dependabot
             dependency: dependency,
             security_advisories: security_advisories
           )
+      end
+
+      # Locked versions that conflict analysis should treat as the instances
+      # being updated. A lockfile can hold several vulnerable majors of the
+      # same package (e.g. 1.x, 2.x and 5.x); only instances in the current
+      # version's release line or the target's release line are being updated,
+      # so the others are left out.
+      sig { returns(T::Array[String]) }
+      def affected_lockfile_versions
+        versions = vulnerable_versions.map(&:to_s).uniq
+        return dependency.all_versions.map(&:to_s).uniq if versions.empty?
+
+        target = lowest_security_fix_version
+        return versions unless target && version_class.correct?(target)
+
+        lines = [target, dependency.version].compact.select { |v| version_class.correct?(v) }
+        same_line = versions.select { |v| lines.any? { |line| same_release_line?(v, line) } }
+        same_line.any? ? same_line : versions
+      end
+
+      sig { params(version: String, target: T.any(String, Gem::Version)).returns(T::Boolean) }
+      def same_release_line?(version, target)
+        return false unless version_class.correct?(version)
+
+        segments = version_class.new(version).segments
+        target_segments = version_class.new(target).segments
+        return false unless segments[0] == target_segments[0]
+
+        target_segments[0] != 0 || segments[1] == target_segments[1]
       end
 
       sig { returns(T::Array[T.any(String, Gem::Version)]) }
@@ -270,7 +306,7 @@ module Dependabot
         return conflicting_updated_dependencies if security_advisories.any? && vulnerability_audit.fix_available
 
         T.must(version_resolver.dependency_updates_from_full_unlock)
-         .map { |update_details| build_updated_dependency(update_details.transform_keys(&:to_sym)) }
+         .map { |update| build_updated_dependency(**update) }
       end
 
       # rubocop:disable Metrics/AbcSize
@@ -354,34 +390,34 @@ module Dependabot
 
       sig do
         params(
-          update_details: T::Hash[Symbol, T.untyped]
+          dependency: Dependabot::Dependency,
+          version: T.nilable(T.any(String, Gem::Version)),
+          previous_version: T.nilable(T.any(String, Gem::Version)),
+          removed: T::Boolean,
+          metadata: Dependabot::Dependency::Metadata
         ).returns(Dependabot::Dependency)
       end
-      def build_updated_dependency(update_details)
-        original_dep = update_details.fetch(:dependency)
-        removed = update_details.fetch(:removed, false)
-        version = update_details.fetch(:version).to_s unless removed
-        previous_version = update_details.fetch(:previous_version)&.to_s
-        metadata = update_details.fetch(:metadata, {})
+      def build_updated_dependency(dependency:, version:, previous_version:, removed: false, metadata: {})
+        new_version = version.to_s unless removed
 
         Dependency.new(
-          name: original_dep.name,
-          version: version,
+          name: dependency.name,
+          version: new_version,
           requirements: RequirementsUpdater.new(
-            requirements: original_dep.requirements,
-            updated_source: original_dep == dependency ? updated_source : original_source(original_dep),
-            latest_resolvable_version: version,
+            requirements: dependency.requirements,
+            updated_source: dependency == self.dependency ? updated_source : original_source(dependency),
+            latest_resolvable_version: new_version,
             update_strategy: T.must(requirements_update_strategy)
           ).updated_requirements,
-          previous_version: previous_version,
-          previous_requirements: original_dep.requirements,
-          package_manager: original_dep.package_manager,
+          previous_version: previous_version&.to_s,
+          previous_requirements: dependency.requirements,
+          package_manager: dependency.package_manager,
           removed: removed,
           metadata: metadata
         )
       end
 
-      sig { returns(T.nilable(T.any(String, Gem::Version, T.untyped))) }
+      sig { returns(T.nilable(Dependabot::Version)) }
       def latest_resolvable_transitive_security_fix_version_with_no_unlock
         versions = T.let([], T::Array[Gem::Version])
 
@@ -394,7 +430,7 @@ module Dependabot
         ).any?
         return nil unless fix_possible
 
-        latest_resolvable_version
+        T.cast(latest_resolvable_version, T.nilable(Dependabot::Version))
       end
 
       sig { returns(T.nilable(T.any(String, Dependabot::Version))) }
@@ -439,7 +475,7 @@ module Dependabot
           latest_version_finder.latest_version_from_registry
       end
 
-      sig { returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+      sig { returns(LatestVersionDetails) }
       def latest_version_details
         @latest_version_details ||=
           if git_dependency?
@@ -458,7 +494,8 @@ module Dependabot
           ignored_versions: ignored_versions,
           raise_on_ignored: raise_on_ignored,
           security_advisories: security_advisories,
-          cooldown_options: @update_cooldown
+          security_updates_only: security_update?,
+          cooldown_options: @selection_cooldown
         )
       end
 
@@ -474,7 +511,8 @@ module Dependabot
             repo_contents_path: repo_contents_path,
             dependency_group: dependency_group,
             raise_on_ignored: raise_on_ignored,
-            update_cooldown: @update_cooldown
+            security_updates_only: security_update?,
+            update_cooldown: @selection_cooldown
           )
       end
 
@@ -586,6 +624,8 @@ module Dependabot
       # no per-package filtering.
       sig { void }
       def apply_npmrc_min_release_age
+        return if Helpers.pnpm_project?(dependency_files)
+
         npmrc_days = npmrc_min_release_age_days
         return unless npmrc_days&.positive?
 
@@ -600,16 +640,99 @@ module Dependabot
           return
         end
 
-        if @update_cooldown.nil?
+        existing = @update_cooldown
+        if existing.nil?
           Dependabot.logger.info(
             ".npmrc min-release-age (#{npmrc_days} days) is applied as the cooldown because " \
             "no dependabot.yml cooldown is configured."
           )
-          @update_cooldown = Dependabot::Package::ReleaseCooldownOptions.new(default_days: npmrc_days)
         else
-          existing = @update_cooldown
           log_npmrc_cooldown_conflicts(existing, npmrc_days)
-          @update_cooldown = merge_cooldown_with_npmrc_floor(existing, npmrc_days)
+        end
+        @update_cooldown = Helpers.cooldown_with_native_release_age(existing, npmrc_days)
+      end
+
+      # Applies a repo's own pnpm `minimumReleaseAge` (minutes, in pnpm-workspace.yaml) as a floor for every
+      # cooldown field, so Dependabot does not pick a version that pnpm's own gate then refuses (strict mode
+      # fails the update) or admits only by adding it to `minimumReleaseAgeExclude` (non-strict mode). The higher
+      # of the native window and the dependabot.yml cooldown wins, except for native exemptions.
+      # Like the npm floor, it is not applied to security updates.
+      sig { void }
+      def apply_pnpm_minimum_release_age
+        minutes = pnpm_minimum_release_age_minutes
+        return unless minutes&.positive?
+
+        # Cooldown fields are whole days, so round up rather than admit a version younger than the window
+        days = (minutes.to_f / Helpers::MINUTES_PER_DAY).ceil
+        if security_update?
+          Dependabot.logger.info(
+            "pnpm-workspace.yaml minimumReleaseAge (#{minutes} minutes, #{days} days) is bypassed " \
+            "for this security update."
+          )
+          return
+        end
+
+        existing = @update_cooldown
+        if existing.nil?
+          Dependabot.logger.info(
+            "pnpm-workspace.yaml minimumReleaseAge (#{minutes} minutes, #{days} days) is applied as the cooldown " \
+            "because no dependabot.yml cooldown is configured."
+          )
+        else
+          log_pnpm_cooldown_floor(existing, minutes, days)
+        end
+
+        @update_cooldown = Helpers.cooldown_with_native_release_age(existing, days)
+      end
+
+      # Package-wide exemptions apply here; version exemptions are evaluated by the latest-version finder.
+      sig { returns(T.nilable(Integer)) }
+      def pnpm_minimum_release_age_minutes
+        Helpers.pnpm_release_age_policies(dependency_files)
+               .reject { |policy| policy.excluded?(dependency.name) }
+               .map(&:minutes).max
+      end
+
+      sig { params(existing: Dependabot::Package::ReleaseCooldownOptions, minutes: Integer, days: Integer).void }
+      def log_pnpm_cooldown_floor(existing, minutes, days)
+        if existing.include.any? || existing.exclude.any?
+          Dependabot.logger.warn(
+            "pnpm-workspace.yaml minimumReleaseAge applies independently of dependabot.yml cooldown " \
+            "include/exclude patterns; native minimumReleaseAgeExclude exemptions are preserved."
+          )
+        end
+
+        all_days = [existing.default_days, existing.semver_major_days,
+                    existing.semver_minor_days, existing.semver_patch_days]
+        unless all_days.any? { |configured| configured < days }
+          Dependabot.logger.info(
+            "pnpm-workspace.yaml minimumReleaseAge (#{minutes} minutes, #{days} days) is already satisfied by all " \
+            "dependabot.yml update_cooldown values; the dependabot.yml cooldown is used."
+          )
+          return
+        end
+
+        Dependabot.logger.warn(
+          "pnpm-workspace.yaml minimumReleaseAge (#{minutes} minutes, #{days} days) acts as a minimum floor for " \
+          "every dependabot.yml update_cooldown value."
+        )
+        log_pnpm_cooldown_overrides(existing, minutes, days)
+      end
+
+      sig { params(existing: Dependabot::Package::ReleaseCooldownOptions, minutes: Integer, days: Integer).void }
+      def log_pnpm_cooldown_overrides(existing, minutes, days)
+        {
+          default_days: existing.default_days,
+          semver_major_days: existing.semver_major_days,
+          semver_minor_days: existing.semver_minor_days,
+          semver_patch_days: existing.semver_patch_days
+        }.each do |field, configured_days|
+          next unless configured_days < days
+
+          Dependabot.logger.warn(
+            "pnpm-workspace.yaml minimumReleaseAge (#{minutes} minutes, #{days} days) overrides dependabot.yml " \
+            "#{field} (#{configured_days} days) because it would cause pnpm to reject the selected version."
+          )
         end
       end
 
@@ -653,27 +776,6 @@ module Dependabot
         end
       end
 
-      sig do
-        params(
-          existing: Dependabot::Package::ReleaseCooldownOptions,
-          npmrc_days: Integer
-        ).returns(Dependabot::Package::ReleaseCooldownOptions)
-      end
-      def merge_cooldown_with_npmrc_floor(existing, npmrc_days)
-        Dependabot::Package::ReleaseCooldownOptions.new(
-          default_days: [existing.default_days, npmrc_days].max,
-          semver_major_days: [existing.semver_major_days, npmrc_days].max,
-          semver_minor_days: [existing.semver_minor_days, npmrc_days].max,
-          semver_patch_days: [existing.semver_patch_days, npmrc_days].max,
-          include: [],
-          exclude: []
-        )
-      end
-
-      NPMRC_MIN_RELEASE_AGE_SETTING =
-        Helpers::ReleaseAgeGateSetting.new(filename: ".npmrc", key: "min-release-age", separator: "=")
-      private_constant :NPMRC_MIN_RELEASE_AGE_SETTING
-
       # Resolves each .npmrc with the same parsing as the lockfile updater (the last matching
       # line wins) and keeps the largest numeric value across files, so the version chosen
       # here is never younger than a gate npm can enforce. A non-numeric value only discards
@@ -681,8 +783,9 @@ module Dependabot
       # instead treats such a value as an unreadable gate it must never override.)
       sig { returns(T.nilable(Integer)) }
       def npmrc_min_release_age_days
-        npmrc_files = dependency_files.select { |file| File.basename(file.name) == ".npmrc" }
-        configured = npmrc_files.filter_map { |file| numeric_min_release_age(file) }.max
+        configured = Helpers.max_numeric_configured_release_age(
+          dependency_files, [Helpers::NPMRC_MIN_RELEASE_AGE_SETTING]
+        )
 
         if configured.nil?
           Dependabot.logger.debug("No numeric min-release-age found in any .npmrc file.")
@@ -691,15 +794,6 @@ module Dependabot
 
         Dependabot.logger.debug("Found min-release-age=#{configured} days in .npmrc.")
         configured
-      end
-
-      sig { params(npmrc: Dependabot::DependencyFile).returns(T.nilable(Integer)) }
-      def numeric_min_release_age(npmrc)
-        value = Helpers.max_configured_release_age([npmrc], [NPMRC_MIN_RELEASE_AGE_SETTING])
-        return value if value.is_a?(Integer)
-
-        Dependabot.logger.debug("Ignoring non-numeric min-release-age value in #{npmrc.name}.") if value
-        nil
       end
 
       sig { returns(T.nilable(Dependabot::DependencyFile)) }

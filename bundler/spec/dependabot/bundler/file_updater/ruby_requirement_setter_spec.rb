@@ -1,6 +1,8 @@
 # typed: false
 # frozen_string_literal: true
 
+# Sorbet cannot resolve the child-context-only content fixture.
+
 require "spec_helper"
 require "dependabot/dependency_file"
 require "dependabot/bundler/file_updater/ruby_requirement_setter"
@@ -171,7 +173,7 @@ RSpec.describe Dependabot::Bundler::FileUpdater::RubyRequirementSetter do
           bundler_project_dependency_file("gemfile", filename: "Gemfile").content
         end
 
-        it { is_expected.to include("ruby '4.0.5'\n") }
+        it { is_expected.to include("ruby '4.0.10'\n") }
         it { is_expected.to include(%(gem "business", "~> 1.4.0")) }
       end
 
