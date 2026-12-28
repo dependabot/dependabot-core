@@ -447,6 +447,8 @@ module Dependabot
 
     sig { params(dependency: Dependabot::Dependency).returns(T::Array[Dependabot::SecurityAdvisory]) }
     def security_advisories_for(dependency)
+      return [] if package_manager == "azure_pipelines" && dependency.package_manager == "docker"
+
       relevant_advisories =
         security_advisories
         .select { |adv| T.must(adv.dependency_name.casecmp(dependency.name)).zero? }

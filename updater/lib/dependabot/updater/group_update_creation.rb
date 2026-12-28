@@ -391,7 +391,7 @@ module Dependabot
           .returns(Dependabot::UpdateCheckers::Base)
       end
       def update_checker_for(dependency, dependency_files, dependency_group, raise_on_ignored:)
-        Dependabot::UpdateCheckers.for_package_manager(job.package_manager).new(
+        Dependabot::UpdateCheckers.for_dependency(job.package_manager, dependency).new(
           dependency: dependency,
           dependency_files: dependency_files,
           repo_contents_path: job.repo_contents_path,
@@ -445,7 +445,7 @@ module Dependabot
         # There are no group rules defined, so this dependency can be included in the group.
         return true unless update_types
 
-        version_class = Dependabot::Utils.version_class_for_package_manager(job.package_manager)
+        version_class = grouping_version_class(dependency)
         unless version_class.correct?(dependency.version.to_s) && version_class.correct?(checker.latest_version)
           return false
         end
@@ -470,6 +470,12 @@ module Dependabot
         false
       end
       # rubocop:enable Metrics/AbcSize
+
+      sig { params(dependency: Dependabot::Dependency).returns(T.class_of(Dependabot::Version)) }
+      def grouping_version_class(dependency)
+        package_manager = job.package_manager == "azure_pipelines" ? dependency.package_manager : job.package_manager
+        Dependabot::Utils.version_class_for_package_manager(package_manager)
+      end
 
       sig { params(version: Gem::Version).returns(T::Hash[Symbol, Integer]) }
       def semver_segments(version)

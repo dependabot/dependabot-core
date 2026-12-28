@@ -4,7 +4,7 @@
 require "spec_helper"
 require "dependabot/dependency"
 require "dependabot/dependency_file"
-require "dependabot/azure_pipelines/file_updater"
+require "dependabot/azure_pipelines"
 require_common_spec "file_updaters/shared_examples_for_file_updaters"
 
 RSpec.describe Dependabot::AzurePipelines::FileUpdater do
@@ -65,6 +65,147 @@ RSpec.describe Dependabot::AzurePipelines::FileUpdater do
                 mavenPomFile: pom.xml
         YAML
       )
+    end
+
+    context "when updating two image pins and a task together" do
+      let(:pipeline_content) { fixture("projects", "containers", "azure-pipelines.yml") }
+      let(:dependencies) do
+        parser = Dependabot::AzurePipelines::FileParser.new(dependency_files: dependency_files, source: nil)
+        original = parser.parse.find { |dep| dep.name == "docker.io/library/postgres" }
+        new_tags = { "16.3" => "16.4", "16.4" => "16.5" }
+        updated_requirements = original.requirements.map do |requirement|
+          source = requirement.source
+          requirement.merge(source: source.merge(tag: new_tags.fetch(source[:tag])))
+        end
+        [
+          build_dependency("Docker", "2", "3"),
+          Dependabot::Dependency.new(
+            name: original.name,
+            version: "16.4",
+            previous_version: original.version,
+            package_manager: "docker",
+            requirements: updated_requirements,
+            previous_requirements: original.requirements
+          )
+        ]
+      end
+
+      it "updates only the intended YAML values without cascading" do
+        expect(updater.updated_dependency_files.first.content).to eq(
+          pipeline_content.sub("task: Docker@2", "task: Docker@3")
+                          .sub("docker.io/library/postgres:16.3", "docker.io/library/postgres:16.4")
+                          .sub("image: 'postgres:16.4'", "image: 'postgres:16.5'")
+        )
+      end
+    end
+
+    context "with a digest pin for an unchanged tag" do
+      let(:old_digest) { "a" * 64 }
+      let(:new_digest) { "b" * 64 }
+      let(:pipeline_content) do
+        <<~YAML
+          container: "example.com/postgres:16.4@sha256:#{old_digest}" # pin
+          steps:
+            - script: echo ready
+        YAML
+      end
+      let(:dependencies) do
+        image = Dependabot::AzurePipelines::FileParser.new(dependency_files: dependency_files, source: nil).parse.first
+        Dependabot::UpdateCheckers.for_dependency("azure_pipelines", image).new(
+          dependency: image, dependency_files: dependency_files, credentials: credentials
+        ).updated_dependencies(requirements_to_unlock: :own)
+      end
+
+      it "refreshes only the digest and keeps the tag" do
+        repo_url = "https://example.com/v2/postgres"
+        stub_request(:get, "#{repo_url}/tags/list").to_return(body: { name: "postgres", tags: ["16.4"] }.to_json)
+        stub_request(:head, "#{repo_url}/manifests/16.4")
+          .to_return(headers: { "Docker-Content-Digest" => "sha256:#{new_digest}" })
+        [old_digest, new_digest].each do |digest|
+          stub_request(:get, "#{repo_url}/manifests/sha256:#{digest}")
+            .to_return(body: '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json"}')
+        end
+
+        expect(updater.updated_dependency_files.first.content).to eq(pipeline_content.sub(old_digest, new_digest))
+      end
+    end
+
+    context "with a qualified private image using an Azure service connection" do
+      let(:pipeline_content) do
+        <<~YAML
+          container: {image: example.azurecr.io/team/postgres:16.4, endpoint: azure-connection}
+          services:
+            not-updated: {image: team/postgres:16.4, endpoint: azure-connection}
+          steps:
+            - task: Docker@2
+        YAML
+      end
+      let(:registry_url) { "https://example.azurecr.io/v2/team/postgres" }
+      let(:update_cooldown) { nil }
+      let(:credentials) do
+        [
+          Dependabot::Credential.new(
+            "type" => "docker_registry",
+            "registry" => "example.azurecr.io",
+            "username" => "reader",
+            "password" => "example-token"
+          ),
+          Dependabot::Credential.new(
+            "type" => "docker_registry",
+            "registry" => "mirror.example.com",
+            "replaces-base" => true
+          )
+        ]
+      end
+      let(:dependencies) do
+        image = Dependabot::AzurePipelines::FileParser.new(
+          dependency_files: dependency_files, source: nil, credentials: credentials
+        ).parse.find { |dep| dep.package_manager == "docker" }
+
+        Dependabot::UpdateCheckers.for_dependency("azure_pipelines", image).new(
+          dependency: image,
+          dependency_files: dependency_files,
+          credentials: credentials,
+          update_cooldown: update_cooldown
+        ).updated_dependencies(requirements_to_unlock: :own) + [build_dependency("Docker", "2", "3")]
+      end
+
+      before do
+        tags_url = "#{registry_url}/tags/list"
+        stub_request(:get, tags_url)
+          .to_return(status: 401, headers: { "WWW-Authenticate" => 'Basic realm="registry"' })
+        stub_request(:get, tags_url)
+          .with(basic_auth: %w(reader example-token))
+          .to_return(body: { name: "team/postgres", tags: %w(16.4 16.5) }.to_json)
+      end
+
+      it "uses the image registry and updates only the qualified image and task" do
+        stub_request(:head, "#{registry_url}/manifests/16.4")
+          .to_return(headers: { "Content-Type" => "application/vnd.oci.image.manifest.v1+json" })
+
+        expect(updater.updated_dependency_files.first.content).to eq(
+          pipeline_content.sub("example.azurecr.io/team/postgres:16.4", "example.azurecr.io/team/postgres:16.5")
+                          .sub("task: Docker@2", "task: Docker@3")
+        )
+      end
+
+      context "when the new image tag is within the cooldown window" do
+        let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 3) }
+
+        it "holds back the image without holding back the task" do
+          published_tags = { "16.4" => Time.now - (7 * 86_400), "16.5" => Time.now }
+          published_tags.each_with_index do |(tag, published_at), index|
+            digest = "sha256:#{index.to_s * 64}"
+            stub_request(:get, "#{registry_url}/manifests/#{tag}")
+              .to_return(body: "{}", headers: { "Docker-Content-Digest" => digest })
+            stub_request(:head, "#{registry_url}/blobs/#{digest}")
+              .to_return(headers: { "Last-Modified" => published_at.httpdate })
+          end
+
+          expect(updater.updated_dependency_files.first.content)
+            .to eq(pipeline_content.sub("task: Docker@2", "task: Docker@3"))
+        end
+      end
     end
 
     context "with a quoted task reference" do
@@ -207,6 +348,67 @@ RSpec.describe Dependabot::AzurePipelines::FileUpdater do
                   task: Maven@3
           YAML
         )
+      end
+    end
+
+    context "with task-looking text inside a script block" do
+      let(:pipeline_content) do
+        <<~YAML
+          steps:
+            - task: Maven@3
+            - script: |
+                - task: Maven@3
+        YAML
+      end
+
+      it "updates the task step but leaves the script text alone" do
+        expect(updater.updated_dependency_files.first.content).to eq(
+          <<~YAML
+            steps:
+              - task: Maven@4
+              - script: |
+                  - task: Maven@3
+          YAML
+        )
+      end
+    end
+
+    context "with a task in a stepList parameter default" do
+      let(:pipeline_content) do
+        <<~YAML
+          parameters:
+            - name: buildSteps
+              type: stepList
+              default:
+                - task: Maven@3
+        YAML
+      end
+
+      it "updates the task in the default step list" do
+        expect(updater.updated_dependency_files.first.content).to include("- task: Maven@4")
+      end
+    end
+
+    # Psych reports columns in characters while the file is rewritten by byte, so a
+    # multi-byte character ahead of the reference must not shift the replacement.
+    context "with multi-byte characters before the task reference" do
+      let(:pipeline_content) { "# Bouw met Maven – één stap\nsteps:\n  - displayName: Bouw ✓\n    task: Maven@3\n" }
+
+      it "rewrites exactly the task reference" do
+        expect(updater.updated_dependency_files.first.content)
+          .to eq("# Bouw met Maven – één stap\nsteps:\n  - displayName: Bouw ✓\n    task: Maven@4\n")
+      end
+    end
+
+    context "with a task referenced by GUID or by its contribution-qualified name" do
+      let(:guid) { "ac4ee482-65da-4485-a532-7b085873e532" }
+      let(:qualified) { "publisher.extension.task.PrivateTask" }
+      let(:pipeline_content) { "steps:\n  - task: #{guid}@3\n  - task: #{qualified}@3\n" }
+      let(:dependencies) { [build_dependency(guid, "3", "4"), build_dependency(qualified, "3", "4")] }
+
+      it "rewrites both references as written" do
+        expect(updater.updated_dependency_files.first.content)
+          .to eq("steps:\n  - task: #{guid}@4\n  - task: #{qualified}@4\n")
       end
     end
 

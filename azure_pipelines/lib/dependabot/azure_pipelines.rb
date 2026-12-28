@@ -3,6 +3,7 @@
 
 # These all need to be required so the various classes can be registered in a
 # lookup table of package manager names to concrete classes.
+require "dependabot/docker"
 require "dependabot/azure_pipelines/file_fetcher"
 require "dependabot/azure_pipelines/file_parser"
 require "dependabot/azure_pipelines/update_checker"

@@ -891,6 +891,9 @@ module Dependabot
 
       sig { returns(String) }
       def docker_repo_name
+        repository = dependency.requirements.first&.source&.fetch(:repository, nil)
+        return repository if repository.is_a?(String)
+
         return dependency.name unless using_dockerhub?
         return dependency.name unless dependency.name.split("/").count < 2
 

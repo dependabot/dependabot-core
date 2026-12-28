@@ -12,11 +12,13 @@ require "dependabot/fetched_files"
 require "dependabot/updater/error_handler"
 require "dependabot/updater/operations/group_update_all_versions"
 require "dependabot/updater/operations/create_group_update_pull_request"
+require "dependabot/updater/operations/refresh_version_update_pull_request"
 require "dependabot/updater/operations/update_all_versions"
 require "dependabot/dependency_change_builder"
 require "dependabot/notices"
 
 require "dependabot/bundler"
+require "dependabot/azure_pipelines"
 
 RSpec.describe Dependabot::Updater::Operations::GroupUpdateAllVersions do
   include DependencyFileHelpers
@@ -128,6 +130,120 @@ RSpec.describe Dependabot::Updater::Operations::GroupUpdateAllVersions do
       dependencies: [dependency],
       rules: { "update-types" => ["all"] }
     )
+  end
+
+  context "with a task and a private image in an Azure pipeline" do
+    let(:image_name) { "registry.example.com/team/postgres" }
+    let(:pipeline_content) do
+      <<~YAML
+        container: {image: #{image_name}:16.4, endpoint: registry-connection}
+        services:
+          unchanged: {image: team/postgres:16.4, endpoint: registry-connection}
+        steps:
+          - task: Maven@3
+      YAML
+    end
+    let(:dependency_files) do
+      [Dependabot::DependencyFile.new(name: "azure-pipelines.yml", content: pipeline_content)]
+    end
+    let(:job_definition) do
+      definition = super()
+      definition.fetch("job").merge!(
+        "package-manager" => "azure_pipelines",
+        "existing-pull-requests" => [],
+        "dependency-groups" => [{
+          "name" => "pipeline", "rules" => { "patterns" => ["*"], "update-types" => %w(major minor) }
+        }],
+        "credentials-metadata" => [{
+          "type" => "docker_registry", "registry" => "registry.example.com",
+          "username" => "reader", "password" => "example-token"
+        }]
+      )
+      definition.fetch("job").fetch("source")["directory"] = "/"
+      definition
+    end
+
+    before do
+      Dependabot::AzurePipelines::Package::PackageDetailsFetcher.clear_cache!
+      tasks_api = "https://api.github.com/repos/microsoft/azure-pipelines-tasks"
+      stub_request(:get, "#{tasks_api}/releases/latest").to_return(body: { tag_name: "v276" }.to_json)
+      task_directories = %w(MavenV3 MavenV4).map { |path| { path: path, type: "tree" } }
+      stub_request(:get, "#{tasks_api}/git/trees/v276:Tasks").to_return(body: { tree: task_directories }.to_json)
+      [3, 4].each do |major|
+        stub_request(:get, "https://raw.githubusercontent.com/microsoft/azure-pipelines-tasks/v276/Tasks/MavenV#{major}/task.json")
+          .to_return(body: { name: "Maven", version: { Major: major, Minor: 276, Patch: 0 } }.to_json)
+      end
+
+      registry = "https://#{image_name.sub('/', '/v2/')}"
+      stub_request(:get, "#{registry}/tags/list")
+        .to_return(status: 401, headers: { "WWW-Authenticate" => 'Basic realm="registry"' })
+      stub_request(:get, "#{registry}/tags/list")
+        .with(basic_auth: %w(reader example-token))
+        .to_return(body: { name: "team/postgres", tags: %w(16.4 16.5) }.to_json)
+      stub_request(:head, "#{registry}/manifests/16.4")
+        .to_return(headers: { "Content-Type" => "application/vnd.oci.image.manifest.v1+json" })
+    end
+
+    after { Dependabot::AzurePipelines::Package::PackageDetailsFetcher.clear_cache! }
+
+    it "submits a grouped update changing both pins in the same file" do
+      expect(mock_service).to receive(:create_pull_request) do |change, base_commit_sha|
+        expect(base_commit_sha).to eq("mock-sha")
+        expect(change.updated_dependencies.map { |dep| [dep.name, dep.version] })
+          .to contain_exactly(%w(Maven 4), [image_name, "16.5"])
+        expect(change.updated_dependency_files.map(&:content)).to eq(
+          [pipeline_content.sub("#{image_name}:16.4", "#{image_name}:16.5").sub("Maven@3", "Maven@4")]
+        )
+      end
+
+      perform
+    end
+
+    context "with no group configured" do
+      let(:job_definition) do
+        definition = super()
+        definition.fetch("job")["dependency-groups"] = []
+        definition
+      end
+
+      it "submits separate updates for the task and image from one job" do
+        updated_contents = []
+        allow(mock_service).to receive(:create_pull_request) do |change, _base_commit_sha|
+          updated_contents.concat(change.updated_dependency_files.map(&:content))
+        end
+
+        perform
+
+        expect(updated_contents).to contain_exactly(
+          pipeline_content.sub("Maven@3", "Maven@4"),
+          pipeline_content.sub("#{image_name}:16.4", "#{image_name}:16.5")
+        )
+      end
+    end
+
+    context "when refreshing an individual image pull request" do
+      let(:job_definition) do
+        definition = super()
+        definition.fetch("job").merge!(
+          "dependencies" => [image_name],
+          "updating-a-pull-request" => true,
+          "existing-pull-requests" => [[{ "dependency-name" => image_name, "dependency-version" => "16.5" }]]
+        )
+        definition
+      end
+
+      it "refreshes only the image pin without treating it as an Azure task" do
+        expect(mock_service).to receive(:update_pull_request) do |change, _base_commit_sha|
+          expect(change.updated_dependencies.map(&:name)).to eq([image_name])
+          expect(change.updated_dependency_files.map(&:content))
+            .to eq([pipeline_content.sub("#{image_name}:16.4", "#{image_name}:16.5")])
+        end
+
+        Dependabot::Updater::Operations::RefreshVersionUpdatePullRequest.new(
+          service: mock_service, job: job, dependency_snapshot: dependency_snapshot, error_handler: mock_error_handler
+        ).perform
+      end
+    end
   end
 
   describe ".applies_to?" do

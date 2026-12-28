@@ -237,7 +237,7 @@ module Dependabot
             .returns(Dependabot::UpdateCheckers::Base)
         end
         def update_checker_for(dependency, raise_on_ignored:)
-          Dependabot::UpdateCheckers.for_package_manager(job.package_manager).new(
+          Dependabot::UpdateCheckers.for_dependency(job.package_manager, dependency).new(
             dependency: dependency,
             dependency_files: dependency_snapshot.dependency_files,
             repo_contents_path: job.repo_contents_path,
