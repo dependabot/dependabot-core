@@ -70,6 +70,20 @@ RSpec.describe Dependabot::Python::LanguageVersionManager do
       end
     end
 
+    context "when the minimum is one patch above the newest bundled interpreter" do
+      sig { override.returns(T::Array[String]) }
+      let(:user_specified_requirements) do
+        next_patch = highest_version.sub(/\d+\z/) { |patch| patch.to_i.next.to_s }
+        [">=#{next_patch}"]
+      end
+
+      it "lists the concrete bundled versions in the unsupported-version error" do
+        expect { manager.python_version }.to raise_error(Dependabot::ToolVersionNotSupported) do |error|
+          expect(error.supported_versions.split(", ")).to include(highest_version)
+        end
+      end
+    end
+
     context "with an unsupported major version" do
       sig { override.returns(T::Array[String]) }
       let(:user_specified_requirements) { ["2"] }
