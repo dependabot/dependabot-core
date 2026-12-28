@@ -95,7 +95,7 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
 
       it "records the type of each copy" do
         types = dependency_set.all_versions_for_name("ms").to_h { |dep| [dep.version, dep.production?] }
-        expect(types).to eq("0.7.1" => false, "2.0.0" => true, "2.1.2" => true)
+        expect(types).to eq("2.1.3" => false, "2.0.0" => true, "2.1.2" => true)
       end
 
       it "treats a package as production when any copy is production" do
@@ -104,7 +104,7 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
       end
 
       it "answers production reachability for the copy a manifest dependency resolves to" do
-        # The root's own ms@0.7.1 is development, even though app/ms and debug/ms are production.
+        # The root's own ms@2.1.3 is development, even though app/ms and debug/ms are production.
         expect(reachable?("ms", nil)).to be(false)
         expect(reachable?("ms", "app")).to be(true)
         # app has no nested is-number, so it resolves to the hoisted development copy.
@@ -189,7 +189,7 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
           "" => {
             "name" => "root",
             "dependencies" => { "debug" => "4.3.4" },
-            "devDependencies" => { "ms" => "0.7.1" },
+            "devDependencies" => { "ms" => "2.1.3" },
             "peerDependencies" => { "typescript" => "^5" }
           },
           "packages/app" => {
