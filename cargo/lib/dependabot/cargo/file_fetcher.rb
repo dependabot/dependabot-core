@@ -292,16 +292,17 @@ module Dependabot
         false
       end
 
-      # Find workspace root of this workspace member, first via package.workspace
-      # manifest key if present, otherwise resort to searching parent directories
-      # up till the repository root.
+      # A manifest with a workspace table is already the root. For members,
+      # honor package.workspace before searching parent directories.
       sig do
         params(workspace_member: Dependabot::DependencyFile).returns(T.nilable(Dependabot::DependencyFile))
       end
       def find_workspace_root(workspace_member)
-        current_dir = Pathname.new(workspace_member.name).dirname.to_path
+        manifest = parsed_file(workspace_member)
+        return workspace_member if toml_table(manifest["workspace"])
 
-        package = toml_table_or_empty(parsed_file(workspace_member)["package"])
+        current_dir = Pathname.new(workspace_member.name).dirname.to_path
+        package = toml_table_or_empty(manifest["package"])
         workspace_root_dir = T.cast(package["workspace"], T.nilable(String))
         unless workspace_root_dir.nil?
           workspace_root = fetch_file_from_host(

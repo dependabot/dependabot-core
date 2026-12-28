@@ -725,6 +725,35 @@ RSpec.describe Dependabot::Cargo::FileFetcher do
           .to match_array(%w(Cargo.toml .cargo/config.toml lib/sub_crate/Cargo.toml))
       end
 
+      context "when the root package inherits a workspace dependency" do
+        let(:parent_fixture) do
+          manifest = <<~TOML
+            [package]
+            name = "dependabot"
+            version = "0.1.0"
+            edition = "2021"
+
+            [workspace]
+            members = ["lib/sub_crate"]
+
+            [workspace.dependencies]
+            serde = "1"
+
+            [dependencies]
+            serde.workspace = true
+          TOML
+
+          payload = JSON.parse(fixture("github", "contents_cargo_manifest_workspace_root.json"))
+          JSON.dump(payload.merge("content" => Base64.strict_encode64(manifest)))
+        end
+
+        it "keeps the canonical manifest when files are keyed by path" do
+          files_by_path = file_fetcher_instance.files.to_h { |file| [file.path, file] }
+
+          expect(files_by_path.fetch("/Cargo.toml").name).to eq("Cargo.toml")
+        end
+      end
+
       context "when specifying the dependency implicitly" do
         let(:parent_fixture) do
           fixture("github", "contents_cargo_manifest_workspace_implicit.json")
