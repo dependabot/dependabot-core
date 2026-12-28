@@ -195,6 +195,22 @@ module Dependabot
         filtered
       end
 
+      sig do
+        params(
+          releases: T::Array[Dependabot::Package::PackageRelease],
+          dist_tag: T.proc.returns(T.nilable(Dependabot::Package::PackageRelease))
+        ).returns(T::Array[Dependabot::Package::PackageRelease])
+      end
+      def filter_cooldown_for_tag(releases, &dist_tag)
+        if cooldown_enabled? && cooldown_options
+          tag_release = yield
+          if tag_release && in_cooldown_period?(tag_release)
+            releases = releases.select { |release| release.version <= tag_release.version }
+          end
+        end
+        filter_by_cooldown(releases)
+      end
+
       sig { params(release: Dependabot::Package::PackageRelease).returns(T::Boolean) }
       def in_cooldown_period?(release)
         current_version = version_class.correct?(dependency.version) ? version_class.new(dependency.version) : nil

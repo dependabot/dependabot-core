@@ -241,7 +241,7 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::Package::PackageRelease]) }
         def releases_outside_cooldown
-          filter_by_cooldown(possible_releases)
+          filter_cooldown_for_tag(possible_releases) { version_from_dist_tags unless specified_dist_tag_requirement? }
         end
 
         sig { returns(T::Array[Dependabot::Package::PackageRelease]) }
