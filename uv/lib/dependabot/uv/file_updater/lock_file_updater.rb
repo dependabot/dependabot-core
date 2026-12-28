@@ -174,9 +174,13 @@ module Dependabot
         def replace_dep(dep, content, new_r, old_r)
           new_req = new_r.requirement_string
           old_req = old_r.requirement_string
+          return content if new_req == old_req
+
           escaped_name = escape_package_name(dep.name)
 
-          regex = /(["']#{escaped_name})([^"']+)(["'])/x
+          # Require the full package name to be matched so unrelated values such as
+          # build-backend = "scikit_build_core.build" are not treated as requirements.
+          regex = /(["']#{escaped_name}(?![A-Za-z0-9._-]))([^"']+)(["'])/x
 
           replaced = T.let(false, T::Boolean)
 

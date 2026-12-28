@@ -558,6 +558,42 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
         expect(updated_content).to include('decoy.git", tag = "1.2.3"')
       end
     end
+
+    context "when a build-system pin shares a package with an unpinned dependency group" do
+      let(:pyproject_content) do
+        <<~TOML
+          [build-system]
+          build-backend = "scikit_build_core.build"
+          requires = ["nanobind==3.1.0", "scikit-build-core==1.1.2"]
+
+          [dependency-groups]
+          build = ["cibuildwheel", "nanobind", "scikit-build-core"]
+        TOML
+      end
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "scikit-build-core",
+          version: "1.2.1",
+          requirements: [
+            { file: "pyproject.toml", requirement: "*", groups: ["build"], source: nil },
+            { file: "pyproject.toml", requirement: "==1.2.1", groups: ["build-system"], source: nil }
+          ],
+          previous_requirements: [
+            { file: "pyproject.toml", requirement: "*", groups: ["build"], source: nil },
+            { file: "pyproject.toml", requirement: "==1.1.2", groups: ["build-system"], source: nil }
+          ],
+          previous_version: "1.1.2",
+          package_manager: "uv"
+        )
+      end
+
+      it "leaves build-backend intact and updates the pinned requirement" do
+        expect(updated_content).to include('build-backend = "scikit_build_core.build"')
+        expect(updated_content).to include('"scikit-build-core==1.2.1"')
+        expect(updated_content).not_to include("scikit_build_core*")
+      end
+    end
   end
 
   describe "#moved_tag?" do
@@ -2323,6 +2359,81 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileUpdater do
         result = replace_dep
         expect(result).to include('"aws-lambda-powertools[aws-sdk,tracer]~=3.25.0"')
         expect(result).not_to include("~=3.24.0")
+      end
+    end
+
+    context "when the requirement is unchanged for an unpinned dependency" do
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "scikit-build-core",
+          version: "1.2.1",
+          requirements: [{
+            file: "pyproject.toml",
+            requirement: "*",
+            groups: ["build"],
+            source: nil
+          }],
+          previous_requirements: [{
+            file: "pyproject.toml",
+            requirement: "*",
+            groups: ["build"],
+            source: nil
+          }],
+          previous_version: "1.1.2",
+          package_manager: "uv"
+        )
+      end
+
+      let(:new_req) { { requirement: "*" } }
+      let(:old_req) { { requirement: "*" } }
+
+      let(:content) do
+        <<~TOML
+          [build-system]
+          build-backend = "scikit_build_core.build"
+          requires = ["scikit-build-core==1.1.2"]
+        TOML
+      end
+
+      it "leaves the content untouched" do
+        expect(replace_dep).to eq(content)
+      end
+    end
+
+    context "when only an unrelated quoted value starts with the package name" do
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "scikit-build-core",
+          version: "1.2.1",
+          requirements: [{
+            file: "pyproject.toml",
+            requirement: "==1.2.1",
+            groups: ["build-system"],
+            source: nil
+          }],
+          previous_requirements: [{
+            file: "pyproject.toml",
+            requirement: "==1.1.2",
+            groups: ["build-system"],
+            source: nil
+          }],
+          previous_version: "1.1.2",
+          package_manager: "uv"
+        )
+      end
+
+      let(:new_req) { { requirement: "==1.2.1" } }
+      let(:old_req) { { requirement: "==1.1.2" } }
+
+      let(:content) do
+        <<~TOML
+          [build-system]
+          build-backend = "scikit_build_core.build"
+        TOML
+      end
+
+      it "does not rewrite the unrelated value" do
+        expect(replace_dep).to eq(content)
       end
     end
   end
