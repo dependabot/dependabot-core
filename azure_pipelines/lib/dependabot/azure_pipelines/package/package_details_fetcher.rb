@@ -42,7 +42,7 @@ module Dependabot
       #
       # When a credential for an Azure DevOps organization is configured, the tasks
       # that organization has installed are used instead, and the tasks repository is
-      # only consulted to date the tasks Microsoft ships. That covers tasks installed
+      # only consulted for metadata on tasks Microsoft ships. This covers tasks installed
       # from Marketplace or private extensions, and tasks referenced by GUID.
       class PackageDetailsFetcher
         extend T::Sig
@@ -118,6 +118,14 @@ module Dependabot
             end
 
           (matching || definitions.first)&.directory
+        end
+
+        sig { returns(T::Array[TaskDefinition]) }
+        def task_definitions
+          @task_definitions ||= T.let(
+            organization ? organization_task_definitions : github_task_definitions(dependency.name),
+            T.nilable(T::Array[TaskDefinition])
+          )
         end
 
         sig { returns(T::Array[TaskDefinition]) }
@@ -208,14 +216,6 @@ module Dependabot
               end.max || 1
             end,
             T.nilable(Integer)
-          )
-        end
-
-        sig { returns(T::Array[TaskDefinition]) }
-        def task_definitions
-          @task_definitions ||= T.let(
-            organization ? organization_task_definitions : github_task_definitions(dependency.name),
-            T.nilable(T::Array[TaskDefinition])
           )
         end
 
