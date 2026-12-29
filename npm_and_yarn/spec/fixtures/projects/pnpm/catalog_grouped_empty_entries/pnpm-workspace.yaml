@@ -1,0 +1,11 @@
+packages:
+  - packages/*
+
+catalog:
+  unused: prune
+  entries:
+
+catalogs:
+  react18:
+    react: "^18.0.0"
+    react-dom: '18.0.0'

@@ -1,0 +1,12 @@
+packages:
+  - packages/*
+
+catalog:
+  unused: ignore
+  entries:
+    prettier: "3.3.0"
+
+catalogs:
+  react18:
+    react: "^18.0.0"
+    react-dom: '18.0.0'

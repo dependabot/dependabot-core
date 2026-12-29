@@ -1,0 +1,6 @@
+packages:
+  - packages/*
+
+catalog:
+  unused: ^1.0.0
+  prettier: "3.3.0"
