@@ -14,11 +14,13 @@ if (!["corepack", "pnpm", "yarn"].includes(tool))
 // runMain handoff executes the resolved package manager with the project Node.
 if (projectNode) {
   Module.runMain = () => {
-    process.execve(
-      projectNode,
-      [projectNode, ...process.argv.slice(1)],
-      process.env
-    );
+    // Corepack's download still uses Node's proxy support. npm has its own proxy agent.
+    const args = process.argv.slice(1);
+    if (process.env.DEPENDABOT_NPM_OWN_PROXY === "1") {
+      args.unshift("--no-use-env-proxy");
+      delete process.env.DEPENDABOT_NPM_OWN_PROXY;
+    }
+    process.execve(projectNode, [projectNode, ...args], process.env);
   };
 }
 

@@ -112,6 +112,43 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
     end
   end
 
+  describe "npm proxy handling with a selected Node runtime" do
+    {
+      "26.15.1" => false,
+      "27.0.0-alpha.0.2.0" => false,
+      "27.0.0-alpha.0.3.0" => true,
+      "27.0.0" => true,
+      "28.0.0-alpha.0.0.0" => true
+    }.each do |version, own_agent|
+      it "passes the proxy settings to both npm entry points on Node #{version}" do
+        directory = "/home/dependabot/.nvm/versions/node/v#{version}/bin"
+        manager = instance_double(
+          Dependabot::NpmAndYarn::NodeVersionManager,
+          bin_directory: directory,
+          installed_version: Dependabot::NpmAndYarn::Version.new(version)
+        )
+        allow(described_class).to receive(:node_version_manager).and_return(manager)
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_return("")
+        env = { "NODE_USE_ENV_PROXY" => "1", "HTTPS_PROXY" => "http://proxy.invalid" }
+        selected_env = described_class.node_env(env)
+        cli = own_agent ? "#{directory}/node --no-use-env-proxy /opt/node-tools/npm" : "npm"
+        corepack_env = own_agent ? selected_env.merge("DEPENDABOT_NPM_OWN_PROXY" => "1") : selected_env
+
+        described_class.run_npm_command("ping", env: env)
+        described_class.npm_version_selector = "12"
+        described_class.run_npm_command("ping", env: env)
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+          "#{cli} ping", hash_including(env: selected_env)
+        )
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+          "corepack npm@12 ping", hash_including(env: corepack_env)
+        )
+        expect(described_class.node_env(env)).not_to have_key("DEPENDABOT_NPM_OWN_PROXY")
+      end
+    end
+  end
+
   it "updates the selected runtime when an optional runtime preference changes" do
     allow(ENV).to receive(:key?).and_call_original
     allow(ENV).to receive(:key?).with("NVM_DIR").and_return(true)
@@ -1856,6 +1893,14 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
   end
 
   describe "::node_version" do
+    it "preserves the full version reported by a Node.js alpha" do
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+        "node -v", fingerprint: "node -v"
+      ).and_return("v27.0.0-alpha.0.5.0\n")
+
+      expect(described_class.node_version).to eq("27.0.0-alpha.0.5.0")
+    end
+
     it "returns the correct Node.js version" do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
         "node -v",

@@ -827,6 +827,19 @@ module Dependabot
         end
       end
 
+      # nodejs/node#64528 reads agent-base's protocol before its constructor finishes.
+      # Let npm's own agent handle HTTP(S)_PROXY. Only the final npm CLI needs the flag.
+      sig { returns(T.nilable(String)) }
+      def self.npm_node_with_custom_agent
+        manager = node_version_manager
+        directory = manager&.bin_directory
+        version = manager&.installed_version
+        return unless directory && version && version >= Version.new("27.0.0-alpha.0.3.0")
+
+        File.join(directory, "node")
+      end
+      private_class_method :npm_node_with_custom_agent
+
       # Run single npm command returning stdout/stderr.
       sig do
         params(
@@ -836,10 +849,12 @@ module Dependabot
         ).returns(String)
       end
       def self.run_npm_command(command, fingerprint: command, env: nil)
+        node = npm_node_with_custom_agent
         unless npm_version_selector
+          cli = node ? "#{node} --no-use-env-proxy #{NodeVersionManager::TOOLS_DIRECTORY}/npm" : NpmPackageManager::NAME
           return with_subprocess_error_context(NpmPackageManager::NAME, command, env) do
             Dependabot::SharedHelpers.run_shell_command(
-              "#{NpmPackageManager::NAME} #{command}",
+              "#{cli} #{command}",
               fingerprint: "#{NpmPackageManager::NAME} #{fingerprint || command}",
               output_observer: ->(output) { command_observer(output) },
               env: node_env(env)
@@ -847,6 +862,7 @@ module Dependabot
           end
         end
 
+        env = (env || {}).merge("DEPENDABOT_NPM_OWN_PROXY" => "1") if node
         package_manager_run_command(
           npm_package_manager_name,
           command,
@@ -883,14 +899,11 @@ module Dependabot
 
       sig { returns(T.nilable(String)) }
       def self.detect_node_version
-        version = run_node_command("-v", fingerprint: "-v").strip
+        version = run_node_command("-v", fingerprint: "-v").strip.delete_prefix("v")
+        return unless NodeVersionManager::RELEASE_PATTERN.match?(version)
 
-        # Validate the output format (e.g., "v20.18.1" or "20.18.1")
-        if version.match?(/^v?\d+(\.\d+){2}$/)
-          parsed_version = version.strip.delete_prefix("v") # Remove the "v" prefix if present
-          Dependabot.logger.info("Using node version: #{parsed_version}")
-          parsed_version
-        end
+        Dependabot.logger.info("Using node version: #{version}")
+        version
       rescue StandardError => e
         Dependabot.logger.error("Error retrieving Node.js version: #{e.message}")
         nil
