@@ -83,12 +83,27 @@ RSpec.describe Dependabot::Python::FileUpdater::PyprojectPreparer do
         Dependabot::Credential.new("index-url" => "https://example.com/#{name}", "token" => "user:password")
       end
 
-      expect { preparer.add_auth_env_vars(credentials) }.to raise_error(TypeError, /source.*name/)
+      expect { preparer.add_auth_env_vars(credentials) }
+        .to raise_error(Dependabot::DependencyFileNotParseable, /source.*name/)
       expect(ENV.fetch("POETRY_HTTP_BASIC_VALID_USERNAME", nil)).to be_nil
       expect(ENV.fetch("POETRY_HTTP_BASIC_VALID_PASSWORD", nil)).to be_nil
     ensure
       ENV.delete("POETRY_HTTP_BASIC_VALID_USERNAME")
       ENV.delete("POETRY_HTTP_BASIC_VALID_PASSWORD")
+    end
+
+    it "raises a parse error when the Poetry sources are a table instead of an array" do
+      preparer = described_class.new(
+        pyproject_content: <<~TOML
+          [tool.poetry.source]
+          name = "private"
+          url = "https://example.com/simple"
+        TOML
+      )
+      credentials = [Dependabot::Credential.new("index-url" => "https://example.com/simple", "token" => "user:pass")]
+
+      expect { preparer.add_auth_env_vars(credentials) }
+        .to raise_error(Dependabot::DependencyFileNotParseable, "tool.poetry.source must be an array")
     end
   end
 
@@ -124,6 +139,23 @@ RSpec.describe Dependabot::Python::FileUpdater::PyprojectPreparer do
 
       it "preserves the constraint" do
         expect(preparer.update_python_requirement("3.13.17")).to include('python = ""')
+      end
+    end
+
+    context "with a Poetry Python constraint written as an array" do
+      let(:pyproject_content) do
+        <<~TOML
+          [tool.poetry.dependencies]
+          python = ["3.10.*", "3.11.*"]
+        TOML
+      end
+
+      it "raises a parse error" do
+        expect { preparer.update_python_requirement("3.11.9") }
+          .to raise_error(
+            Dependabot::DependencyFileNotParseable,
+            "tool.poetry.dependencies.python must be a string"
+          )
       end
     end
   end
