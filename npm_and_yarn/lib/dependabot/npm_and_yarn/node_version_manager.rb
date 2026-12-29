@@ -24,6 +24,9 @@ module Dependabot
       sig { returns(T.nilable(String)) }
       attr_reader :preferred_requirement
 
+      sig { returns(T.nilable(Version)) }
+      attr_reader :installed_version
+
       sig do
         params(file: DependencyFile, version_file: T.nilable(DependencyFile))
           .returns([T::Array[String], T.nilable(String)])
@@ -114,6 +117,7 @@ module Dependabot
         @preferred_requirement = preferred_requirement
         @resolved = T.let(false, T::Boolean)
         @bin_directory = T.let(nil, T.nilable(String))
+        @installed_version = T.let(nil, T.nilable(Version))
       end
 
       sig { returns(T.nilable(String)) }
@@ -183,6 +187,7 @@ module Dependabot
           raise MisconfiguredTooling.new("Node.js", "nvm returned an invalid executable path: #{node.inspect}")
         end
 
+        @installed_version = version
         node
       end
 

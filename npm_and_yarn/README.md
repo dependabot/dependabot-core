@@ -25,7 +25,9 @@ None of these ranges admits a 28 alpha.
 
 Package-manager versions and native-helper Node are unchanged. Corepack downloads
 use the image's Node for proxy support; package managers use the selected Node and
-still enforce their own engine checks.
+still enforce their own engine checks. Starting with Node 27.0.0-alpha.0.3.0,
+the selected runtime leaves proxy handling to npm's own agent for the npm CLI
+to avoid an [agent initialization conflict](https://github.com/nodejs/node/pull/64528).
 Runtime selection requires the image's nvm installation and `NVM_DIR`.
 
 `NVM_NODEJS_ORG_MIRROR` defaults to `https://nodejs.org/dist` and can be set as a

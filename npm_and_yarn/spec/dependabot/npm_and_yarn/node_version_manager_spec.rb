@@ -61,6 +61,7 @@ RSpec.describe Dependabot::NpmAndYarn::NodeVersionManager do
 
       manager = described_class.new(requirements)
       expect(manager.bin_directory).to eq("/opt/alpha/bin")
+      expect(manager.installed_version.to_s).to eq("27.0.0-alpha.0.5.0")
     end
 
     it "orders alpha components numerically and only admits prereleases allowed by npm semver" do
