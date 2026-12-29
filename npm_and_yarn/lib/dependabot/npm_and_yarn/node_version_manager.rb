@@ -127,7 +127,9 @@ module Dependabot
 
       sig { returns(T.nilable(String)) }
       def resolve
-        requirements = resolve_aliases(@requirements)
+        requirements = discover_releases { resolve_aliases(@requirements) }
+        return unless requirements
+
         current_version = SharedHelpers.run_shell_command("node -v", fingerprint: "node -v").strip.delete_prefix("v")
         current = Version.new(current_version)
         available = T.let(nil, T.nilable(T::Array[Version]))
@@ -139,13 +141,30 @@ module Dependabot
 
         return if matching_version([current], requirements)
 
-        version = matching_version((available || available_versions).reverse, requirements)
+        available ||= discover_releases { available_versions }
+        return unless available
+
+        version = matching_version(available.reverse, requirements)
         unless version
           raise ToolVersionNotSupported.new("Node.js", @requirements.join(" AND "), "published Node.js releases")
         end
 
         Dependabot.logger.info("Installing Node.js #{version} to satisfy #{@requirements.join(' AND ')}")
         File.dirname(install(version))
+      end
+
+      sig do
+        type_parameters(:U)
+          .params(block: T.proc.returns(T.type_parameter(:U)))
+          .returns(T.nilable(T.type_parameter(:U)))
+      end
+      def discover_releases(&block)
+        yield
+      rescue SharedHelpers::HelperSubprocessFailed => e
+        Dependabot.logger.warn(
+          "Could not list Node.js releases to satisfy #{@requirements.join(' AND ')}: #{e.message}"
+        )
+        nil
       end
 
       sig do
