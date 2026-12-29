@@ -55,6 +55,40 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       expect(env).to eq("CUSTOM_VAR" => "preserved", "PATH" => "/custom/bin")
     end
 
+    context "when the selected Node.js is too old for the npm that corepack runs" do
+      def stub_project_node(version)
+        allow(manager_double).to receive(:bin_directory)
+          .and_return("/home/dependabot/.nvm/versions/node/v#{version}/bin")
+      end
+
+      let(:manager_double) { Dependabot::NpmAndYarn::NodeVersionManager.new(["26.x"], preferred_requirement: nil) }
+
+      before do
+        allow(Dependabot::NpmAndYarn::NodeVersionManager).to receive(:new).and_return(manager_double)
+      end
+
+      it "runs corepack npm on the default Node.js" do
+        stub_project_node("8.4.0")
+
+        described_class.package_manager_run_command("npm", "-v")
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with("corepack npm -v", fingerprint: "corepack npm -v", env: nil)
+      end
+
+      it "keeps the project Node.js when npm supports it" do
+        bin_dir = "/home/dependabot/.nvm/versions/node/v24.15.0/bin"
+        stub_project_node("24.15.0")
+
+        described_class.package_manager_run_command("npm", "-v")
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with("corepack npm -v",
+                fingerprint: "corepack npm -v",
+                env: hash_including("DEPENDABOT_PROJECT_NODE" => "#{bin_dir}/node"))
+      end
+    end
+
     it "reports the selected Node version without changing the native-helper environment" do
       inherited_path = ENV.fetch("PATH")
 
