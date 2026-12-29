@@ -204,6 +204,24 @@ RSpec.describe Dependabot::Gradle::UpdateChecker do
       it "finds the lowest available non-vulnerable version" do
         expect(lowest_security_fix_version).to eq(version_class.new("23.5-jre"))
       end
+
+      context "when no available release fixes the advisory" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "gradle",
+              vulnerable_versions: ["< 99.0"]
+            )
+          ]
+        end
+
+        it "fetches version metadata once across repeated lookups" do
+          expect(lowest_security_fix_version).to be_nil
+          expect(checker.lowest_resolvable_security_fix_version).to be_nil
+          expect(a_request(:get, maven_central_metadata_url)).to have_been_made.once
+        end
+      end
     end
   end
 
@@ -222,6 +240,20 @@ RSpec.describe Dependabot::Gradle::UpdateChecker do
     end
 
     it { is_expected.to eq(version_class.new("23.6-jre")) }
+
+    context "when no versions have a release date" do
+      let(:maven_central_releases) do
+        fixture("maven_central_metadata", "without_release_dates.xml")
+      end
+
+      before { allow(Dependabot.logger).to receive(:info) }
+
+      it "applies cooldown only once across repeated lookups" do
+        expect(checker.latest_version).to be_nil
+        expect(checker.latest_resolvable_version).to be_nil
+        expect(Dependabot.logger).to have_received(:info).with("Initializing cooldown filter").once
+      end
+    end
 
     context "when Maven Central doesn't return a release tag" do
       let(:maven_central_releases) do
