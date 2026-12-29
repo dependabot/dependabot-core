@@ -12,6 +12,9 @@ module Dependabot
         class Record
           extend T::Sig
 
+          DEPENDENCY_SECTIONS = %w(dependencies optionalDependencies peerDependencies).freeze
+          WORKSPACE_PROTOCOL = "workspace:"
+
           sig { params(data: Object, path: String, context: String).void }
           def initialize(data, path:, context:)
             @data = data
@@ -28,7 +31,7 @@ module Dependabot
 
           sig { returns(String) }
           def name
-            name = resolution_label.split(/(?<=\w)\@/).first
+            name = package_parts.first
             invalid!("#{@context}[0] must contain a package name") unless name
 
             name
@@ -48,25 +51,60 @@ module Dependabot
             )
           end
 
+          sig { returns(T.nilable(String)) }
+          def workspace_path
+            resolution = package_resolution
+            resolution.delete_prefix(WORKSPACE_PROTOCOL) if resolution&.start_with?(WORKSPACE_PROTOCOL)
+          end
+
           sig { returns(T::Array[String]) }
           def dependency_names
-            details = entry[2]
-            return [] if details.nil?
+            names_for("dependencies") | names_for("optionalDependencies")
+          end
+
+          sig { returns(T::Array[String]) }
+          def peer_dependency_names
+            names_for("peerDependencies")
+          end
+
+          sig { returns(T::Array[String]) }
+          def dependency_names_with_peers
+            dependency_names | peer_dependency_names
+          end
+
+          sig { params(name: String).returns(T.nilable(String)) }
+          def dependency_requirement(name)
+            DEPENDENCY_SECTIONS.each do |section|
+              requirement = dependencies_for(section)[name]
+              return requirement if requirement.is_a?(String)
+            end
+            nil
+          end
+
+          private
+
+          sig { params(section: String).returns(T::Hash[Object, Object]) }
+          def dependencies_for(section)
+            # Only registry packages have a registry in front of their details.
+            details = entry[1].is_a?(Hash) ? entry[1] : entry[2]
+            return {} if details.nil?
 
             invalid!("#{@context} details must be an object") unless details.is_a?(Hash)
-            dependencies = T.cast(details["dependencies"], Object)
-            return [] if dependencies.nil?
+            dependencies = T.cast(details[section], Object)
+            return {} if dependencies.nil?
 
-            invalid!("#{@context}.dependencies must be an object") unless dependencies.is_a?(Hash)
-            dependencies.keys.map do |raw_name|
-              child = T.cast(raw_name, Object)
-              invalid!("#{@context}.dependencies keys must be strings") unless child.is_a?(String)
+            invalid!("#{@context}.#{section} must be an object") unless dependencies.is_a?(Hash)
+            dependencies
+          end
+
+          sig { params(section: String).returns(T::Array[String]) }
+          def names_for(section)
+            dependencies_for(section).keys.map do |child|
+              invalid!("#{@context}.#{section} keys must be strings") unless child.is_a?(String)
 
               child
             end
           end
-
-          private
 
           sig { returns(T::Array[Object]) }
           def entry
@@ -87,7 +125,12 @@ module Dependabot
 
           sig { returns(T.nilable(String)) }
           def package_resolution
-            resolution_label.split(/(?<=\w)\@/)[1]
+            package_parts[1]
+          end
+
+          sig { returns(T::Array[String]) }
+          def package_parts
+            resolution_label.split(PACKAGE_SEPARATOR, 2)
           end
 
           sig { params(message: String).returns(T.noreturn) }

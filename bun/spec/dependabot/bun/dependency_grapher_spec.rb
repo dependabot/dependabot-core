@@ -220,6 +220,95 @@ RSpec.describe Dependabot::Bun::DependencyGrapher do
       end
     end
 
+    context "when package names end in punctuation" do
+      let(:dependency_files) do
+        manifest = {
+          "dependencies" => { "@scope/parent-" => "^1.0.0" },
+          "devDependencies" => { "legacy" => "npm:@scope/parent-@^0.5.0" }
+        }
+        packages = {
+          "@scope/parent-" => ["@scope/parent-@1.2.3", "", { "dependencies" => { "child." => "^4" } }],
+          "legacy" => ["@scope/parent-@0.5.1", "", {}],
+          "child." => ["child.@4.5.6", "", {}]
+        }
+        [
+          Dependabot::DependencyFile.new(name: "package.json", content: manifest.to_json),
+          Dependabot::DependencyFile.new(name: "bun.lock", content: { lockfileVersion: 1, packages: packages }.to_json)
+        ]
+      end
+
+      it "includes the resolved package versions and the edge between them" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.fetch("pkg:npm/%40scope/parent-@1.2.3").dependencies).to eq(["pkg:npm/child.@4.5.6"])
+      end
+
+      it "matches a scoped dev alias to its own locked version" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.fetch("pkg:npm/%40scope/parent-@0.5.1")).to have_attributes(direct: true, runtime: false)
+      end
+    end
+
+    context "with a direct npm alias" do
+      let(:dependency_files) { project_dependency_files("bun/aliased_dependency") }
+
+      it "uses any version as the range of an alias without one" do
+        manifest = dependency_files.find { |file| file.name == "package.json" }
+        manifest.content = { dependencies: { "my-fetch-factory" => "npm:fetch-factory" } }.to_json
+        grapher.resolved_dependencies
+
+        requirements = parser.parse.find { |dep| dep.name == "fetch-factory" }.requirements
+        expect(requirements).to contain_exactly(include(requirement: "*"))
+      end
+
+      it "marks the real package as direct and keeps its dependency edges" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved).not_to have_key("pkg:npm/my-fetch-factory@0.0.1")
+        package = resolved.fetch("pkg:npm/fetch-factory@0.0.1")
+        expect(package.direct).to be(true)
+        expect(package.dependencies).to include("pkg:npm/lodash@3.10.1")
+      end
+    end
+
+    context "when two copies of a version use different releases of a dependency" do
+      let(:dependency_files) do
+        manifest = { "dependencies" => { "parent" => "1.0.0", "tool" => "https://example.com/tool.tgz" } }
+        packages = {
+          "parent" => ["parent@1.0.0", "", { "dependencies" => { "child" => "*" } }],
+          "tool" => ["tool@https://example.com/tool.tgz", { "dependencies" => { "parent" => "1.0.0" } }, "sha512-x"],
+          "child" => ["child@1.0.0", "", {}],
+          "tool/parent" => ["parent@1.0.0", "", { "optionalDependencies" => { "child" => "*" } }],
+          "tool/parent/child" => ["child@2.0.0", "", {}]
+        }
+        [
+          Dependabot::DependencyFile.new(name: "package.json", content: manifest.to_json),
+          Dependabot::DependencyFile.new(name: "bun.lock", content: { lockfileVersion: 1, packages: packages }.to_json)
+        ]
+      end
+
+      it "combines their edges, also next to a package from a tarball" do
+        resolved = grapher.resolved_dependencies
+
+        expect(grapher.errored_fetching_subdependencies).to be(false)
+        expect(resolved.fetch("pkg:npm/parent@1.0.0").dependencies)
+          .to contain_exactly("pkg:npm/child@1.0.0", "pkg:npm/child@2.0.0")
+      end
+    end
+
+    context "when a package has both direct and nested versions" do
+      let(:dependency_files) { project_dependency_files("bun/grapher_multiple_versions") }
+
+      it "includes the nested version and links its parent to the installed copy" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.fetch("pkg:npm/minimist@1.2.8").direct).to be(true)
+        expect(resolved.fetch("pkg:npm/minimist@0.0.8").direct).to be(false)
+        expect(resolved.fetch("pkg:npm/mkdirp@0.5.1").dependencies).to contain_exactly("pkg:npm/minimist@0.0.8")
+      end
+    end
+
     context "when the lockfile is corrupt" do
       let(:dependency_files) { project_dependency_files("bun/grapher_with_subdeps") }
 

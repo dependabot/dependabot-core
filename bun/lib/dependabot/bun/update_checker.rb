@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "dependabot/git_commit_checker"
@@ -55,8 +55,10 @@ module Dependabot
         @latest_version = T.let(nil, T.nilable(T.any(String, Gem::Version)))
         @latest_resolvable_version = T.let(nil, T.nilable(T.any(String, Dependabot::Version)))
         @updated_requirements = T.let(nil, T.nilable(T::Array[Dependabot::DependencyRequirement]))
+        @vulnerability_auditor = T.let(nil, T.nilable(VulnerabilityAuditor))
         @vulnerability_audit = T.let(nil, T.nilable(Audit))
         @vulnerable_versions = T.let(nil, T.nilable(T::Array[T.any(String, Gem::Version)]))
+        @refresh_fixes_dependency = T.let(nil, T.nilable(T::Boolean))
 
         @latest_version_for_git_dependency = T.let(nil, T.nilable(T.any(String, Gem::Version)))
         @latest_released_version = T.let(nil, T.nilable(Gem::Version))
@@ -128,17 +130,14 @@ module Dependabot
       def lowest_resolvable_security_fix_version
         raise "Dependency not vulnerable!" unless vulnerable?
 
-        # NOTE: Currently, we don't resolve transitive/sub-dependencies as
-        # npm/yarn don't provide any control over updating to a specific
-        # sub-dependency version.
+        return if dependency.top_level? && audit_required?
 
-        # Return nil for vulnerable transitive dependencies if there are conflicting dependencies.
-        # This helps catch errors in such cases.
-        return nil if !dependency.top_level? && conflicting_dependencies.any?
+        # Try the installed ranges before looking up or installing parent releases.
+        unless dependency.top_level?
+          return if !security_lockfile && conflicting_dependencies.any?
 
-        # For transitive dependencies without conflicts, return the latest resolvable transitive
-        # security fix version that does not require unlocking other dependencies.
-        return latest_resolvable_transitive_security_fix_version_with_no_unlock unless dependency.top_level?
+          return latest_resolvable_transitive_security_fix_version_with_no_unlock
+        end
 
         # For top-level dependencies, return the lowest security fix version.
         # TODO: Consider checking resolvability here in the future.
@@ -152,6 +151,8 @@ module Dependabot
         end
 
         return latest_resolvable_version_with_no_unlock_for_git_dependency if git_dependency?
+        # The newest version in range can still be affected, or belong to an unaffected copy.
+        return if audit_required? && vulnerable?
 
         latest_version_finder.latest_version_with_no_unlock
       end
@@ -161,6 +162,9 @@ module Dependabot
           .returns(T.nilable(T.any(String, Gem::Version)))
       end
       def latest_resolvable_previous_version(updated_version)
+        affected = vulnerable_copy unless dependency.top_level?
+        return affected.version if affected
+
         version_resolver.latest_resolvable_previous_version(updated_version)
       end
 
@@ -203,6 +207,11 @@ module Dependabot
 
       sig { override.returns(T::Array[Dependabot::UpdateCheckers::Conflict]) }
       def conflicting_dependencies
+        if audit_required?
+          audit = vulnerability_audit
+          return audit.explanation ? [audit.to_h] : []
+        end
+
         conflicts = ConflictingDependencyResolver.new(
           dependency_files: dependency_files,
           credentials: credentials
@@ -218,7 +227,38 @@ module Dependabot
         conflicts + vulnerable
       end
 
+      sig { params(requirements_to_unlock: T.nilable(Symbol)).returns(T::Boolean) }
+      def can_update?(requirements_to_unlock:)
+        return false if held_by_root_override? && !audit_required?
+
+        super || lockfile_fix?(requirements_to_unlock)
+      end
+
+      sig { override.params(requirements_to_unlock: T.nilable(Symbol)).returns(T::Array[Dependency]) }
+      def updated_dependencies(requirements_to_unlock:)
+        return conflicting_updated_dependencies if lockfile_fix?(requirements_to_unlock)
+
+        updates = super
+        return updates unless vulnerable? && security_lockfile
+        return updates if requirements_to_unlock == :all && audit_required?
+
+        update = updates.find { |dep| dep.name == dependency.name }
+        return updates unless update
+
+        expected = dependency.top_level? ? expected_direct_version(update) : expected_indirect_versions
+        update.metadata.merge!(bun_security_dependency: dependency.name, **expected) if expected
+        updates
+      end
+
       private
+
+      # The file updater can't tell this strategy from an update within the declared range.
+      sig { returns(Dependency) }
+      def updated_dependency_without_unlock
+        update = super
+        update.metadata[:bun_lockfile_only] = true unless requirements_unlocked_or_can_be?
+        update
+      end
 
       sig { returns(T::Boolean) }
       def vulnerability_audit_performed?
@@ -227,14 +267,105 @@ module Dependabot
 
       sig { returns(Audit) }
       def vulnerability_audit
-        @vulnerability_audit ||=
+        @vulnerability_audit ||= vulnerability_auditor.audit
+      end
+
+      sig { returns(VulnerabilityAuditor) }
+      def vulnerability_auditor
+        @vulnerability_auditor ||=
           VulnerabilityAuditor.new(
+            dependency: vulnerable_copy || dependency,
             dependency_files: dependency_files,
-            credentials: credentials
-          ).audit(
-            dependency: dependency,
-            security_advisories: security_advisories
+            credentials: credentials,
+            security_advisories: security_advisories,
+            repo_contents_path: repo_contents_path,
+            update_strategy: T.must(requirements_update_strategy),
+            ignored: ignore_requirements
           )
+      end
+
+      sig { returns(T.nilable(Dependabot::Dependency::Metadata)) }
+      def expected_indirect_versions
+        versions = subdependency_version_resolver.resolved_versions
+        { bun_security_versions: versions } if versions
+      end
+
+      # Refreshing the lockfile can fix or remove the affected child without
+      # giving the base checker a newer version of this dependency to compare.
+      sig { params(unlock: T.nilable(Symbol)).returns(T::Boolean) }
+      def lockfile_fix?(unlock)
+        return false unless %i(none own).include?(unlock) && audit_required? && vulnerable?
+        return false if ignore_requirements.include?(requirement_class.new(">= 0"))
+        return false if refresh_fixes_dependency?
+
+        audit = vulnerability_audit
+        # The auditor keeps the declared ranges when the strategy doesn't allow new ones.
+        audit.fix_available && (audit.top_level_ancestors.empty? || !requirements_unlocked_or_can_be?)
+      end
+
+      # Whether updating the vulnerable package itself is enough, so that the base checker finds the fix.
+      sig { returns(T::Boolean) }
+      def refresh_fixes_dependency?
+        if @refresh_fixes_dependency.nil?
+          @refresh_fixes_dependency = !dependency.top_level? && !latest_resolvable_version.nil?
+        end
+        @refresh_fixes_dependency
+      end
+
+      # A parent can drop a vulnerable child even when there is no newer child release.
+      sig { returns(T::Boolean) }
+      def numeric_version_up_to_date?
+        return false unless super
+
+        !(audit_required? && vulnerable? && vulnerability_audit.fix_available)
+      end
+
+      sig { returns(T.nilable(FileParser::BunLock)) }
+      def security_lockfile
+        return @security_lockfile if defined?(@security_lockfile)
+
+        lockfile = FileParser::BunLock.root(dependency_files)
+        @security_lockfile = T.let(lockfile && FileParser::BunLock.new(lockfile), T.nilable(FileParser::BunLock))
+      end
+
+      # Bun keeps a locked version that an override allows, whatever a workspace member declares.
+      # A job for that member can't change the override.
+      sig { returns(T::Boolean) }
+      def held_by_root_override?
+        lockfile = security_lockfile
+        return false unless lockfile&.workspace_member?
+
+        lockfile.overrides[dependency.name].is_a?(String)
+      end
+
+      # A direct update can still be overridden by the root manifest, so check
+      # what Bun locks. A Git dependency has no version in the lockfile.
+      sig { params(update: Dependency).returns(T.nilable(Dependabot::Dependency::Metadata)) }
+      def expected_direct_version(update)
+        locked = security_lockfile&.records&.values&.select { |record| record.name == dependency.name } || []
+        { bun_direct_version: update.version } if locked.one? && T.must(locked.first).version
+      end
+
+      # Only a direct dependency that nothing else affects can be fixed by
+      # changing its requirement alone. Otherwise look at every installed copy.
+      sig { returns(T::Boolean) }
+      def audit_required?
+        return false unless security_update? && security_lockfile
+        return true if !dependency.top_level? || vulnerable_copy
+        return false if git_dependency?
+
+        !T.must(security_lockfile).independent?(dependency.name)
+      end
+
+      # The parser combines the copies of a package, and can select a safe version
+      # to represent them. Report the first affected copy, as the job that creates
+      # the pull request does, so that SecurityAdvisory#fixed_by? can validate it.
+      sig { returns(T.nilable(Dependency)) }
+      def vulnerable_copy
+        copy = dependency.metadata_dependencies(:all_versions)&.find do |installed|
+          vulnerable_versions.include?(installed.numeric_version)
+        end
+        copy unless copy&.version == dependency.version
       end
 
       sig { returns(T::Array[T.any(String, Gem::Version)]) }
@@ -254,53 +385,34 @@ module Dependabot
       def latest_version_resolvable_with_full_unlock?
         return false unless latest_version
 
-        return version_resolver.latest_version_resolvable_with_full_unlock? if dependency.top_level?
+        return vulnerability_audit.fix_available if audit_required?
 
-        return false unless security_advisories.any?
-
-        vulnerability_audit.fix_available
+        dependency.top_level? && version_resolver.latest_version_resolvable_with_full_unlock?
       end
 
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def updated_dependencies_after_full_unlock
-        return conflicting_updated_dependencies if security_advisories.any? && vulnerability_audit.fix_available
+        return conflicting_updated_dependencies if audit_required?
 
         T.must(version_resolver.dependency_updates_from_full_unlock)
          .map { |update| build_updated_dependency(**update) }
       end
 
-      # rubocop:disable Metrics/AbcSize
       sig { returns(T::Array[Dependabot::Dependency]) }
       def conflicting_updated_dependencies
-        top_level_dependencies = top_level_dependency_lookup
-
-        updated_deps = []
-        vulnerability_audit.fix_updates.each do |update|
-          dependency_name = update.dependency_name
-          requirements = top_level_dependencies[dependency_name]&.requirements || []
-
-          updated_deps << build_updated_dependency(
-            dependency: Dependency.new(
-              name: dependency_name,
-              package_manager: "bun",
-              requirements: requirements
-            ),
-            version: update.target_version,
-            previous_version: update.current_version
-          )
-        end
-        # rubocop:enable Metrics/AbcSize
+        updated_deps = vulnerability_auditor.resolved_updates.dup
+        target = vulnerable_copy || dependency
 
         # We don't need to directly update the target dependency if it will
         # be updated as a side effect of updating the parent. However, we need
         # to include it so it's described in the PR and we'll pass validation
         # that this dependency is at a non-vulnerable version.
-        if updated_deps.none? { |dep| dep.name == dependency.name }
+        if updated_deps.none? { |dep| dep.name == target.name && dep.previous_version == target.version }
           target_version = vulnerability_audit.target_version
           updated_deps << build_updated_dependency(
-            dependency: dependency,
+            dependency: target,
             version: target_version,
-            previous_version: dependency.version,
+            previous_version: target.version,
             removed: target_version.nil?,
             metadata: { information_only: true } # Instruct updater to not directly update this dependency
           )
@@ -309,17 +421,6 @@ module Dependabot
         # Target dependency should be first in the result to support rebases
         updated_deps.select { |dep| dep.name == dependency.name } +
           updated_deps.reject { |dep| dep.name == dependency.name }
-      end
-
-      sig { returns(T::Hash[String, Dependabot::Dependency]) }
-      def top_level_dependency_lookup
-        top_level_dependencies = FileParser.new(
-          dependency_files: dependency_files,
-          credentials: credentials,
-          source: nil
-        ).parse.select(&:top_level?)
-
-        top_level_dependencies.to_h { |dep| [dep.name, dep] }
       end
 
       sig do
@@ -346,6 +447,7 @@ module Dependabot
           previous_version: previous_version&.to_s,
           previous_requirements: dependency.requirements,
           package_manager: dependency.package_manager,
+          subdependency_metadata: [{ production: self.dependency.production? }],
           removed: removed,
           metadata: metadata
         )
@@ -353,6 +455,10 @@ module Dependabot
 
       sig { returns(T.nilable(Dependabot::Version)) }
       def latest_resolvable_transitive_security_fix_version_with_no_unlock
+        # Bun checks every installed copy. A newer major outside the parent's
+        # range can be vulnerable even when that range contains a fix.
+        return T.cast(latest_resolvable_version, T.nilable(Dependabot::Version)) if security_lockfile
+
         versions = T.let([], T::Array[Gem::Version])
 
         latest = latest_released_version
@@ -452,11 +558,12 @@ module Dependabot
       def subdependency_version_resolver
         @subdependency_version_resolver ||=
           SubdependencyVersionResolver.new(
-            dependency: dependency,
+            dependency: vulnerable_copy || dependency,
             credentials: credentials,
             dependency_files: dependency_files,
             ignored_versions: ignored_versions,
             latest_allowable_version: latest_version,
+            security_advisories: security_advisories,
             repo_contents_path: repo_contents_path
           )
       end

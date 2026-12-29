@@ -80,6 +80,16 @@ module Dependabot
         @removed_dependency_names ||= T.let(Set.new, T.nilable(T::Set[String]))
       end
 
+      # Updates that left a vulnerable copy in the final files of their directory. Compared by
+      # identity, as the same dependency can be fixed in another directory.
+      sig { returns(T::Set[Dependabot::Dependency]) }
+      def still_vulnerable_updates
+        @still_vulnerable_updates ||= T.let(
+          Set.new.compare_by_identity,
+          T.nilable(T::Set[Dependabot::Dependency])
+        )
+      end
+
       # Names of dependencies that have advisories in the job, none of which cover the installed version, so a
       # security update was not needed for them. Only names that end up neither updated, diagnosed nor handled are
       # reported, which in practice means those from the all-versions-ignored and update-types branches of
@@ -217,7 +227,7 @@ module Dependabot
         # into a single object we can pass to PR creation.
         dependency_change = Dependabot::DependencyChange.new(
           job: job,
-          updated_dependencies: group_changes.updated_dependencies,
+          updated_dependencies: verified_updated_dependencies(group_changes),
           updated_dependency_files: group_changes.updated_dependency_files,
           dependency_group: group,
           notices: group_notices
@@ -836,6 +846,7 @@ module Dependabot
       def deduce_updated_dependency(dependency, original_dependency)
         return nil if dependency.nil? || original_dependency.nil?
         return nil if original_dependency.version == dependency.version
+        return nil if verify_grouped_security_updates? && job.current_version_vulnerable?(dependency)
 
         Dependabot.logger.info(
           "Skipping #{dependency.name} as it has already been updated to #{dependency.version}"
@@ -848,7 +859,8 @@ module Dependabot
           previous_version: original_dependency.version,
           requirements: dependency.requirements,
           previous_requirements: original_dependency.requirements,
-          package_manager: dependency.package_manager
+          package_manager: dependency.package_manager,
+          subdependency_metadata: original_dependency.subdependency_metadata
         }
 
         Dependabot::Dependency.new(**dependency_params)
@@ -1026,13 +1038,62 @@ module Dependabot
 
         # Names are compared case-insensitively: Gradle, Maven and NuGet names are
         # case-insensitive, and advisories often disagree with the manifest on casing.
-        updated_names = (dependency_change&.updated_dependencies || []).map { |dep| dep.name.downcase }
+        updated_names = (dependency_change&.updated_dependencies || [])
+                        .reject { |dep| still_vulnerable_updates.include?(dep) }
+                        .map { |dep| dep.name.downcase }
 
         group.dependencies
              .uniq { |dependency| dependency.name.downcase }
              .reject { |dependency| updated_names.include?(dependency.name.downcase) }
              .reject { |dependency| resolved_by_removal?(dependency) }
              .reject { |dependency| deferred_to_individual_update?(dependency) }
+      end
+
+      # Incidental updates bypass the checker, and individual file updaters
+      # cannot see later changes to the shared lockfile. Only Bun opts into
+      # rechecking every installed copy when a security group is assembled.
+      sig { returns(T::Boolean) }
+      def verify_grouped_security_updates?
+        job.package_manager == "bun" && job.security_updates_only?
+      end
+
+      # A later update can bring back an affected version, and a parent updated
+      # for its child can have an advisory of its own. Keep the other fixes,
+      # but report these dependencies as failed and drop updates that were undone.
+      sig { params(changes: DependencyGroupChangeBatch).returns(T::Array[Dependabot::Dependency]) }
+      def verified_updated_dependencies(changes)
+        updates = changes.updated_dependencies
+        return updates if updates.empty? || !verify_grouped_security_updates?
+
+        final = dependency_file_parser(changes.current_dependency_files(job)).parse.to_h { |dep| [dep.name, dep] }
+        updates.reject do |update|
+          dependency = final[update.name]
+          next false unless dependency && job.current_version_vulnerable?(dependency)
+
+          still_vulnerable_updates << update
+          note_unresolved_security_update(dependency)
+          !dependency.all_versions.include?(update.version)
+        end
+      end
+
+      sig { params(dependency: Dependabot::Dependency).void }
+      def note_unresolved_security_update(dependency)
+        Dependabot.logger.info("#{dependency.name} remains vulnerable after updating group #{group.name}")
+        return if deferred_to_individual_update?(dependency)
+
+        note_security_update_failure(
+          dependency,
+          Dependabot::Service::ErrorRecord.new(
+            error_type: "security_update_not_possible",
+            error_details: {
+              "dependency-name": dependency.name,
+              "latest-resolvable-version": nil,
+              "lowest-non-vulnerable-version": lowest_security_fix_versions[dependency.name.downcase],
+              "conflicting-dependencies": []
+            },
+            dependency: nil
+          )
+        )
       end
 
       # A later update can reintroduce a dependency an earlier one removed, so only names still

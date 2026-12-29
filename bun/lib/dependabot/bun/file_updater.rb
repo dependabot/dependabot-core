@@ -114,6 +114,17 @@ module Dependabot
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def bun_locks
+        # The fetcher treats ancestor files as read-only support files. Include
+        # only a lockfile that explicitly lists this job's workspace.
+        if dependencies.any? { |dep| dep.metadata_string(:bun_security_dependency) }
+          lockfile = FileParser::BunLock.root(dependency_files)
+          if lockfile&.name&.start_with?("../")
+            writable_lockfile = T.must(lockfile).dup
+            writable_lockfile.support_file = false
+            return [writable_lockfile]
+          end
+        end
+
         @bun_locks ||= T.let(
           filtered_dependency_files
           .select { |f| f.name.end_with?("bun.lock") },
@@ -124,7 +135,8 @@ module Dependabot
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def package_files
         @package_files ||= T.let(
-          filtered_dependency_files.select do |f|
+          # The root manifest can override the version of a package that it doesn't declare.
+          (filtered_dependency_files | [T.must(get_original_file("package.json"))]).select do |f|
             f.name.end_with?("package.json")
           end,
           T.nilable(T::Array[DependencyFile])
@@ -176,7 +188,8 @@ module Dependabot
             dependencies: dependencies,
             dependency_files: dependency_files,
             repo_contents_path: T.must(repo_contents_path),
-            credentials: credentials
+            credentials: credentials,
+            security_updates_only: options.fetch(:security_updates_only, false) ? true : false
           ),
           T.nilable(Dependabot::Bun::FileUpdater::BunLockfileUpdater)
         )

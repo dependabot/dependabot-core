@@ -32,7 +32,10 @@ module Dependabot
 
       DEPENDENCY_TYPES = Dependabot::Package::NpmPackageJson::DEPENDENCY_TYPES
       DEFAULT_CATALOG = "default"
+      CATALOG_PROTOCOL = "catalog:"
       ALIAS_PROTOCOL = "npm:"
+      # A leading @ belongs to the scope. Split once to preserve any @ in the resolution (e.g. Git SSH).
+      PACKAGE_SEPARATOR = /(?<=.)@/
       GitRequirement = Dependabot::Package::NpmGitRequirement
       GIT_URL_REGEX = GitRequirement::GIT_URL_REGEX
 
@@ -45,6 +48,29 @@ module Dependabot
       end
       def self.each_dependency(json, &block)
         Dependabot::Package::NpmPackageJson.each_raw_dependency(json, &block)
+      end
+
+      # The catalog that a manifest's requirement refers to, if any.
+      sig { params(requirement: String).returns(T.nilable(String)) }
+      def self.catalog_name(requirement)
+        return unless requirement.start_with?(CATALOG_PROTOCOL)
+
+        name = requirement.delete_prefix(CATALOG_PROTOCOL).strip
+        name.empty? ? DEFAULT_CATALOG : name
+      end
+
+      # The overrides that apply to the whole project, by package name and then by key.
+      # Bun ignores "resolutions" next to "overrides", and a section that isn't an object.
+      sig do
+        params(manifest: Dependabot::Package::NpmPackageJson).returns(T::Hash[String, T::Hash[String, String]])
+      end
+      def self.overrides(manifest)
+        section = manifest.dependency_names("overrides") ? "overrides" : "resolutions"
+        manifest.dependency_requirements(section)
+                .group_by { |key, _| key.delete_prefix("**/") }
+                .transform_values(&:to_h)
+      rescue TypeError
+        {}
       end
 
       sig { override.returns(T::Array[Dependency]) }
@@ -161,7 +187,7 @@ module Dependabot
 
           manifest.each_dependency do |name, requirement, type|
             # Skip dependencies using Yarn workspace cross-references as requirements
-            next if requirement.start_with?("workspace:", "catalog:")
+            next if requirement.start_with?("workspace:", CATALOG_PROTOCOL)
 
             requirement = "*" if requirement == ""
             dep = build_dependency(
@@ -222,6 +248,8 @@ module Dependabot
           requirement: requirement,
           manifest_name: file.name
         )
+        # Bun stores aliases under their manifest key but identifies the installed package by its real name.
+        name, requirement = dealias_package(name, requirement)
         git = GitRequirement.parse(requirement)
         version = version_for(requirement, lockfile_details, git)
         converted_version = T.let(
@@ -286,6 +314,16 @@ module Dependabot
       sig { params(requirement: String).returns(T::Boolean) }
       def local_path?(requirement)
         requirement.start_with?("link:", "file:", "/", "./", "../", "~/")
+      end
+
+      sig { params(name: String, requirement: String).returns([String, String]) }
+      def dealias_package(name, requirement)
+        return [name, requirement] unless options[:dealias_packages] && alias_package?(requirement)
+
+        real_name, range = requirement.delete_prefix(ALIAS_PROTOCOL).split(PACKAGE_SEPARATOR, 2)
+        return [name, requirement] unless real_name
+
+        [real_name, range || "*"]
       end
 
       sig { params(requirement: String).returns(T::Boolean) }

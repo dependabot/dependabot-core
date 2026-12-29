@@ -489,6 +489,207 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
+  describe "grouped security updates" do
+    def dependency(name, version, previous_version = nil)
+      Dependabot::Dependency.new(
+        name: name,
+        version: version,
+        previous_version: previous_version,
+        requirements: [],
+        previous_requirements: [],
+        package_manager: package_manager
+      )
+    end
+
+    def lockfile(content)
+      Dependabot::DependencyFile.new(name: lockfile_name, content: content)
+    end
+
+    let(:package_manager) { "bun" }
+    let(:lockfile_name) { "bun.lock" }
+    let(:dependencies) { [dependency("child", "1.0.0"), dependency("parent", "1.0.0")] }
+    let(:group_dependencies) { dependencies }
+    let(:dependency_files) { [lockfile("initial")] }
+    let(:updated_child) { dependency("child", "1.0.2", "1.0.0") }
+    let(:updated_parent) { dependency("parent", "1.0.2", "1.0.0") }
+    let(:after_child) { [updated_child, dependencies.last] }
+    let(:after_parent) { [updated_child, updated_parent] }
+
+    before do
+      allow(job).to receive_messages(package_manager: package_manager, security_updates_only?: true)
+      allow(job).to receive(:current_version_vulnerable?) { |dep| dep.all_versions.any? { |v| v != "1.0.2" } }
+      allow(test_instance).to receive(:dependency_file_parser) do |files|
+        states = { "initial" => dependencies, "child" => after_child, "parent" => after_parent }
+        instance_double(Dependabot::FileParsers::Base, parse: states.fetch(files.first.content))
+      end
+      allow(test_instance).to receive(:compile_updates_for) do |dep|
+        [dep.name == "child" ? updated_child : updated_parent]
+      end
+      allow(Dependabot::DependencyChangeBuilder).to receive(:create_from) do |**args|
+        updates = args.fetch(:updated_dependencies)
+        Dependabot::DependencyChange.new(
+          job: job, updated_dependencies: updates, updated_dependency_files: [lockfile(updates.first.name)]
+        )
+      end
+    end
+
+    it "keeps both changes when the final lockfile is safe" do
+      change = test_instance.compile_all_dependency_changes_for(group)
+      expect(change.updated_dependencies.map(&:name)).to eq(%w(child parent))
+      expect(change.updated_dependency_files.first.content).to eq("parent")
+    end
+
+    context "when the first update only partially upgrades the next dependency" do
+      let(:after_child) { [updated_child, dependency("parent", "1.0.1")] }
+
+      it "still resolves the second dependency to a safe version" do
+        change = test_instance.compile_all_dependency_changes_for(group)
+        expect(change.updated_dependencies.map(&:version)).to eq(%w(1.0.2 1.0.2))
+      end
+    end
+
+    context "when the first update also fixes a development dependency" do
+      let(:development_dependency) do
+        Dependabot::Dependency.new(
+          name: "parent",
+          version: "1.0.0",
+          requirements: [],
+          package_manager: package_manager,
+          subdependency_metadata: [{ production: false }]
+        )
+      end
+      let(:dependencies) { [dependency("child", "1.0.0"), development_dependency] }
+      let(:after_child) { [updated_child, dependency("parent", "1.0.2")] }
+
+      shared_examples "keeps the dependency type that the group filters by" do
+        it do
+          change = test_instance.compile_all_dependency_changes_for(group)
+          expect(change.updated_dependencies).to contain_exactly(
+            have_attributes(name: "child", production?: true), have_attributes(name: "parent", production?: false)
+          )
+        end
+      end
+
+      it_behaves_like "keeps the dependency type that the group filters by"
+
+      context "with an npm group" do
+        let(:package_manager) { "npm_and_yarn" }
+        let(:lockfile_name) { "package-lock.json" }
+
+        it_behaves_like "keeps the dependency type that the group filters by"
+      end
+    end
+
+    it "doesn't check version updates for vulnerabilities" do
+      allow(job).to receive_messages(security_updates_only?: false)
+      expect(job).not_to receive(:current_version_vulnerable?)
+
+      change = test_instance.compile_all_dependency_changes_for(group)
+      expect(change.updated_dependencies.map(&:name)).to eq(%w(child parent))
+    end
+
+    context "with an npm group" do
+      let(:package_manager) { "npm_and_yarn" }
+      let(:lockfile_name) { "package-lock.json" }
+      let(:after_child) { [updated_child, updated_parent] }
+
+      it "keeps incidental updates without an additional vulnerability check" do
+        expect(job).not_to receive(:current_version_vulnerable?)
+
+        change = test_instance.compile_all_dependency_changes_for(group)
+        expect(change.updated_dependency_files.first.content).to eq("child")
+      end
+    end
+
+    context "when the final update reintroduces two vulnerable dependencies" do
+      let(:dependencies) { %w(child sibling parent).map { |name| dependency(name, "1.0.0") } }
+      let(:after_child) { [updated_child, dependency("sibling", "1.0.2"), dependencies.last] }
+      let(:after_parent) { [dependencies.first, dependencies.fetch(1), updated_parent] }
+
+      it "keeps the remaining fix and reports each update that was undone" do
+        change = test_instance.compile_all_dependency_changes_for(group)
+        expect(change.updated_dependencies.map(&:name)).to eq(%w(parent))
+        expect(change.updated_dependency_files.first.content).to eq("parent")
+        expect(test_instance.failed_security_update_dependencies(change).map(&:name)).to eq(%w(child sibling))
+        expect(test_instance.security_update_failures.keys).to contain_exactly("child", "sibling")
+      end
+    end
+
+    context "when the second change brings back a vulnerable nested copy" do
+      let(:after_parent) do
+        child = dependency("child", "1.0.2")
+        child.metadata[:all_versions] = [updated_child, dependency("child", "1.0.0")]
+        [child, updated_parent]
+      end
+
+      it "keeps the updates and reports the dependency as still vulnerable" do
+        change = test_instance.compile_all_dependency_changes_for(group)
+        expect(change.updated_dependencies.map(&:name)).to eq(%w(child parent))
+        expect(test_instance.failed_security_update_dependencies(change).map(&:name)).to eq(%w(child))
+        expect(test_instance.security_update_failures.fetch("child").error_type)
+          .to eq("security_update_not_possible")
+      end
+
+      it "reports the lowest version that would fix the dependency" do
+        test_instance.lowest_security_fix_versions["child"] = "1.0.2"
+
+        test_instance.compile_all_dependency_changes_for(group)
+        expect(test_instance.security_update_failures.fetch("child").error_details)
+          .to include("lowest-non-vulnerable-version": "1.0.2")
+      end
+
+      it "doesn't report the dependency if the same update fixed another directory" do
+        test_instance.compile_all_dependency_changes_for(group)
+        other_directory = instance_double(
+          Dependabot::DependencyChange, updated_dependencies: [dependency("child", "1.0.2", "1.0.0"), updated_parent]
+        )
+
+        expect(test_instance.failed_security_update_dependencies(other_directory)).to be_empty
+      end
+    end
+
+    context "when the second change undoes a fix next to an older, unaffected copy" do
+      let(:after_parent) do
+        child = dependency("child", "0.9.0")
+        child.metadata[:all_versions] = [child.dup, dependency("child", "1.0.0")]
+        [child, updated_parent]
+      end
+
+      it "drops the update that the final files no longer contain" do
+        change = test_instance.compile_all_dependency_changes_for(group)
+        expect(change.updated_dependencies.map(&:name)).to eq(%w(parent))
+        expect(test_instance.failed_security_update_dependencies(change).map(&:name)).to eq(%w(child))
+      end
+    end
+
+    context "when a parent updated for its child has an advisory without a fix" do
+      let(:partial_parent) { dependency("parent", "1.0.1", "1.0.0") }
+      let(:after_child) { [updated_child, partial_parent] }
+
+      before do
+        allow(test_instance).to receive(:compile_updates_for) do |dep|
+          dep.name == "child" ? [updated_child, partial_parent] : []
+        end
+      end
+
+      it "keeps the fix for the child and reports the parent" do
+        change = test_instance.compile_all_dependency_changes_for(group)
+        expect(change.updated_dependencies.map(&:name)).to eq(%w(child parent))
+        expect(change.updated_dependency_files.first.content).to eq("child")
+        expect(test_instance.failed_security_update_dependencies(change).map(&:name)).to eq(%w(parent))
+      end
+
+      it "leaves the parent to its individual update when the group doesn't allow its fix" do
+        test_instance.semver_rejected_dependency_names << "parent"
+
+        change = test_instance.compile_all_dependency_changes_for(group)
+        expect(change.updated_dependencies.map(&:name)).to eq(%w(child parent))
+        expect(test_instance.failed_security_update_dependencies(change)).to be_empty
+        expect(test_instance.security_update_failures).to be_empty
+      end
+    end
+  end
+
   describe "compile_all_dependency_changes_for" do
     let(:group_notices) { [] }
 
