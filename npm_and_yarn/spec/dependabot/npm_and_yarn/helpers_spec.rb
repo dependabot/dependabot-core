@@ -230,6 +230,31 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         )
       end
 
+      {
+        "20.6.0" => false,
+        "22.22.1" => false,
+        "24.14.0" => false,
+        "22.22.2" => true,
+        "24.15.0" => true,
+        "26.0.0" => true
+      }.each do |node_version, supported|
+        it "#{supported ? 'keeps' : 'drops'} the project Node.js #{node_version} on PATH for plain npm" do
+          bin = "/home/dependabot/.nvm/versions/node/v#{node_version}/bin"
+          project_env = { "PATH" => "/opt/node-tools:#{bin}:/usr/bin", "DEPENDABOT_PROJECT_NODE" => "#{bin}/node" }
+          allow(described_class).to receive(:node_env).with(nil).and_return(project_env)
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).and_return("")
+
+          described_class.run_npm_command("install")
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "npm install",
+            fingerprint: "npm install",
+            output_observer: kind_of(Proc),
+            env: supported ? project_env : nil
+          )
+        end
+      end
+
       it "allows commands to independently append npm 12 allow flags unless explicitly configured in .npmrc" do
         allow(described_class).to receive(:npm_version)
           .and_return(Dependabot::NpmAndYarn::Version.new("12.2.0"))
