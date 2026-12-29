@@ -9,6 +9,19 @@ the codebase, so we can ensure that things still work when we deploy them.
 This component communicates with an API that is only accessible inside the
 GitHub network, and so is not generally accessible.
 
+## Pip dependency graph snapshots
+
+Pip graph jobs report requirements from their own directory. A graph job does
+not follow `-r` or `-c` references into other directories, so the scheduler must
+run graph jobs for those directories separately. Version-update jobs still
+discover first-level requirements files and follow cross-directory references.
+
+Existing stale parent snapshots require cleanup after deployment. A normal
+rescan cannot replace a stale parent snapshot if that directory has no manifests
+left. Rebuild the affected Dependabot snapshots from the current manifests and
+confirm that the child snapshot reports the current version and the old version
+is absent. Preserve snapshots submitted by other detectors.
+
 ## Setup
 
 To work on the Updater, you will need to start a Docker dev shell:

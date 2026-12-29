@@ -173,7 +173,7 @@ module Dependabot
       args = {
         source: source,
         credentials: credentials,
-        options: job.experiments
+        options: job.experiments.merge(graph_job: job.update_graph?)
       }
       args[:repo_contents_path] = Environment.repo_contents_path if job.clone? || already_cloned?
       args[:update_config] = job.update_config

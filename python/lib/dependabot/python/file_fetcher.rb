@@ -30,6 +30,11 @@ module Dependabot
 
       private
 
+      sig { override.returns(T::Boolean) }
+      def directory_local_requirements?
+        options[:graph_job] == true
+      end
+
       sig { override.returns(T::Array[Dependabot::DependencyFile]) }
       def ecosystem_specific_files
         files = []

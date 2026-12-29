@@ -153,7 +153,7 @@ module Dependabot
 
         seeds = dependency_files.select do |file|
           file.name.end_with?(".txt") &&
-            (RequirementsLayers.manifest_txt_filename?(file.name) ||
+            (RequirementsLayers.manifest_txt_filename?(file.path) ||
               pip_compile_file_matcher.lockfile_for_pip_compile_file?(file))
         end
 
@@ -426,7 +426,7 @@ module Dependabot
 
         @pip_requirements_file = T.let(
           dependency_files.find { |f| f.name == "requirements.txt" } ||
-            dependency_files.find { |f| f.name.end_with?(".txt") && RequirementsLayers.manifest_txt_filename?(f.name) },
+            dependency_files.find { |f| f.name.end_with?(".txt") && RequirementsLayers.manifest_txt_filename?(f.path) },
           T.nilable(Dependabot::DependencyFile)
         )
       end
