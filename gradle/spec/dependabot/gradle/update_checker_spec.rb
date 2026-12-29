@@ -204,6 +204,24 @@ RSpec.describe Dependabot::Gradle::UpdateChecker do
       it "finds the lowest available non-vulnerable version" do
         expect(lowest_security_fix_version).to eq(version_class.new("23.5-jre"))
       end
+
+      context "when no available release fixes the advisory" do
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: dependency_name,
+              package_manager: "gradle",
+              vulnerable_versions: ["< 99.0"]
+            )
+          ]
+        end
+
+        it "fetches version metadata once across repeated lookups" do
+          expect(lowest_security_fix_version).to be_nil
+          expect(checker.lowest_resolvable_security_fix_version).to be_nil
+          expect(a_request(:get, maven_central_metadata_url)).to have_been_made.once
+        end
+      end
     end
   end
 

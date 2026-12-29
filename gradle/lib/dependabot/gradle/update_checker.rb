@@ -257,7 +257,9 @@ module Dependabot
 
       sig { returns(T.nilable(T::Hash[Symbol, Object])) }
       def lowest_security_fix_version_details
-        @lowest_security_fix_version_details ||= T.let(
+        return @lowest_security_fix_version_details if defined?(@lowest_security_fix_version_details)
+
+        @lowest_security_fix_version_details = T.let(
           version_finder.lowest_security_fix_version_details,
           T.nilable(T::Hash[Symbol, Object])
         )
