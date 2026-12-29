@@ -926,7 +926,8 @@ begin
       credentials: $options[:credentials],
       source: $source,
       commit_message_options: $update_config.commit_message_options.to_h,
-      github_redirection_service: Dependabot::PullRequestCreator::DEFAULT_GITHUB_REDIRECTION_SERVICE
+      github_redirection_service: Dependabot::PullRequestCreator::DEFAULT_GITHUB_REDIRECTION_SERVICE,
+      pull_request_description: $update_config.pull_request_description
     ).message
 
     puts " => #{msg.pr_name.downcase}"

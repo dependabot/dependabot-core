@@ -55,6 +55,7 @@ module Dependabot
       ignore_conditions
       lockfile_only
       package_manager
+      pull_request_description
       reject_external_code
       repo_contents_path
       requirements_update_strategy
@@ -102,6 +103,9 @@ module Dependabot
 
     sig { returns(String) }
     attr_reader :package_manager
+
+    sig { returns(T.nilable(String)) }
+    attr_reader :pull_request_description
 
     sig { returns(T.nilable(Dependabot::RequirementsUpdateStrategy)) }
     attr_reader :requirements_update_strategy
@@ -232,6 +236,7 @@ module Dependabot
       )
       @ignore_conditions = T.let(definition.ignore_conditions, T::Array[Job::IgnoreCondition])
       @package_manager = T.let(definition.package_manager, String)
+      @pull_request_description = T.let(definition.pull_request_description, T.nilable(String))
       @reject_external_code = T.let(definition.reject_external_code, T::Boolean)
       @repo_contents_path = T.let(definition.repo_contents_path, T.nilable(String))
       @requirements_update_strategy = T.let(
@@ -737,7 +742,8 @@ module Dependabot
 
       Dependabot::Config::UpdateConfig.new(
         ignore_conditions: update_config_ignore_conditions,
-        exclude_paths: exclude_paths
+        exclude_paths: exclude_paths,
+        pull_request_description: pull_request_description
       )
     end
   end
