@@ -55,6 +55,17 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       expect(env).to eq("CUSTOM_VAR" => "preserved", "PATH" => "/custom/bin")
     end
 
+    it "runs the bundled npm on the image's Node when the selected Node is too old for it" do
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+        .with(a_string_ending_with("/node -v"), any_args).and_return("v16.20.2\n")
+      env = { "CUSTOM_VAR" => "preserved" }
+
+      described_class.run_npm_command("-v", env: env)
+
+      expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+        .with("npm -v", fingerprint: "npm -v", output_observer: kind_of(Proc), env: env)
+    end
+
     it "reports the selected Node version without changing the native-helper environment" do
       inherited_path = ENV.fetch("PATH")
 
