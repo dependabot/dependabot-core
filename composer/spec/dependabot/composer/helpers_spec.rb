@@ -310,6 +310,15 @@ RSpec.describe Dependabot::Composer::Helpers do
     end
   end
 
+  describe ".dependency_url_from_git_clone_error" do
+    it "removes credentials from absolute dependency URLs" do
+      message = "Failed to clone https://user@example.com/vendor/package.git"
+
+      expect(described_class.dependency_url_from_git_clone_error(message))
+        .to eq("https://example.com/vendor/package.git")
+    end
+  end
+
   def manifest_document(data)
     Dependabot::Composer::ManifestDocument.new(data: data, context: "composer.json")
   end
