@@ -278,6 +278,78 @@ RSpec.describe Dependabot::Docker::UpdateChecker do
     end
   end
 
+  context "when Google Container Registry reports an upload date" do
+    let(:manifest_digest) { "98e6cffc31ccc44c7c15d83df1d69891efee8115a5bb7ede2bf30a38af3e3c92" }
+    let(:metadata_digest) { "sha256:#{manifest_digest}" }
+    let(:metadata_tags) { ["latest"] }
+    let(:timestamp) { ((Time.now - (5 * 86_400)).to_i * 1000).to_s }
+    let(:golang_dependency) do
+      Dependabot::Dependency.new(
+        name: "distroless/base-nossl-debian13",
+        version: "latest",
+        package_manager: "docker",
+        requirements: [{
+          requirement: nil,
+          groups: [],
+          file: "Dockerfile",
+          source: { registry: "gcr.io", tag: "latest", digest: "old_digest" }
+        }]
+      )
+    end
+
+    before do
+      allow(mock_client).to receive(:tags).and_return(
+        "tags" => ["latest"],
+        "manifest" => {
+          metadata_digest => { "timeUploadedMs" => timestamp, "tag" => metadata_tags }
+        }
+      )
+    end
+
+    it "holds a recently uploaded digest using the registry tag listing" do
+      expect(checker.can_update?(requirements_to_unlock: :own)).to be(false)
+      expect(golang_dependency.metadata).not_to include(:cooldown_date_unavailable)
+      expect(mock_client).to have_received(:tags).once
+    end
+
+    context "when the matching digest was uploaded before the cooldown window" do
+      let(:timestamp) { ((Time.now - (30 * 86_400)).to_i * 1000).to_s }
+
+      it "proposes the update without a missing-date warning" do
+        expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+        expect(checker.updated_requirements.first.source_string("digest")).to eq(manifest_digest)
+        expect(golang_dependency.metadata).not_to include(:cooldown_date_unavailable)
+      end
+    end
+
+    context "when the listing identifies a different digest for the tag" do
+      let(:metadata_digest) { "sha256:#{'b' * 64}" }
+
+      it "marks the date unavailable" do
+        expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+        expect(golang_dependency.metadata[:cooldown_date_unavailable]).to be(true)
+      end
+    end
+
+    context "when the listing does not associate the digest with the tag" do
+      let(:metadata_tags) { ["other"] }
+
+      it "marks the date unavailable" do
+        expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+        expect(golang_dependency.metadata[:cooldown_date_unavailable]).to be(true)
+      end
+    end
+
+    context "when the upload timestamp is not usable" do
+      let(:timestamp) { "0" }
+
+      it "marks the date unavailable" do
+        expect(checker.can_update?(requirements_to_unlock: :own)).to be(true)
+        expect(golang_dependency.metadata[:cooldown_date_unavailable]).to be(true)
+      end
+    end
+  end
+
   context "when GHCR provides unverified package timestamps" do
     let(:dependency_tags) { ["latest"] }
     let(:dependency_digest) { "old_digest" }
