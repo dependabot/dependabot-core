@@ -35,6 +35,9 @@ module Dependabot
       def updated_files(base_directory:, only_paths: nil)
         return [] unless repo_contents_path && target_directory
 
+        # Index the list once, so checking each changed file costs the same however long it is
+        allowed_paths = only_paths&.to_set
+
         Dir.chdir(T.must(repo_contents_path)) do
           # rubocop:disable-next Performance/DeletePrefix
           relative_dir = Pathname.new(base_directory).sub(%r{\A/}, "").join(T.must(target_directory))
@@ -55,7 +58,7 @@ module Dependabot
             file_path = Pathname.new(path).expand_path.relative_path_from(project_root)
 
             # Skip this file if we are looking for specific paths and this isn't on the list
-            next if only_paths && !only_paths.include?(file_path.to_s)
+            next if allowed_paths && !allowed_paths.include?(file_path.to_s)
 
             # The following types are possible to be returned:
             # M = Modified = Default for DependencyFile

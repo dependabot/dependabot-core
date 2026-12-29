@@ -15,17 +15,17 @@ if ! [[ "$install_dir" =~ ^/ ]]; then
 fi
 
 # See https://github.com/microsoft/apm/releases
-apm_version="0.34.0"
+apm_version="1.0.0"
 
 # Checksums come from the `<asset>.sha256` files published with each release.
 case "$(uname -m)" in
   x86_64 | amd64)
     apm_arch="x86_64"
-    apm_checksum="4487af55604b4fa6f4587f3ee6e833b44ce99c491f11069790e4e13e297cde8c"
+    apm_checksum="19e4091189cbd644d55b9371a9b5f6b55a627b974d7ca3c59d1176e979e7a50d"
     ;;
   aarch64 | arm64)
     apm_arch="arm64"
-    apm_checksum="bf355449cbb74b960e3a6ebe851a35ec2c1df6f5178fbb36b90c5a3a015d2c2a"
+    apm_checksum="c479ba3047cee416cae30689239d6ea4ed38d5eada3a7bf71da2d76b44d7c25b"
     ;;
   *)
     echo "Unsupported architecture: $(uname -m)"
