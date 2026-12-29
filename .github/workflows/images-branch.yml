@@ -179,7 +179,7 @@ jobs:
           targets: ${{ matrix.target }}
           provenance: false
           set: |
-            ${{ matrix.target }}.output=type=registry
+            ${{ matrix.target }}.output=type=registry,compression=zstd,compression-level=19,force-compression=true,oci-mediatypes=true
             ${{ matrix.target }}.tags=${{ env.UPDATER_IMAGE }}:${{ steps.metadata.outputs.version }}
 
       - name: Generate artifact attestation

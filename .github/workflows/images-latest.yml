@@ -118,7 +118,7 @@ jobs:
           targets: ${{ matrix.target }}
           provenance: false
           set: |
-            ${{ matrix.target }}.output=type=registry
+            ${{ matrix.target }}.output=type=registry,compression=zstd,compression-level=19,force-compression=true,oci-mediatypes=true
             ${{ matrix.target }}.tags=${{ env.UPDATER_IMAGE }}:${{ env.COMMIT_SHA }}
             ${{ matrix.target }}.tags+=${{ env.UPDATER_IMAGE }}:latest
             ${{ matrix.target }}.tags+=${{ env.UPDATER_IMAGE }}:${{ env.DATE_VERSION }}
