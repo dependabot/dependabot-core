@@ -115,7 +115,7 @@ module Dependabot
         return version.to_s if version
 
         # Otherwise we have to raise an error
-        supported_versions = Language::SUPPORTED_VERSIONS.map { |v| "#{v}.*" }.join(", ")
+        supported_versions = Language::PRE_INSTALLED_PYTHON_VERSIONS.join(", ")
         raise ToolVersionNotSupported.new("Python", python_requirement_string, supported_versions)
       end
 
