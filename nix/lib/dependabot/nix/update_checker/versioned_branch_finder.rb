@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "sorbet-runtime"
@@ -18,6 +18,11 @@ module Dependabot
       # and finds the latest branch matching the same prefix.
       class VersionedBranchFinder
         extend T::Sig
+
+        class Candidate < T::ImmutableStruct
+          const :ref, Dependabot::GitRef
+          const :version, T::Array[Integer]
+        end
 
         sig do
           params(
@@ -72,13 +77,13 @@ module Dependabot
         def find_latest_branch
           candidates = remote_branches.filter_map { |ref| build_candidate(ref) }
 
-          latest = candidates.max_by { |c| c[:version] }
+          latest = candidates.max_by(&:version)
           return unless latest
 
-          { branch: latest[:branch].to_s, commit_sha: latest[:commit_sha].to_s }
+          { branch: latest.ref.name, commit_sha: latest.ref.commit_sha }
         end
 
-        sig { params(ref: Dependabot::GitRef).returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+        sig { params(ref: Dependabot::GitRef).returns(T.nilable(Candidate)) }
         def build_candidate(ref)
           candidate = VersionedName.new(ref.name)
           return unless candidate.same_family?(current_name)
@@ -87,7 +92,7 @@ module Dependabot
           # NixOS creates stable-series branches before the release is stable.
           return if nixpkgs_repository? && !final_release_tag?(T.must(candidate.version_string))
 
-          { branch: ref.name, commit_sha: ref.commit_sha, version: candidate.version }
+          Candidate.new(ref: ref, version: T.must(candidate.version))
         end
 
         sig { returns(T::Boolean) }
