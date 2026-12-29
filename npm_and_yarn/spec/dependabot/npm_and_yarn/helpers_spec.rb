@@ -1856,6 +1856,14 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
   end
 
   describe "::node_version" do
+    it "preserves the full version reported by a Node.js alpha" do
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+        "node -v", fingerprint: "node -v"
+      ).and_return("v27.0.0-alpha.0.5.0\n")
+
+      expect(described_class.node_version).to eq("27.0.0-alpha.0.5.0")
+    end
+
     it "returns the correct Node.js version" do
       allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
         "node -v",

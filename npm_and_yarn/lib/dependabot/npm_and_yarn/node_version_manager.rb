@@ -14,6 +14,8 @@ module Dependabot
 
       SCRIPT = "/opt/node-version-manager"
       TOOLS_DIRECTORY = "/opt/node-tools"
+      # Node keeps the base version at N.0.0 and versions the alpha series independently.
+      RELEASE_PATTERN = /\A(?:\d+\.\d+\.\d+|[1-9]\d*\.0\.0-alpha(?:\.(?:0|[1-9]\d*)){3})\z/
       ObjectHash = T.type_alias { T::Hash[String, Object] }
 
       sig { returns(T::Array[String]) }
@@ -248,8 +250,8 @@ module Dependabot
           fingerprint: "nvm ls-remote"
         )
         output.lines.filter_map do |line|
-          match = line.match(/\A\s*v(?<version>\d+\.\d+\.\d+)(?:\s|\z)/)
-          Version.new(T.must(match[:version])) if match
+          version = line[/\A\s*v(\S+)/, 1]
+          Version.new(version) if version && RELEASE_PATTERN.match?(version)
         end.sort
       end
     end

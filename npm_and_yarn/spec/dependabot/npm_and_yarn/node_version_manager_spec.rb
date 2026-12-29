@@ -2,6 +2,8 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "open3"
+require "tmpdir"
 require "dependabot/npm_and_yarn/helpers"
 require "dependabot/npm_and_yarn/node_version_manager"
 
@@ -25,6 +27,110 @@ RSpec.describe Dependabot::NpmAndYarn::NodeVersionManager do
     manager = described_class.new(["^18.0.0 || ^20.0.0"])
 
     expect(manager.bin_directory).to eq("/home/dependabot/.nvm/versions/node/v20.19.5/bin")
+  end
+
+  context "when the release index includes Node.js alphas" do
+    before do
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+        ["bash", "/opt/node-version-manager", "list"], fingerprint: "nvm ls-remote"
+      ).and_return(<<~RELEASES)
+        v26.15.1
+        v27.0.0-alpha.0.5.0
+        v27.0.0
+        v27.8.0 (Latest LTS: Example)
+        v28.0.0-alpha.0.0.0
+        v28.0.0-alpha.0.10.1
+        v28.0.0-alpha.0.9.0
+        v28.0.0-alpha.1.0.0
+        v28.0.0-alpha.2
+        v28.0.0-rc.1
+      RELEASES
+    end
+
+    it "keeps an exact alpha pin after the same major reaches Current and LTS" do
+      manifest = Dependabot::DependencyFile.new(
+        name: "package.json", content: '{"devEngines":{"runtime":{"name":"node","version":">=27.0.0-alpha.0.5.0"}}}'
+      )
+      pin = Dependabot::DependencyFile.new(name: ".nvmrc", content: "v27.0.0-alpha.0.5.0\n")
+      requirements, = described_class.requirements_from_file(manifest, version_file: pin)
+      allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+        ["bash", "/opt/node-version-manager", "install", "27.0.0-alpha.0.5.0"],
+        fingerprint: "nvm install <version>",
+        stderr_to_stdout: false
+      ).and_return("/opt/alpha/bin/node\n")
+
+      manager = described_class.new(requirements)
+      expect(manager.bin_directory).to eq("/opt/alpha/bin")
+    end
+
+    it "orders alpha components numerically and only admits prereleases allowed by npm semver" do
+      {
+        "28.0.0-alpha.0.0.0" => "28.0.0-alpha.0.0.0",
+        ">=28.0.0-alpha.0.0.0 <28.0.0-alpha.1.0.0" => "28.0.0-alpha.0.10.1",
+        ">=28.0.0-alpha.0.0.0 <28.0.0" => "28.0.0-alpha.1.0.0",
+        ">=28.0.0-0" => "28.0.0-alpha.1.0.0",
+        "27.0.0" => "27.0.0",
+        ">=27.0.0-alpha.0.5.0" => "27.8.0",
+        ">=26" => "27.8.0",
+        "27.x" => "27.8.0"
+      }.each do |requirement, version|
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+          ["bash", "/opt/node-version-manager", "install", version],
+          fingerprint: "nvm install <version>",
+          stderr_to_stdout: false
+        ).and_return("/opt/node/v#{version}/bin/node\n")
+
+        expect(described_class.new([requirement]).bin_directory).to eq("/opt/node/v#{version}/bin")
+      end
+    end
+
+    it "requires a published release satisfying every range" do
+      [["28"], ["28.0.0-alpha.2.0.0"], ["28.0.0-alpha.0.0.0", ">=26"]].each do |requirements|
+        expect { described_class.new(requirements).bin_directory }.to raise_error(Dependabot::ToolVersionNotSupported)
+      end
+    end
+  end
+
+  describe "nvm wrapper" do
+    extend T::Sig
+
+    sig { params(command: String, value: String).returns([String, String, Process::Status]) }
+    def run_wrapper(command, value = "")
+      script = File.expand_path("../../../helpers/node-version-manager", __dir__)
+      Dir.mktmpdir do |directory|
+        # Trace nvm calls without downloading the release index or installing binaries.
+        File.write(File.join(directory, "nvm.sh"), <<~BASH)
+          nvm() { echo "${NVM_ONLY:-default} $*"; }
+          flock() { :; }
+        BASH
+        env = { "NVM_DIR" => directory, "NVM_ONLY" => nil, "NVM_NODEJS_ORG_MIRROR" => "https://example.invalid" }
+        Open3.capture3(env, "bash", script, command, value)
+      end
+    end
+
+    it "includes alphas during discovery, installation and executable lookup" do
+      expect(run_wrapper("list").first).to eq("alpha,lts,non-lts ls-remote --no-colors node\n")
+      version = "28.0.0-alpha.1.2.3"
+      output, error, status = run_wrapper("install", version)
+      expect(status.success?).to be(true)
+      expect(error).to eq("alpha,lts,non-lts install -b #{version}\n")
+      expect(output).to eq("alpha,lts,non-lts which #{version}\n")
+    end
+
+    it "keeps nvm defaults for stable installs and aliases" do
+      expect(run_wrapper("install", "27.0.0").first).to eq("default which 27.0.0\n")
+      %w(node stable lts/* lts/iron).each do |name|
+        expect(run_wrapper("resolve", name).first).to eq("default version-remote #{name}\n")
+      end
+    end
+
+    it "rejects malformed or unofficial release names before invoking nvm" do
+      %w(28.0.0-alpha.1 28.0.0-alpha.0.1.2.3 28.0.0-alpha.01.0.0 28.1.0-alpha.0.1.0 28.0.0-rc.1).each do |name|
+        _, error, status = run_wrapper("install", name)
+        expect(status.success?).to be(false)
+        expect(error).to include("Invalid Node.js version")
+      end
+    end
   end
 
   it "resolves and installs only once per manager" do
