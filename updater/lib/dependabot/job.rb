@@ -363,7 +363,9 @@ module Dependabot
         # NOTE: Preview supports specifying a "security" update type whereas
         # native will say "security-updates-only"
         security_update = update.update_type == "security" || security_updates_only?
-        next false if security_update && !vulnerable?(dependency, check_previous_version)
+        if security_update && !vulnerable?(dependency, check_previous_version) && !companion_update?(dependency)
+          next false
+        end
 
         # Check the dependency-name (defaulting to matching)
         condition_name = update.dependency_name || dependency.name
@@ -447,6 +449,13 @@ module Dependabot
       return {} unless @experiments
 
       self.class.standardise_keys(@experiments)
+    end
+
+    # A checker marks an update it proposes together with another dependency's update as a companion update. In a
+    # security update it's allowed without being vulnerable itself, since the vulnerable update needs it.
+    sig { params(dependency: Dependency).returns(T::Boolean) }
+    def companion_update?(dependency)
+      dependency.metadata_boolean(:companion_update) == true
     end
 
     sig { returns(T::Hash[Symbol, Object]) }

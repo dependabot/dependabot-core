@@ -276,6 +276,13 @@ RSpec.describe Dependabot::Job do
 
       it { is_expected.to be(false) }
 
+      # A checker marks an update another dependency's update needs, which is then allowed without being vulnerable
+      context "when it is a companion update" do
+        before { dependency.metadata[:companion_update] = true }
+
+        it { is_expected.to be(true) }
+      end
+
       context "when dealing with a security fix" do
         let(:security_advisories) do
           [

@@ -141,8 +141,9 @@ module Dependabot
                                distributions_from_html(response.body, project_url: project_url)
                              end
 
-          format_version_releases(version_releases, preserve_distributions: simple_json_response?(response))
-            .sort_by(&:version).reverse
+          format_version_releases(
+            version_releases, preserve_distributions: simple_json_response?(response), simple_registry: true
+          ).sort_by(&:version).reverse
         end
 
         # Example JSON Response Format:
@@ -308,19 +309,22 @@ module Dependabot
         sig do
           params(
             distributions: T::Hash[String, T::Array[Distribution]],
-            preserve_distributions: T::Boolean
+            preserve_distributions: T::Boolean,
+            simple_registry: T::Boolean
           )
             .returns(T::Array[Dependabot::Package::PackageRelease])
         end
-        def format_version_releases(distributions, preserve_distributions: false)
+        def format_version_releases(distributions, preserve_distributions: false, simple_registry: false)
           distributions.each_value.flat_map do |files|
             selected = preserve_distributions ? files : files.last(1)
-            selected.map { |distribution| format_version_release(distribution) }
+            selected.map { |distribution| format_version_release(distribution, simple_registry: simple_registry) }
           end
         end
 
-        sig { params(distribution: Distribution).returns(Dependabot::Package::PackageRelease) }
-        def format_version_release(distribution)
+        sig do
+          params(distribution: Distribution, simple_registry: T::Boolean).returns(Dependabot::Package::PackageRelease)
+        end
+        def format_version_release(distribution, simple_registry:)
           language = package_language(
             python_version: distribution.python_version,
             requires_python: distribution.requires_python
@@ -334,7 +338,8 @@ module Dependabot
             downloads: distribution.downloads,
             url: distribution.url,
             package_type: distribution.package_type,
-            language: language
+            language: language,
+            details: simple_registry ? { "simple_registry" => true } : {}
           )
         end
 
