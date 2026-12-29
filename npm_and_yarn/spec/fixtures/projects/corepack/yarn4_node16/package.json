@@ -1,0 +1,8 @@
+{
+  "name": "yarn4-node16",
+  "private": true,
+  "engines": {
+    "node": "16"
+  },
+  "packageManager": "yarn@4.18.0"
+}
