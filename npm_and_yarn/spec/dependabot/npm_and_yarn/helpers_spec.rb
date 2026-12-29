@@ -230,6 +230,48 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
         )
       end
 
+      context "with a project Node.js selected" do
+        let(:project_env) do
+          {
+            "PATH" => "/opt/node-tools:/home/dependabot/.nvm/versions/node/v18.19.0/bin:/usr/bin",
+            "DEPENDABOT_PROJECT_NODE" => "/home/dependabot/.nvm/versions/node/v18.19.0/bin/node"
+          }
+        end
+
+        before do
+          allow(described_class).to receive(:node_env).and_return(project_env)
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command).with(
+            "npm install", any_args
+          ).and_return("")
+        end
+
+        it "does not use the project Node.js when the installed npm does not support it" do
+          warning = "npm warn cli npm v12.2.0 does not support Node.js v18.19.0. " \
+                    "This version of npm supports the following node versions: " \
+                    "`^22.22.2 || ^24.15.0 || >=26.0.0`.\n12.2.0\n"
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+            .with("npm -v", fingerprint: "npm -v", env: project_env).and_return(warning)
+
+          described_class.run_npm_command("install")
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "npm install", fingerprint: "npm install", output_observer: kind_of(Proc), env: nil
+          )
+        end
+
+        it "keeps the project Node.js when the installed npm supports it" do
+          project_env["DEPENDABOT_PROJECT_NODE"] = "/home/dependabot/.nvm/versions/node/v24.15.0/bin/node"
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+            .with("npm -v", fingerprint: "npm -v", env: project_env).and_return("12.2.0\n")
+
+          described_class.run_npm_command("install")
+
+          expect(Dependabot::SharedHelpers).to have_received(:run_shell_command).with(
+            "npm install", fingerprint: "npm install", output_observer: kind_of(Proc), env: project_env
+          )
+        end
+      end
+
       it "allows commands to independently append npm 12 allow flags unless explicitly configured in .npmrc" do
         allow(described_class).to receive(:npm_version)
           .and_return(Dependabot::NpmAndYarn::Version.new("12.2.0"))
