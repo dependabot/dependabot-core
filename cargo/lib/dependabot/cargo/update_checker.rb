@@ -311,7 +311,8 @@ module Dependabot
           dependency: dependency,
           prepared_dependency_files: prepared_files,
           original_dependency_files: dependency_files,
-          credentials: credentials
+          credentials: credentials,
+          unlock_requirement: unlock_requirement
         ).latest_resolvable_version
 
         # If the resolver returns a version higher than latest_version, cap it at latest_version

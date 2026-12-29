@@ -1,0 +1,8 @@
+[package]
+name = "lockfile-only-multiple-versions"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+base64 = ">=0.22, <=0.22.1"
+pem = "4"

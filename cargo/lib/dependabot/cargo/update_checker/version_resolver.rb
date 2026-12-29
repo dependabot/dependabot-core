@@ -34,19 +34,22 @@ module Dependabot
             dependency: Dependabot::Dependency,
             credentials: T::Array[Dependabot::Credential],
             original_dependency_files: T::Array[Dependabot::DependencyFile],
-            prepared_dependency_files: T::Array[Dependabot::DependencyFile]
+            prepared_dependency_files: T::Array[Dependabot::DependencyFile],
+            unlock_requirement: T::Boolean
           ).void
         end
         def initialize(
           dependency:,
           credentials:,
           original_dependency_files:,
-          prepared_dependency_files:
+          prepared_dependency_files:,
+          unlock_requirement: true
         )
           @dependency = dependency
           @prepared_dependency_files = prepared_dependency_files
           @original_dependency_files = original_dependency_files
           @credentials = credentials
+          @unlock_requirement = unlock_requirement
 
           # Initialize instance variables with proper T.let declarations
           @prepared_manifest_files = T.let(nil, T.nilable(T::Array[DependencyFile]))
@@ -124,6 +127,7 @@ module Dependabot
         end
         def updated_package(packages)
           if dependency.top_level?
+            packages = packages_matching_declared_requirements(packages) unless @unlock_requirement || git_dependency?
             packages.max_by do |package|
               version_class.new(T.cast(package.fetch("version"), String))
             end
@@ -132,6 +136,22 @@ module Dependabot
               packages.min_by do |package|
                 version_class.new(T.cast(package.fetch("version"), String))
               end
+          end
+        end
+
+        # The lockfile can also contain a newer version used by another crate.
+        sig do
+          params(
+            packages: T::Array[T::Hash[String, T.anything]]
+          ).returns(T::Array[T::Hash[String, T.anything]])
+        end
+        def packages_matching_declared_requirements(packages)
+          requirements = dependency.requirements.filter_map(&:requirement_string).map { |req| Requirement.new(req) }
+          return packages if requirements.empty?
+
+          packages.select do |package|
+            version = version_class.new(T.cast(package.fetch("version"), String))
+            requirements.any? { |requirement| requirement.satisfied_by?(version) }
           end
         end
 
