@@ -73,6 +73,23 @@ RSpec.describe Dependabot::Bun::FileParser::BunLock do
     end
   end
 
+  context "with optionalDependencies" do
+    let(:entry) do
+      [
+        "example@1.2.0",
+        "",
+        {
+          "dependencies" => { "child" => "^1" },
+          "optionalDependencies" => { "opt-child" => "^2", "child" => "^1" }
+        }
+      ]
+    end
+
+    it "includes deduplicated optionalDependencies in dependency_names" do
+      expect(reader.records.fetch("example").dependency_names).to eq(%w(child opt-child))
+    end
+  end
+
   [nil, "invalid", [1], []].each do |value|
     context "with #{value.inspect} as a package tuple" do
       let(:entry) { value }

@@ -54,16 +54,18 @@ module Dependabot
             return [] if details.nil?
 
             invalid!("#{@context} details must be an object") unless details.is_a?(Hash)
-            dependencies = T.cast(details["dependencies"], Object)
-            return [] if dependencies.nil?
+            %w(dependencies optionalDependencies).flat_map do |field|
+              raw_deps = T.cast(details[field], Object)
+              next [] if raw_deps.nil?
 
-            invalid!("#{@context}.dependencies must be an object") unless dependencies.is_a?(Hash)
-            dependencies.keys.map do |raw_name|
-              child = T.cast(raw_name, Object)
-              invalid!("#{@context}.dependencies keys must be strings") unless child.is_a?(String)
+              invalid!("#{@context}.#{field} must be an object") unless raw_deps.is_a?(Hash)
+              raw_deps.keys.map do |raw_name|
+                child = T.cast(raw_name, Object)
+                invalid!("#{@context}.#{field} keys must be strings") unless child.is_a?(String)
 
-              child
-            end
+                child
+              end
+            end.uniq
           end
 
           private
