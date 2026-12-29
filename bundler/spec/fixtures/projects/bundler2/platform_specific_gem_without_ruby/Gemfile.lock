@@ -1,0 +1,28 @@
+GEM
+  remote: https://rubygems.org/
+  specs:
+    platform_native_gem (1.0.0-aarch64-linux-gnu)
+      racc (~> 1.4)
+    platform_native_gem (1.0.0-aarch64-linux-musl)
+      racc (~> 1.4)
+    platform_native_gem (1.0.0-arm64-darwin)
+      racc (~> 1.4)
+    platform_native_gem (1.0.0-x86_64-darwin)
+      racc (~> 1.4)
+    platform_native_gem (1.0.0-x86_64-linux-gnu)
+      racc (~> 1.4)
+    platform_native_gem (1.0.0-x86_64-linux-musl)
+      racc (~> 1.4)
+    racc (1.5.0)
+
+PLATFORMS
+  aarch64-linux
+  arm64-darwin
+  x86_64-darwin
+  x86_64-linux
+
+DEPENDENCIES
+  platform_native_gem (~> 1.0)
+
+BUNDLED WITH
+   4.0.20

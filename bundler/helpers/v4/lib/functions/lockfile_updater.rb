@@ -39,6 +39,7 @@ module Functions
         old_reqs = lock_deps_being_updated_to_exact_versions(definition)
 
         definition.resolve_remotely!
+        remove_redundant_ruby_specs(definition)
 
         old_reqs.each do |dep_name, old_req|
           d_dep = definition.dependencies.find { |d| d.name == dep_name }
@@ -61,6 +62,66 @@ module Functions
         @retrying = true
         sleep(rand(1.0..5.0))
         retry
+      end
+    end
+
+    def remove_redundant_ruby_specs(definition)
+      return if definition.platforms.include?(Gem::Platform::RUBY)
+
+      resolve = definition.resolve
+      specs = resolve.to_a
+      redundant_specs = specs.select do |spec|
+        redundant_ruby_spec?(spec, specs, definition.platforms)
+      end
+      return if redundant_specs.empty?
+
+      prune_orphaned_specs(
+        resolve,
+        specs,
+        redundant_specs,
+        definition.dependencies.map(&:name)
+      )
+    end
+
+    def redundant_ruby_spec?(spec, specs, platforms)
+      return false unless spec.platform == Gem::Platform::RUBY
+
+      platform_specs = specs.select do |other_spec|
+        other_spec.name == spec.name && other_spec.version == spec.version
+      end
+      platforms.all? do |platform|
+        Bundler::MatchPlatform.select_best_platform_match(platform_specs, platform).any? do |match|
+          match.platform != Gem::Platform::RUBY
+        end
+      end
+    end
+
+    def prune_orphaned_specs(resolve, specs, redundant_specs, top_level_dependencies)
+      kept_specs = specs - redundant_specs
+
+      loop do
+        orphaned_specs = kept_specs.reject do |spec|
+          required_spec?(spec, kept_specs, top_level_dependencies)
+        end
+        break if orphaned_specs.empty?
+
+        kept_specs -= orphaned_specs
+      end
+
+      resolve.delete(specs - kept_specs)
+    end
+
+    def required_spec?(spec, kept_specs, top_level_dependencies)
+      return true if top_level_dependencies.include?(spec.name)
+
+      kept_specs.any? do |dependent_spec|
+        dependent_spec != spec && depends_on?(dependent_spec, spec)
+      end
+    end
+
+    def depends_on?(dependent_spec, spec)
+      dependent_spec.dependencies.any? do |dependency|
+        dependency.name == spec.name && dependency.matches_spec?(spec)
       end
     end
 

@@ -1,0 +1,15 @@
+---
+1.0.0-aarch64-linux-gnu racc:~> 1.4|checksum:a877b10e45faf55c99c98618779690d0bed2a7a6a7d219141b43ac820671bd20
+1.0.0-aarch64-linux-musl racc:~> 1.4|checksum:5b39681ea055c0113fefa38ad0d650ab763eabe17c412cd4ca670c0a6b971e3d
+1.0.0-arm64-darwin racc:~> 1.4|checksum:9346870bee7251323a75c36c94dffb85ab2dd6f7c5cec01896913344c016053f
+1.0.0-x86_64-darwin racc:~> 1.4|checksum:cacddfd11e3d30bb8f4f4c8d89eed233a7dffbf0f5b26037356aecbca3cee1e3
+1.0.0-x86_64-linux-gnu racc:~> 1.4|checksum:a5b78b0aeba19bdfc92bbd04904e67df8d353ab2cffea5a271d08b545deb8ec8
+1.0.0-x86_64-linux-musl racc:~> 1.4|checksum:35eeae65aafcb91713596665738aff861a7d538e7ec38bde121b1680ab3e2a81
+1.0.0 mini_portile2:~> 2.2.0,racc:~> 1.4|checksum:2d5a5352dbac66b09e217507b465c6211dfede7a46028dd001be00abb3a2f2dc
+1.1.0-aarch64-linux-gnu racc:~> 1.4|checksum:dd2b6f11b3c2aaa402bd26a273f16b1f27492e0385380635d6c062c7d07d6921
+1.1.0-aarch64-linux-musl racc:~> 1.4|checksum:956e3567ab3b8892d895727b0c95afc76abcee3ff8ab8fc1b8afa8f8f2e17dee
+1.1.0-arm64-darwin racc:~> 1.4|checksum:ed0e820ad5a1f4536e2587c1213ecb5dc48ab94c581f2fb038c96c0649b1b7c0
+1.1.0-x86_64-darwin racc:~> 1.4|checksum:0bb50ee8d6d4ee0cbabe1fcb109938676519a14ad776d6978439415972950749
+1.1.0-x86_64-linux-gnu racc:~> 1.4|checksum:bbc690092b5466a74ff8fda2244c04189087c2f557623ddf2e131ed371bb6910
+1.1.0-x86_64-linux-musl racc:~> 1.4|checksum:3a5e78bf824166b4c206b20e4fed52e2966be8e9c68b2f52d8edfc642f471ae7
+1.1.0 mini_portile2:~> 2.2.0,racc:~> 1.4|checksum:6478a9d0e1331849bac9651d3f0aa90404585e42e1fe8c70c53c3d1ecd112797
