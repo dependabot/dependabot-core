@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "sorbet-runtime"
@@ -6,6 +6,7 @@ require "sorbet-runtime"
 require "dependabot/update_checkers/base"
 require "dependabot/package/package_latest_version_finder"
 
+require "dependabot/rust_toolchain/channel"
 require "dependabot/rust_toolchain/channel_type"
 require "dependabot/rust_toolchain/package/package_details_fetcher"
 require "dependabot/rust_toolchain/version"
@@ -72,7 +73,7 @@ module Dependabot
           end
         end
 
-        sig { params(channel: T.untyped).returns(T::Boolean) }
+        sig { params(channel: Channel).returns(T::Boolean) }
         def stability_channel_without_updates?(channel)
           channel.channel_type == ChannelType::Stability
         end
@@ -80,7 +81,7 @@ module Dependabot
         sig do
           params(
             release: Dependabot::Package::PackageRelease,
-            current_channel: T.untyped,
+            current_channel: Channel,
             is_current_major_minor: T::Boolean
           )
             .returns(T::Boolean)
@@ -97,19 +98,19 @@ module Dependabot
           matching_version_format?(release_rust_version, is_current_major_minor)
         end
 
-        sig { params(release_channel: T.untyped, current_channel: T.untyped).returns(T::Boolean) }
+        sig { params(release_channel: Channel, current_channel: Channel).returns(T::Boolean) }
         def matching_channel_type?(release_channel, current_channel)
           release_channel.channel_type == current_channel.channel_type
         end
 
-        sig { params(release_channel: T.untyped, current_channel: T.untyped).returns(T::Boolean) }
+        sig { params(release_channel: Channel, current_channel: Channel).returns(T::Boolean) }
         def matching_dated_stability?(release_channel, current_channel)
           return true unless current_channel.channel_type == ChannelType::DatedStability
 
           release_channel.stability == current_channel.stability
         end
 
-        sig { params(channel: T.untyped).returns(T::Boolean) }
+        sig { params(channel: Channel).returns(T::Boolean) }
         def version_channel?(channel)
           channel.channel_type == ChannelType::Version
         end
