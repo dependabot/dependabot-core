@@ -81,6 +81,45 @@ public class ModifiedFilesTracker
         return result;
     }
 
+    /// <summary>
+    /// Returns <paramref name="knownFiles"/> plus each file that <see cref="StartTrackingAsync"/> would follow for
+    /// <paramref name="discoveryResult"/> and that exists now, such as one created after <paramref name="knownFiles"/>
+    /// was collected. Only those files are checked, so the rest of the repository isn't enumerated again.
+    /// </summary>
+    public static HashSet<string> AddExistingDiscoveredFiles(DirectoryInfo repoContentsPath, WorkspaceDiscoveryResult discoveryResult, HashSet<string> knownFiles)
+    {
+        var result = new HashSet<string>(knownFiles, StringComparer.OrdinalIgnoreCase);
+        void AddIfPresent(string directoryRelativePath)
+        {
+            var repoRelativePath = Path.Join(discoveryResult.Path, directoryRelativePath).NormalizePathToUnix().NormalizeUnixPathParts().TrimStart('/');
+            if (MatchesAllowedEditablePattern(Path.GetFileName(repoRelativePath)) &&
+                File.Exists(Path.Join(repoContentsPath.FullName, repoRelativePath)))
+            {
+                result.Add(repoRelativePath);
+            }
+        }
+
+        foreach (var project in discoveryResult.Projects)
+        {
+            AddIfPresent(project.FilePath);
+            var projectDirectory = Path.GetDirectoryName(project.FilePath);
+            foreach (var extraFile in project.ImportedFiles.Concat(project.AdditionalFiles))
+            {
+                AddIfPresent(Path.Join(projectDirectory, extraFile));
+            }
+        }
+
+        foreach (var nonProjectFile in new[] { discoveryResult.GlobalJson?.FilePath, discoveryResult.DotNetToolsJson?.FilePath })
+        {
+            if (nonProjectFile is not null)
+            {
+                AddIfPresent(nonProjectFile);
+            }
+        }
+
+        return result;
+    }
+
     public async Task StartTrackingAsync(WorkspaceDiscoveryResult discoveryResult)
     {
         if (_currentDiscoveryResult is not null)

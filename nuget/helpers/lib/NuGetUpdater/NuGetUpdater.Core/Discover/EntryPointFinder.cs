@@ -22,24 +22,41 @@ internal static class EntryPointFinder
     /// </summary>
     internal static async Task<ImmutableArray<string>> FindRootDirectoriesAsync(ImmutableArray<string> jobDirectories, string repoRootPath, ILogger logger)
     {
+        var resolution = await ResolveRootDirectoriesAsync(jobDirectories, repoRootPath, logger);
+        return resolution.RootDirectories;
+    }
+
+    /// <summary>
+    /// Like <see cref="FindRootDirectoriesAsync"/>, and also reports which root directories each job directory
+    /// resolved to.
+    /// </summary>
+    internal static async Task<RootDirectoryResolution> ResolveRootDirectoriesAsync(ImmutableArray<string> jobDirectories, string repoRootPath, ILogger logger)
+    {
         var entryPointFiles = ScanForEntryPointFiles(repoRootPath);
         if (entryPointFiles.Length == 0)
         {
             logger.Info("  No entry point files found; keeping original directories.");
-            return jobDirectories;
+            return RootDirectoryResolution.Unchanged(jobDirectories);
         }
 
         var childToParentMap = await BuildChildToParentMapAsync(entryPointFiles, logger);
         if (childToParentMap.Count == 0)
         {
             logger.Info("  No parent relationships found; keeping original directories.");
-            return jobDirectories;
+            return RootDirectoryResolution.Unchanged(jobDirectories);
         }
 
         var rootDirectories = new HashSet<string>(PathComparer.Instance);
+        var rootDirectoriesByJobDirectory = new Dictionary<string, HashSet<string>>(PathComparer.Instance);
 
         foreach (var directory in jobDirectories)
         {
+            if (!rootDirectoriesByJobDirectory.TryGetValue(directory, out var rootDirectoriesForThisDirectory))
+            {
+                rootDirectoriesForThisDirectory = new HashSet<string>(PathComparer.Instance);
+                rootDirectoriesByJobDirectory[directory] = rootDirectoriesForThisDirectory;
+            }
+
             var fullDirectoryPath = PathHelper.GetFullPathFromRelative(repoRootPath, directory);
             var projectFiles = FindProjectFilesInDirectory(fullDirectoryPath);
 
@@ -50,6 +67,7 @@ internal static class EntryPointFinder
                 if (entryPointsHere.Length == 0)
                 {
                     rootDirectories.Add(directory);
+                    rootDirectoriesForThisDirectory.Add(directory);
                     continue;
                 }
 
@@ -61,6 +79,7 @@ internal static class EntryPointFinder
                     {
                         var rootDir = PathHelper.GetRelativeDirectoryOf(root, repoRootPath);
                         rootDirectories.Add(rootDir);
+                        rootDirectoriesForThisDirectory.Add(rootDir);
                     }
                 }
             }
@@ -73,6 +92,7 @@ internal static class EntryPointFinder
                     {
                         // no parent found; keep original directory
                         rootDirectories.Add(directory);
+                        rootDirectoriesForThisDirectory.Add(directory);
                     }
                     else
                     {
@@ -80,6 +100,7 @@ internal static class EntryPointFinder
                         {
                             var rootDir = PathHelper.GetRelativeDirectoryOf(root, repoRootPath);
                             rootDirectories.Add(rootDir);
+                            rootDirectoriesForThisDirectory.Add(rootDir);
                         }
                     }
                 }
@@ -88,7 +109,23 @@ internal static class EntryPointFinder
 
         var result = rootDirectories.OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToImmutableArray();
         logger.Info($"  Resolved root directories: [{string.Join(", ", result)}]");
-        return result;
+        return new RootDirectoryResolution(
+            result,
+            rootDirectoriesByJobDirectory.ToImmutableDictionary(
+                kvp => kvp.Key,
+                kvp => kvp.Value.OrderBy(d => d, StringComparer.OrdinalIgnoreCase).ToImmutableArray(),
+                PathComparer.Instance));
+    }
+
+    internal sealed record RootDirectoryResolution(
+        ImmutableArray<string> RootDirectories,
+        ImmutableDictionary<string, ImmutableArray<string>> RootDirectoriesByJobDirectory)
+    {
+        public static RootDirectoryResolution Unchanged(ImmutableArray<string> jobDirectories) => new(
+            jobDirectories,
+            jobDirectories
+                .Distinct(PathComparer.Instance)
+                .ToImmutableDictionary(d => d, d => ImmutableArray.Create(d), PathComparer.Instance));
     }
 
     internal static ImmutableArray<string> ScanForEntryPointFiles(string repoRootPath)
