@@ -1016,6 +1016,33 @@ RSpec.describe Dependabot::Bun::UpdateChecker::PackageLatestVersionFinder do
       end
     end
 
+    context "when latest is cooling down and next has a higher version" do
+      let(:cooldown_options) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 3) }
+      let(:registry_response) do
+        listing = JSON.parse(fixture("npm_responses", "etag.json"))
+        listing["dist-tags"].merge!("latest" => "1.6.0", "next" => "1.7.0")
+        listing["time"]["1.6.0"] = Time.now.utc.iso8601
+        JSON.dump(listing)
+      end
+
+      before do
+        stub_request(:head, "#{registry_base}/etag/-/etag-1.6.0.tgz").to_return(status: 200)
+        stub_request(:head, "#{registry_base}/etag/-/etag-1.5.1.tgz").to_return(status: 200)
+      end
+
+      it { is_expected.to eq(Gem::Version.new("1.5.1")) }
+
+      it "keeps the fallback in the same release channel without unlocking requirements" do
+        expect(version_finder.latest_version_with_no_unlock).to eq(Gem::Version.new("1.5.1"))
+      end
+
+      context "when the dependency is already newer than latest" do
+        let(:dependency_version) { "1.7.0" }
+
+        it { is_expected.to eq(Gem::Version.new("1.7.0")) }
+      end
+    end
+
     context "when cooldown is applied to dist tag version" do
       let(:cooldown_options) do
         Dependabot::Package::ReleaseCooldownOptions.new(

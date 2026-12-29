@@ -100,7 +100,7 @@ module Dependabot
 
             return if specified_dist_tag_requirement?
 
-            filtered_releases = filter_by_cooldown(possible_releases)
+            filtered_releases = filter_cooldown_for_tag(possible_releases) { version_from_dist_tags }
             filtered_releases.find { |r| !yanked_version?(r.version) }&.version
           end
         end
@@ -115,7 +115,7 @@ module Dependabot
             return unless valid_npm_details?
             return version_from_dist_tags(cooldown: true)&.version if specified_dist_tag_requirement?
 
-            filtered_releases = filter_by_cooldown(possible_releases)
+            filtered_releases = filter_cooldown_for_tag(possible_releases) { version_from_dist_tags }
 
             in_range_versions = filter_out_of_range_versions(filtered_releases)
             in_range_versions.find { |r| !yanked_version?(r.version) }&.version
