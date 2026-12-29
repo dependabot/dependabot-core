@@ -70,6 +70,34 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       expect(ENV.fetch("PATH")).to eq(inherited_path)
     end
 
+    context "when the selected Node is too old for the image's npm" do
+      before do
+        described_class.dependency_files = [
+          Dependabot::DependencyFile.new(name: "package.json", content: '{"engines":{"node":"20.9.0"}}')
+        ]
+        manager = instance_double(
+          Dependabot::NpmAndYarn::NodeVersionManager,
+          bin_directory: "/home/dependabot/.nvm/versions/node/v20.9.0/bin",
+          requirements: ["20.9.0"],
+          preferred_requirement: nil
+        )
+        allow(Dependabot::NpmAndYarn::NodeVersionManager).to receive(:new)
+          .with(["20.9.0"], preferred_requirement: nil).and_return(manager)
+      end
+
+      it "runs npm with the image's Node while other tools keep the selected Node" do
+        env = { "CUSTOM_VAR" => "preserved" }
+
+        described_class.run_npm_command("-v", env: env)
+        described_class.run_pnpm_command("-v", env: env)
+
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with("npm -v", fingerprint: "npm -v", output_observer: kind_of(Proc), env: env)
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with("pnpm -v", fingerprint: "pnpm -v", env: hash_including("DEPENDABOT_PROJECT_NODE"))
+      end
+    end
+
     it "does not leak the selected runtime into a subsequent repository without requirements" do
       env = { "CUSTOM_VAR" => "preserved" }
       described_class.node_env(env)
