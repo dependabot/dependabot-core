@@ -1,0 +1,7 @@
+{
+  "name": "bun-subdependency-project",
+  "packageManager": "bun@1.4.2",
+  "dependencies": {
+    "mkdirp": "0.5.5"
+  }
+}
