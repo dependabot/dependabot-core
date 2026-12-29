@@ -551,6 +551,29 @@ RSpec.describe Dependabot::Gradle::FileParser do
       end
     end
 
+    context "with a script plugin applied from a subproject buildfile" do
+      let(:files) { [buildfile, subproject_buildfile, script_plugin] }
+      let(:subproject_buildfile) do
+        Dependabot::DependencyFile.new(
+          name: "app/build.gradle",
+          content: "apply from: '../build.dependencies.gradle'\n"
+        )
+      end
+      let(:script_plugin) do
+        Dependabot::DependencyFile.new(
+          name: "build.dependencies.gradle",
+          content: fixture("script_plugins", "dependencies.gradle")
+        )
+      end
+
+      it "parses the dependencies declared in the script plugin" do
+        dependency = dependencies.find { |d| d.name == "org.jetbrains.kotlinx:kotlinx-coroutines-core" }
+
+        expect(dependency).to be_a(Dependabot::Dependency)
+        expect(dependency.requirements.map { |r| r[:file] }.uniq).to eq(["build.dependencies.gradle"])
+      end
+    end
+
     describe "settings script" do
       subject(:dependencies) { parser.parse }
 

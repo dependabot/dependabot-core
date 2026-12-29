@@ -88,9 +88,10 @@ module Dependabot
                  properties_file(root_dir)]
                 .compact
         files += wrapper_files(root_dir)
-        files += subproject_buildfiles(root_dir)
+        subprojects = subproject_buildfiles(root_dir)
+        files += subprojects
         files += subproject_lockfiles(root_dir)
-        files += dependency_script_plugins(root_dir)
+        files += dependency_script_plugins(root_dir, [buildfile(root_dir), *subprojects].compact)
         files += convention_plugin_source_files(files, root_dir)
 
         files + included_builds(root_dir)
@@ -286,19 +287,20 @@ module Dependabot
         nil
       end
 
+      # Script plugins can be applied from the root buildfile or from any subproject buildfile.
+      # Relative paths are resolved against the directory of the buildfile that applies them
+      # (as Gradle does), while `$rootDir` paths are resolved against the root of the build.
       # rubocop:disable Metrics/PerceivedComplexity
-      sig { params(root_dir: String).returns(T::Array[DependencyFile]) }
-      def dependency_script_plugins(root_dir)
-        return [] unless buildfile(root_dir)
-
+      sig { params(root_dir: String, buildfiles: T::Array[DependencyFile]).returns(T::Array[DependencyFile]) }
+      def dependency_script_plugins(root_dir, buildfiles)
         dependency_plugin_paths =
-          FileParser.find_include_names(buildfile(root_dir))
-                    .reject { |path| path.include?("://") }
-                    .reject { |path| !path.include?("/") && path.split(".").count > 2 }
-                    .select { |filename| filename.include?("dependencies") }
-                    .map { |path| path.gsub("$rootDir", ".") }
-                    .map { |path| File.join(root_dir, path) }
-                    .uniq
+          buildfiles.flat_map do |file|
+            FileParser.find_include_names(file)
+                      .reject { |path| path.include?("://") }
+                      .reject { |path| !path.include?("/") && path.split(".").count > 2 }
+                      .select { |filename| filename.include?("dependencies") }
+                      .map { |path| script_plugin_path(root_dir, File.dirname(file.name), path) }
+          end.uniq
 
         dependency_plugin_paths.filter_map do |path|
           # Skip excluded dependency script plugins
@@ -317,6 +319,13 @@ module Dependabot
         end
       end
       # rubocop:enable Metrics/PerceivedComplexity
+
+      sig { params(root_dir: String, buildfile_dir: String, path: String).returns(String) }
+      def script_plugin_path(root_dir, buildfile_dir, path)
+        return clean_join([root_dir, path.gsub("$rootDir", ".")]) if path.include?("$rootDir")
+
+        clean_join([buildfile_dir, path])
+      end
 
       sig { params(path: T.any(Pathname, String)).returns(T::Boolean) }
       def file_exists_in_submodule?(path)

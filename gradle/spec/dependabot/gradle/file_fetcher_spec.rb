@@ -192,6 +192,24 @@ RSpec.describe Dependabot::Gradle::FileFetcher do
         end
       end
 
+      context "when the subproject buildfile applies dependencies script plugins" do
+        before do
+          stub_content_request("app/build.gradle?ref=sha", "contents_java_subproject_with_script_plugins.json")
+          stub_content_request("build.dependencies.gradle?ref=sha", "contents_java_simple_settings.json")
+          stub_content_request("gradle/test-dependencies.gradle?ref=sha", "contents_java_simple_settings.json")
+        end
+
+        it "fetches the script plugins relative to the subproject and to the root dir" do
+          expect(file_fetcher_instance.files.map(&:name))
+            .to match_array(
+              %w(
+                build.gradle settings.gradle app/build.gradle
+                build.dependencies.gradle gradle/test-dependencies.gradle
+              )
+            )
+        end
+      end
+
       context "with versions catalog" do
         before do
           stub_content_request("gradle?ref=sha", "content_gradle_toml.json")
