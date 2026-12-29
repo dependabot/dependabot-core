@@ -204,7 +204,7 @@ module Dependabot
           all_have_releases = T.let(true, T::Boolean)
 
           candidates.each do |tag|
-            tag_name = Dependabot::GitCommitChecker.normalize_tag_name(tag.tag)
+            tag_name = @git_helper.git_commit_checker.release_tag_name(tag.tag)
             published_at = github_releases_lookup.find_by_tag(tag_name)&.published_at
 
             unless published_at
@@ -273,7 +273,7 @@ module Dependabot
             commit_sha = tag.commit_sha
             next unless commit_sha
 
-            tag_name = Dependabot::GitCommitChecker.normalize_tag_name(tag.tag)
+            tag_name = @git_helper.git_commit_checker.release_tag_name(tag.tag)
             release_date = resolve_candidate_date(tag_name, commit_sha)
 
             if release_in_cooldown_period?(release_date)
