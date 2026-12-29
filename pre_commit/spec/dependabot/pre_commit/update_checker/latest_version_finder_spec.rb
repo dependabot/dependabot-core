@@ -749,5 +749,24 @@ RSpec.describe Dependabot::PreCommit::UpdateChecker::LatestVersionFinder do
       expect(finder.github_releases_lookup).to be(git_commit_checker.github_releases_lookup)
       expect(Dependabot::Clients::GithubWithRetries).to have_received(:for_source).once
     end
+
+    context "with cooldown enabled" do
+      let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7) }
+      let(:releases_url) { "https://api.github.com/repos/pre-commit/pre-commit-hooks/releases?per_page=100" }
+
+      before do
+        stub_request(:get, releases_url)
+          .to_return(
+            status: 200,
+            body: [{ tag_name: "v6.0.0", prerelease: false, published_at: "2020-01-01T00:00:00Z" }].to_json,
+            headers: { "Content-Type" => "application/json" }
+          )
+      end
+
+      it "shares one GitHub releases fetch between the prerelease and cooldown checks" do
+        expect(finder.latest_release_version.to_s).to eq("6.0.0")
+        expect(WebMock).to have_requested(:get, releases_url).once
+      end
+    end
   end
 end
