@@ -1366,7 +1366,7 @@ RSpec.describe Dependabot::Bun::UpdateChecker do
           requirements: [{
             file: "package.json",
             requirement: "1.7.0",
-            groups: ["dependencies"],
+            groups: ["devDependencies"],
             source: nil,
             metadata: { catalog: "testing" }
           }]
