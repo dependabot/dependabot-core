@@ -6,6 +6,7 @@ require "sorbet-runtime"
 
 require "dependabot/errors"
 require "dependabot/logger"
+require "dependabot/npm_and_yarn/requirement"
 require "dependabot/npm_and_yarn/version"
 require "dependabot/npm_and_yarn/file_parser"
 require "dependabot/npm_and_yarn/file_updater"
@@ -325,9 +326,11 @@ module Dependabot
             # root, which strips dev flags and can remove nested optional peer
             # dependencies during tree resolution (see GitHub issue #14110).
             unless dependency_in_package_json?(dependency)
-              workspace_directories_for(dependency).each do |dir|
-                install_args << "--workspace=#{dir}"
+              workspace_files = workspace_files_for(dependency)
+              workspace_files.each do |file|
+                install_args << "--workspace=#{File.dirname(file.name)}"
               end
+              install_args.concat(workspace_save_prefix_args(dependency, workspace_files))
             end
 
             run_npm_install_lockfile_only(install_args, has_optional_dependencies: is_optional)
@@ -556,29 +559,84 @@ module Dependabot
           end
         end
 
-        # Returns the workspace directories (relative to root) that contain
-        # the given dependency. Reads the actual package files on disk rather
-        # than the requirement :file paths, which may not match the workspace
-        # directory layout exactly.
-        sig { params(dependency: Dependabot::Dependency).returns(T::Array[String]) }
-        def workspace_directories_for(dependency)
+        # Returns the workspace package files (not the root package.json) that
+        # contain the given dependency. Reads the actual package files on disk
+        # rather than the requirement :file paths, which may not match the
+        # workspace directory layout exactly.
+        sig { params(dependency: Dependabot::Dependency).returns(T::Array[Dependabot::DependencyFile]) }
+        def workspace_files_for(dependency)
           root_pkg_name = T.must(package_json).name
 
           package_files
             .reject { |f| f.name == root_pkg_name }
             .select { |f| package_json_contains_dependency?(f, dependency) }
-            .map { |f| File.dirname(f.name) }
         end
 
         sig { params(file: Dependabot::DependencyFile, dependency: Dependabot::Dependency).returns(T::Boolean) }
         def package_json_contains_dependency?(file, dependency)
-          content = File.read(file.name)
-          pkg = JSON.parse(content)
-          %w(dependencies devDependencies peerDependencies optionalDependencies).any? do |dep_type|
-            pkg.fetch(dep_type, {}).key?(dependency.name)
-          end
+          workspace_requirements(file, dependency.name).any?
         rescue JSON::ParserError
           false
+        end
+
+        # `npm install <name>@<version> --workspace=<dir>` saves npm's save
+        # prefix (`^` unless `.npmrc` sets another) plus the version to the
+        # workspace manifest and to the lockfile entry of the workspace.
+        # Dependabot keeps its own workspace manifest. If each requirement of the
+        # dependency in these workspaces is the new version with the same `^` or
+        # `~` prefix, or the exact new version, tell npm to save that requirement.
+        # `--save-exact=false` is necessary because `save-exact=true` in `.npmrc`
+        # overrides `--save-prefix`.
+        sig do
+          params(dependency: Dependabot::Dependency, workspace_files: T::Array[Dependabot::DependencyFile])
+            .returns(T::Array[String])
+        end
+        def workspace_save_prefix_args(dependency, workspace_files)
+          version = dependency.version
+          return [] unless version
+
+          requirement_pattern = /\A(?<prefix>[\^~]?)#{Regexp.escape(version)}\z/
+          prefixes = workspace_files
+                     .flat_map { |file| saved_requirements(workspace_requirements(file, dependency.name), version) }
+                     .map { |requirement| requirement[requirement_pattern, "prefix"] }
+                     .uniq
+          prefix = prefixes.first
+          return [] unless prefixes.size == 1 && prefix
+
+          prefix.empty? ? ["--save-exact"] : ["--save-exact=false", "--save-prefix=#{prefix}"]
+        end
+
+        # Returns the requirements of the dependency in a workspace manifest,
+        # by dependency type.
+        sig { params(file: Dependabot::DependencyFile, dependency_name: String).returns(T::Hash[String, String]) }
+        def workspace_requirements(file, dependency_name)
+          manifest = JSON.parse(File.read(file.name))
+          requirements = T.let({}, T::Hash[String, String])
+          WorkspaceLockfile::DEPENDENCY_TYPES.each do |dep_type|
+            section = manifest[dep_type]
+            next unless section.is_a?(Hash) && section.key?(dependency_name)
+
+            requirements[dep_type] = section[dependency_name].to_s
+          end
+          requirements
+        end
+
+        # Returns the requirements that the save prefix must match. If
+        # devDependencies has the dependency, npm keeps a peer range that
+        # includes the new version, so that range does not count.
+        sig { params(requirements: T::Hash[String, String], version: String).returns(T::Array[String]) }
+        def saved_requirements(requirements, version)
+          peer_range = requirements["peerDependencies"]
+          return requirements.values unless peer_range && requirements.key?("devDependencies")
+
+          new_version = NpmAndYarn::Version.new(version) if NpmAndYarn::Version.correct?(version)
+          # npm does not match a prerelease against a range without prereleases.
+          return requirements.values if new_version.nil? || new_version.prerelease?
+
+          kept = NpmAndYarn::Requirement.requirements_array(peer_range).any? { |r| r.satisfied_by?(new_version) }
+          kept ? requirements.except("peerDependencies").values : requirements.values
+        rescue Gem::Requirement::BadRequirementError
+          requirements.values
         end
 
         # rubocop:disable Metrics/AbcSize

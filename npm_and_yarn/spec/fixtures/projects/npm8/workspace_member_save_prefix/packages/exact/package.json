@@ -1,0 +1,7 @@
+{
+  "name": "exact",
+  "version": "1.0.0",
+  "dependencies": {
+    "etag": "1.8.0"
+  }
+}
