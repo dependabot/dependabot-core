@@ -386,32 +386,6 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::YarnLockfileUpdater do
       # simulates a no-op so the updater should fall back to yarn audit fix.
       updated_yarn_lock_content
     end
-
-    context "when a cooldown release-age gate is configured" do
-      let(:updater) do
-        described_class.new(
-          dependency_files: files,
-          dependencies: dependencies,
-          credentials: credentials,
-          repo_contents_path: nil,
-          release_age_days: 7
-        )
-      end
-
-      before do
-        allow(Dependabot::NpmAndYarn::Helpers)
-          .to receive(:yarn_berry_supports_minimal_age_gate?).and_return(true)
-      end
-
-      it "threads the release-age gate env through the audit-fix fallback" do
-        expect(Dependabot::NpmAndYarn::NativeHelpers)
-          .to receive(:run_yarn_audit_fix_command)
-          .with(env: { "YARN_NPM_MINIMAL_AGE_GATE" => "10080" })
-          .once.and_return("")
-
-        updated_yarn_lock_content
-      end
-    end
   end
 
   context "when updating a yarn berry lockfile without packageManager or .yarnrc.yml" do
@@ -443,182 +417,127 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::YarnLockfileUpdater do
     end
   end
 
-  describe "security_updates_only flag" do
+  describe "npmMinimalAgeGate" do
     let(:files) { project_dependency_files("yarn_berry/workspace_subdependency_update") }
     let(:dependency_name) { "lodash" }
     let(:version) { "3.10.2" }
     let(:previous_version) { "3.10.1" }
     let(:requirements) { [] }
     let(:previous_requirements) { [] }
+    let(:updater) do
+      described_class.new(
+        dependency_files: files,
+        dependencies: dependencies,
+        credentials: credentials,
+        repo_contents_path: nil,
+        security_updates_only: security_updates_only,
+        release_age_days: release_age_days
+      )
+    end
+    let(:security_updates_only) { false }
+    let(:release_age_days) { nil }
+    let(:yarn_version) { "4.18.0" }
+    let(:yarn_commands) { [] }
+    let(:yarn_envs) { [] }
+    let(:gate_commands) { yarn_commands.grep(/npmMinimalAgeGate/) }
 
-    context "when security_updates_only is true" do
-      let(:updater) do
-        described_class.new(
-          dependency_files: files,
-          dependencies: dependencies,
-          credentials: credentials,
-          repo_contents_path: nil,
-          security_updates_only: true
-        )
+    before do
+      allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_single_yarn_command) do |command, **options|
+        yarn_commands << command
+        yarn_envs << options[:env]
+        yarn_version
       end
+    end
 
-      context "when Yarn supports npmMinimalAgeGate (>= 4.10.0)" do
-        before do
-          allow(Dependabot::NpmAndYarn::Helpers).to receive(:yarn_berry_supports_minimal_age_gate?).and_return(true)
+    shared_examples "a gate set in .yarnrc.yml" do |minutes|
+      it "sets the gate once, before resolving, and keeps it out of the environment" do
+        updated_yarn_lock_content
+
+        resolving = yarn_commands.index { |command| command.match?(/\A(?:add|install|up|npm audit) /) }
+        expect(gate_commands).to eq(["config set npmMinimalAgeGate #{minutes}"])
+        expect(yarn_commands.index(gate_commands.first)).to be < resolving
+        # Yarn processes that pack git dependencies inherit the environment.
+        expect(yarn_envs.compact).to be_empty
+      end
+    end
+
+    shared_examples "no gate" do
+      it "does not set the gate" do
+        updated_yarn_lock_content
+
+        expect(yarn_commands).to include(a_string_starting_with("add "))
+        expect(gate_commands).to be_empty
+        expect(yarn_envs.compact).to be_empty
+      end
+    end
+
+    it_behaves_like "no gate"
+
+    context "with a security update" do
+      let(:security_updates_only) { true }
+
+      it_behaves_like "a gate set in .yarnrc.yml", 0
+
+      context "when updating a top-level dependency" do
+        let(:files) { project_dependency_files("yarn_berry/simple_without_package_manager") }
+        let(:dependency_name) { "fetch-factory" }
+        let(:version) { "0.0.2" }
+        let(:previous_version) { "0.0.1" }
+        let(:previous_requirements) do
+          [{ file: "package.json", requirement: "^0.0.1", groups: ["dependencies"], source: nil }]
         end
 
-        it "sets YARN_NPM_MINIMAL_AGE_GATE=0 in yarn_time_gate_env" do
-          expect(updater.send(:yarn_time_gate_env)).to eq({ "YARN_NPM_MINIMAL_AGE_GATE" => "0" })
-        end
-
-        it "passes YARN_NPM_MINIMAL_AGE_GATE=0 to yarn up in run_yarn_berry_top_level_updater" do
-          allow(updater).to receive(:write_temporary_dependency_files)
-          allow(updater).to receive(:pin_berry_versions_if_needed)
-          allow(updater).to receive(:requirements_changed?).and_return(false)
-          allow(File).to receive(:read).and_return("")
-
-          expect(Dependabot::NpmAndYarn::Helpers).to receive(:run_yarn_command) do |_cmd, **kwargs|
-            expect(kwargs[:env]).to include("YARN_NPM_MINIMAL_AGE_GATE" => "0")
-            ""
+        context "when the requirement changes" do
+          let(:requirements) do
+            [{ file: "package.json", requirement: "^0.0.2", groups: ["dependencies"], source: nil }]
           end
 
-          dep = { name: dependency_name, version: version, requirements: requirements }
-          yarn_lock_file = files.find { |f| f.name == "yarn.lock" }
-          updater.send(
-            :run_yarn_berry_top_level_updater,
-            top_level_dependency_updates: [dep],
-            yarn_lock: yarn_lock_file
-          )
+          it_behaves_like "a gate set in .yarnrc.yml", 0
         end
 
-        it "passes YARN_NPM_MINIMAL_AGE_GATE=0 to yarn commands in run_yarn_berry_subdependency_updater" do
-          allow(File).to receive(:read).and_return("")
-          allow(Dependabot::NpmAndYarn::NativeHelpers).to receive(:run_yarn_audit_fix_command).and_return("")
+        context "when the requirement is unchanged" do
+          let(:requirements) { previous_requirements }
 
-          expect(Dependabot::NpmAndYarn::Helpers).to receive(:run_yarn_commands) do |*_commands, **kwargs|
-            expect(kwargs[:env]).to include("YARN_NPM_MINIMAL_AGE_GATE" => "0")
-            ""
-          end
-
-          yarn_lock_file = files.find { |f| f.name == "yarn.lock" }
-          updater.send(:run_yarn_berry_subdependency_updater, yarn_lock: yarn_lock_file)
+          it_behaves_like "a gate set in .yarnrc.yml", 0
         end
       end
 
       context "when Yarn does not support npmMinimalAgeGate (< 4.10.0)" do
-        before do
-          allow(Dependabot::NpmAndYarn::Helpers).to receive(:yarn_berry_supports_minimal_age_gate?).and_return(false)
-        end
+        let(:yarn_version) { "4.9.2" }
 
-        it "returns nil from yarn_time_gate_env" do
-          expect(updater.send(:yarn_time_gate_env)).to be_nil
-        end
-
-        it "does not pass YARN_NPM_MINIMAL_AGE_GATE to yarn commands" do
-          allow(updater).to receive(:write_temporary_dependency_files)
-          allow(updater).to receive(:pin_berry_versions_if_needed)
-          allow(updater).to receive(:requirements_changed?).and_return(false)
-          allow(File).to receive(:read).and_return("")
-
-          expect(Dependabot::NpmAndYarn::Helpers).to receive(:run_yarn_command) do |_cmd, **kwargs|
-            expect(kwargs[:env]).to be_nil
-            ""
-          end
-
-          dep = { name: dependency_name, version: version, requirements: requirements }
-          yarn_lock_file = files.find { |f| f.name == "yarn.lock" }
-          updater.send(
-            :run_yarn_berry_top_level_updater,
-            top_level_dependency_updates: [dep],
-            yarn_lock: yarn_lock_file
-          )
-        end
+        it_behaves_like "no gate"
       end
     end
 
-    context "when security_updates_only is false (default)" do
-      it "returns nil from yarn_time_gate_env" do
-        expect(updater.send(:yarn_time_gate_env)).to be_nil
-      end
+    context "with a cooldown" do
+      let(:release_age_days) { 7 }
 
-      it "does not pass YARN_NPM_MINIMAL_AGE_GATE to yarn commands" do
-        allow(updater).to receive(:write_temporary_dependency_files)
-        allow(updater).to receive(:pin_berry_versions_if_needed)
-        allow(updater).to receive(:requirements_changed?).and_return(false)
-        allow(File).to receive(:read).and_return("")
-
-        expect(Dependabot::NpmAndYarn::Helpers).to receive(:run_yarn_command) do |_cmd, **kwargs|
-          expect(kwargs[:env]).to be_nil
-          ""
-        end
-
-        dep = { name: dependency_name, version: version, requirements: requirements }
-        yarn_lock_file = files.find { |f| f.name == "yarn.lock" }
-        updater.send(
-          :run_yarn_berry_top_level_updater,
-          top_level_dependency_updates: [dep],
-          yarn_lock: yarn_lock_file
-        )
-      end
-    end
-
-    context "when update_cooldown sets a release-age floor (regular update)" do
-      let(:updater) do
-        described_class.new(
-          dependency_files: files,
-          dependencies: dependencies,
-          credentials: credentials,
-          repo_contents_path: nil,
-          release_age_days: 7
-        )
-      end
-
-      context "when Yarn supports npmMinimalAgeGate (>= 4.10.0)" do
-        before do
-          allow(Dependabot::NpmAndYarn::Helpers).to receive(:yarn_berry_supports_minimal_age_gate?).and_return(true)
-        end
-
-        it "sets YARN_NPM_MINIMAL_AGE_GATE to the cooldown floor in minutes (days * 1440)" do
-          expect(updater.send(:yarn_time_gate_env)).to eq({ "YARN_NPM_MINIMAL_AGE_GATE" => "10080" })
-        end
-
-        # Regression coverage for the cooldown-vs-npmMinimalAgeGate conflict
-        # (dependabot/dependabot-core#13165): the longest release-age wins.
-        context "when .yarnrc.yml already sets npmMinimalAgeGate" do
-          context "when the user's gate is longer than the cooldown" do
-            let(:files) do
-              project_dependency_files("yarn_berry/workspace_subdependency_update") +
-                [Dependabot::DependencyFile.new(name: ".yarnrc.yml", content: "npmMinimalAgeGate: 20160\n")]
-            end
-
-            it "leaves the explicit .yarnrc.yml value untouched" do
-              # User's 20160 minutes is longer than the 10080 (7 day) cooldown.
-              expect(updater.send(:yarn_time_gate_env)).to be_nil
-            end
-          end
-
-          context "when the cooldown is longer than the user's gate" do
-            let(:files) do
-              project_dependency_files("yarn_berry/workspace_subdependency_update") +
-                [Dependabot::DependencyFile.new(name: ".yarnrc.yml", content: "npmMinimalAgeGate: 4320\n")]
-            end
-
-            it "overrides with the longer cooldown value (in minutes)" do
-              # Cooldown 10080 minutes (7 days) is longer than the user's 4320 (3 days).
-              expect(updater.send(:yarn_time_gate_env)).to eq({ "YARN_NPM_MINIMAL_AGE_GATE" => "10080" })
-            end
-          end
-        end
-      end
+      it_behaves_like "a gate set in .yarnrc.yml", 10_080
 
       context "when Yarn does not support npmMinimalAgeGate (< 4.10.0)" do
-        before do
-          allow(Dependabot::NpmAndYarn::Helpers).to receive(:yarn_berry_supports_minimal_age_gate?).and_return(false)
+        let(:yarn_version) { "4.9.2" }
+
+        it_behaves_like "no gate"
+      end
+
+      # Regression coverage for the cooldown-vs-npmMinimalAgeGate conflict
+      # (dependabot/dependabot-core#13165): the longest release-age wins.
+      context "when the gate in .yarnrc.yml is longer than the cooldown" do
+        let(:files) do
+          project_dependency_files("yarn_berry/workspace_subdependency_update") +
+            [Dependabot::DependencyFile.new(name: ".yarnrc.yml", content: "npmMinimalAgeGate: 20160\n")]
         end
 
-        it "returns nil from yarn_time_gate_env" do
-          expect(updater.send(:yarn_time_gate_env)).to be_nil
+        it_behaves_like "no gate"
+      end
+
+      context "when the gate in .yarnrc.yml is shorter than the cooldown" do
+        let(:files) do
+          project_dependency_files("yarn_berry/workspace_subdependency_update") +
+            [Dependabot::DependencyFile.new(name: ".yarnrc.yml", content: "npmMinimalAgeGate: 4320\n")]
         end
+
+        it_behaves_like "a gate set in .yarnrc.yml", 10_080
       end
     end
   end

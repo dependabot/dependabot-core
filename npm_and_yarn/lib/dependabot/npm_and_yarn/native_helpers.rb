@@ -152,17 +152,13 @@ module Dependabot
         Helpers.run_pnpm_command(cmd, fingerprint: fingerprint)
       end
 
-      sig { params(env: T.nilable(T::Hash[String, String])).returns(String) }
-      def self.run_yarn_audit_fix_command(env: nil)
+      sig { returns(String) }
+      def self.run_yarn_audit_fix_command
         # Fallback for transitive dependencies where `yarn up -R` is a no-op.
-        # `yarn npm audit --fix` updates vulnerable deps in the lockfile. The
-        # release-age gate env is threaded through so this lockfile-resolving
-        # command honours the same cooldown (and security `=0` bypass) as the
-        # primary add/dedupe/remove commands.
+        # `yarn npm audit --fix` updates vulnerable deps in the lockfile.
         Helpers.run_yarn_command(
           "npm audit --fix --mode update-lockfile",
-          fingerprint: "npm audit --fix --mode update-lockfile",
-          env: env
+          fingerprint: "npm audit --fix --mode update-lockfile"
         )
       end
     end
