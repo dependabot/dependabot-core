@@ -126,7 +126,7 @@ module Dependabot
           return [] if workspace_member_patterns.empty?
 
           dependency_files.select do |file|
-            next false unless file.support_file? && file.name.end_with?("pyproject.toml")
+            next false unless file.name.end_with?("pyproject.toml") && file.name != "pyproject.toml"
 
             workspace_member_file?(file)
           end
