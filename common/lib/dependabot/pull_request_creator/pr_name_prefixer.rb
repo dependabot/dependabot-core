@@ -193,16 +193,24 @@ module Dependabot
       sig { returns(T::Boolean) }
       def capitalise_first_word_from_previous_commits
         if using_angular_commit_messages? || using_eslint_commit_messages?
-          prefixes = ANGULAR_PREFIXES + ESLINT_PREFIXES
-          semantic_msgs = recent_commit_messages.select do |message|
-            prefixes.any? { |pre| message.match?(/#{pre}[:(]/i) }
-          end
+          semantic_subjects = recent_semantic_commit_subjects
 
-          return true if semantic_msgs.all? { |m| m.match?(/:\s+\[?[A-Z]/) }
-          return false if semantic_msgs.all? { |m| m.match?(/:\s+\[?[a-z]/) }
+          return true if semantic_subjects.all? { |s| s.match?(/:\s+\[?[A-Z]/) }
+          return false if semantic_subjects.all? { |s| s.match?(/:\s+\[?[a-z]/) }
         end
 
         !commit_prefix&.match(/\A[a-z]/)
+      end
+
+      # Returns only the subject line of each semantic commit. Bodies and
+      # trailers such as "Co-authored-by: Jane Doe" would otherwise make
+      # lowercase subjects look capitalized.
+      sig { returns(T::Array[String]) }
+      def recent_semantic_commit_subjects
+        prefixes = ANGULAR_PREFIXES + ESLINT_PREFIXES
+        recent_commit_messages
+          .select { |message| prefixes.any? { |pre| message.match?(/#{pre}[:(]/i) } }
+          .map { |message| message.lines.first.to_s }
       end
 
       sig { returns(T.nilable(Symbol)) }
