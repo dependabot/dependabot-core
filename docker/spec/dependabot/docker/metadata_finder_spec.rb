@@ -56,6 +56,161 @@ RSpec.describe Dependabot::Docker::MetadataFinder do
       end
     end
 
+    context "with an OCI source annotation and image registry" do
+      let(:image_registry) { "ghcr.io" }
+      let(:dependency_name) { "open-policy-agent/regal" }
+      let(:image_source) { "https://github.com/chainguard-images/images" }
+
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: "v0.0.1",
+          requirements: [{
+            file: "Dockerfile",
+            requirement: nil,
+            groups: [],
+            source: { registry: image_registry, tag: "v0.0.1" }
+          }],
+          package_manager: "docker"
+        )
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command)
+          .and_return({
+            config: {
+              Labels: {
+                "org.opencontainers.image.source" => image_source
+              }
+            }
+          }.to_json)
+      end
+
+      it "rejects a GitHub source annotation with a different owner" do
+        expect(finder.source_url).to be_nil
+      end
+
+      context "when the image owner matches but has different casing" do
+        let(:image_source) { "https://github.com/OPEN-POLICY-AGENT/regal" }
+
+        it "finds the repository" do
+          expect(finder.source_url).to eq image_source
+        end
+      end
+
+      context "when the registry is not GHCR" do
+        let(:image_registry) { "docker.io" }
+
+        it "keeps a GitHub source annotation with a different owner" do
+          expect(finder.source_url).to eq image_source
+        end
+      end
+
+      context "when the source annotation is not a GitHub URL" do
+        let(:image_source) { "https://gitlab.com/chainguard-images/images" }
+
+        it "keeps the source annotation" do
+          expect(finder.source_url).to eq image_source
+        end
+      end
+
+      context "when the registry is GHCR with port 443" do
+        let(:image_registry) { "ghcr.io:443" }
+
+        it "rejects a GitHub source annotation with a different owner" do
+          expect(finder.source_url).to be_nil
+        end
+
+        context "when the image owner matches" do
+          let(:image_source) { "https://github.com/open-policy-agent/regal" }
+
+          it "finds the repository" do
+            expect(finder.source_url).to eq image_source
+          end
+        end
+      end
+    end
+
+    context "with an OCI GHCR registry path and an owner-less image name" do
+      let(:image_source) { "https://github.com/chainguard-images/charts" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "regal",
+          version: "v0.0.1",
+          requirements: [{
+            file: "Chart.yaml",
+            requirement: nil,
+            groups: [],
+            source: { registry: "oci://ghcr.io/open-policy-agent/charts", tag: "v0.0.1" }
+          }],
+          package_manager: "docker"
+        )
+      end
+
+      before do
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command)
+          .and_return({
+            config: {
+              Labels: {
+                "org.opencontainers.image.source" => image_source
+              }
+            }
+          }.to_json)
+      end
+
+      it "rejects a GitHub source annotation with a different owner" do
+        expect(finder.source_url).to be_nil
+      end
+
+      context "when the source owner matches the registry owner" do
+        let(:image_source) { "https://github.com/open-policy-agent/charts" }
+
+        it "finds the repository" do
+          expect(finder.source_url).to eq image_source
+        end
+      end
+    end
+
+    context "with a GitHub Enterprise source annotation for a GHCR image" do
+      let(:image_source) { "https://ghes.example.com/acme/widget" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "different-owner/image",
+          version: "v0.0.1",
+          requirements: [{
+            file: "Dockerfile",
+            requirement: nil,
+            groups: [],
+            source: { registry: "ghcr.io", tag: "v0.0.1" }
+          }],
+          package_manager: "docker"
+        )
+      end
+
+      before do
+        stub_request(:get, "https://ghes.example.com/status").to_return(
+          status: 200,
+          headers: { "X-GitHub-Request-Id" => "abc123" }
+        )
+
+        allow(Dependabot::SharedHelpers)
+          .to receive(:run_shell_command)
+          .and_return({
+            config: {
+              Labels: {
+                "org.opencontainers.image.source" => image_source
+              }
+            }
+          }.to_json)
+      end
+
+      it "keeps the GitHub Enterprise source" do
+        expect(finder.source_url).to eq image_source
+      end
+    end
+
     context "with a docker image with both tag and sha that has an OCI source annotation" do
       let(:dependency_with_tag_and_sha_source) do
         Dependabot::Dependency.new(
