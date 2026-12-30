@@ -114,6 +114,79 @@ RSpec.describe Dependabot::Swift::Requirement do
     end
   end
 
+  describe "#satisfied_by? with a dotted pre-release boundary" do
+    subject(:satisfied_by?) { requirement.satisfied_by?(Dependabot::Swift::Version.new(version)) }
+
+    let(:requirement) { described_class.requirements_array(">= 1.14.a, < 1.15").first }
+
+    context "with the final release of the lower boundary" do
+      let(:version) { "1.14.0" }
+
+      it { is_expected.to be true }
+    end
+
+    context "with a pre-release of the upper boundary" do
+      let(:version) { "1.15.0-rc.1" }
+
+      it { is_expected.to be true }
+    end
+  end
+
+  describe "#satisfied_by? with literal pre-release requirements" do
+    subject(:satisfied_by?) { requirement.satisfied_by?(Dependabot::Swift::Version.new(version)) }
+
+    let(:requirement) { described_class.requirements_array(">= 1.0.0-alpha, < 2.0.0").first }
+
+    context "with a pre-release below the literal lower boundary" do
+      let(:version) { "1.0.0-0" }
+
+      it { is_expected.to be false }
+    end
+
+    context "with a pre-release below the stable upper boundary" do
+      let(:version) { "2.0.0-rc.1" }
+
+      it { is_expected.to be true }
+    end
+  end
+
+  describe "requirements_array with non-sentinel dotted prereleases" do
+    it "preserves dotted prerelease bounds" do
+      requirement = described_class.requirements_array(">= 1.0.0.alpha, < 1.0.0.rc").first
+
+      expect(requirement.satisfied_by?(Dependabot::Swift::Version.new("1.0.0-beta"))).to be true
+    end
+
+    it "preserves dotted advisory bounds ending at a numeric version" do
+      requirement = described_class.requirements_array(">= 1.14.a, < 1.14.2").first
+
+      expect(requirement.satisfied_by?(Dependabot::Swift::Version.new("1.14.2-rc.1"))).to be true
+    end
+
+    it "rejects malformed dotted prerelease bounds" do
+      expect { described_class.requirements_array(">= 1.14.a.01, < 1.15") }
+        .to raise_error(Dependabot::BadRequirementError)
+    end
+  end
+
+  describe "#satisfied_by? with a legacy dotted pre-release lower bound" do
+    subject(:satisfied_by?) { requirement.satisfied_by?(Dependabot::Swift::Version.new(version)) }
+
+    context "with an inclusive numeric upper boundary" do
+      let(:requirement) { described_class.requirements_array(">= 1.14.a, <= 1.14.2").first }
+      let(:version) { "1.14.2" }
+
+      it { is_expected.to be true }
+    end
+
+    context "with an exclusive numeric lower boundary" do
+      let(:requirement) { described_class.requirements_array(">= 1.14.a, > 1.14.2").first }
+      let(:version) { "1.14.2" }
+
+      it { is_expected.to be false }
+    end
+  end
+
   describe "#satisfied_by? with a pessimistic '~>' constraint" do
     subject(:satisfied_by?) { requirement.satisfied_by?(Dependabot::Swift::Version.new(version)) }
 
