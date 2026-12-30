@@ -11,6 +11,7 @@ require "dependabot/shared_helpers"
 require "dependabot/dependency_file"
 require "dependabot/maven/distributions"
 require "dependabot/maven/file_parser/wrapper_mojo"
+require "dependabot/maven/file_parser/repositories_finder"
 require "dependabot/maven/file_updater"
 require "dependabot/maven/native_helpers"
 
@@ -223,6 +224,9 @@ module Dependabot
             env: build_env,
             distribution_type: distribution_type,
             registry_base: resolved_registry_base,
+            replacement_registry: FileParser::RepositoriesFinder.new(
+              pom_fetcher: nil, credentials: @credentials
+            ).replaces_base_url&.strip&.chomp("/"),
             extra_args: extra_args,
             cwd: wrapper_dir
           )
@@ -289,8 +293,8 @@ module Dependabot
         end
 
         # Builds the environment hash passed to the native wrapper command.
-        # Sets only the proxy host. Registry routing is handled by the native
-        # helper's generated settings mirror (see `resolved_registry_base`), and
+        # Sets only the proxy host. Registry routing is handled by an active
+        # Maven settings profile (see `resolved_registry_base`), and
         # registry auth is injected by Dependabot's proxy, so no username/password
         # is set here (core never receives them).
         sig { returns(T::Hash[String, String]) }
@@ -313,9 +317,10 @@ module Dependabot
         # The registry that actually served the release we're updating to. `source_url` on the
         # resolved requirement is `release.url` from version resolution
         # (base_version_finder: `{ version: release.version, source_url: release.url }`), so it is
-        # the one place `mvn` is guaranteed to find this version. The native regeneration mirrors
-        # plugin/distribution resolution there instead of falling back to Central and hanging behind
-        # a no-egress registry. Nil only when no version resolved, leaving the Central default.
+        # the one place `mvn` is guaranteed to find this version. It is added to an active Maven
+        # settings profile so every reactor model and core extension can use it without rewriting
+        # project files. Nil only when no version resolved, leaving Maven's configured repositories
+        # unchanged.
         #
         # A trailing slash is stripped so Maven appends the artifact path to a canonical base
         # (`base/org/...`, not `base//org/...`) and registries don't 301-redirect every request.
