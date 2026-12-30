@@ -518,6 +518,38 @@ RSpec.describe Dependabot::Composer::UpdateChecker::LatestVersionFinder do
     it { is_expected.to eq(Gem::Version.new("1.12.0")) }
   end
 
+  context "when security fixes are published as patch versions" do
+    let(:dependency_name) { "magento/community-edition" }
+    let(:dependency_version) { "2.4.4" }
+    let(:requirements) do
+      [{ file: "composer.json", requirement: "~2.4.4", groups: [], source: nil }]
+    end
+    let(:packagist_response) do
+      versions = %w(2.4.5-beta1 2.4.4-p10 2.4.4-p9 2.4.4-p1 2.4.4)
+      JSON.dump(packages: { dependency_name => versions.map { |version| { version: version } } })
+    end
+    let(:security_advisories) do
+      [
+        Dependabot::SecurityAdvisory.new(
+          dependency_name: dependency_name,
+          package_manager: "composer",
+          vulnerable_versions: [Dependabot::Composer::Requirement.new(">= 2.4.4, < 2.4.4-p10")]
+        )
+      ]
+    end
+
+    it "treats the unpatched release as vulnerable" do
+      version = Dependabot::Composer::Version.new(dependency_version)
+
+      expect(security_advisories.first.vulnerable?(version)).to be(true)
+    end
+
+    it "offers the patch version and skips the pre-release" do
+      expect(finder.latest_version.to_s).to eq("2.4.4-p10")
+      expect(finder.lowest_security_fix_version.to_s).to eq("2.4.4-p10")
+    end
+  end
+
   context "when the response status is 200 && the body is an empty array" do
     let(:url) { "https://example.com/packages.json" }
     let(:response) { instance_double(Excon::Response, status: 200, body: "[]") }

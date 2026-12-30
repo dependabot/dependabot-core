@@ -286,8 +286,7 @@ module Dependabot
 
         sig { params(old_version: Dependabot::Version, version_to_be_permitted: Dependabot::Version).returns(String) }
         def update_greatest_version(old_version, version_to_be_permitted)
-          version = version_class.new(old_version)
-          version = version.release if version.prerelease?
+          version = version_class.new(old_version).release
 
           index_to_update =
             version.segments.map.with_index { |seg, i| seg.to_i.zero? ? 0 : i }.max || 0
