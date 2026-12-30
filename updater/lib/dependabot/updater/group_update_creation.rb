@@ -620,7 +620,7 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: job.experiments
+          options: version_checker_options(job, dependency)
         )
       end
 

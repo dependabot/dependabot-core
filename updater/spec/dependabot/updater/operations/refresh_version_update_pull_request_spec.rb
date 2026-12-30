@@ -4,6 +4,7 @@
 require "spec_helper"
 require "support/dummy_pkg_helpers"
 require "support/dependency_file_helpers"
+require "support/multiple_locked_versions_context"
 
 require "dependabot/dependency_change"
 require "dependabot/dependency_snapshot"
@@ -143,6 +144,24 @@ RSpec.describe Dependabot::Updater::Operations::RefreshVersionUpdatePullRequest 
       .to receive(:create_from)
       .and_return(stub_dependency_change)
     allow(dependency_snapshot).to receive(:ecosystem).and_return(ecosystem)
+  end
+
+  describe "#perform with a Cargo dependency locked at multiple versions" do
+    include_context "with a Cargo dependency locked at multiple versions"
+
+    let(:dependency_snapshot) do
+      instance_double(Dependabot::DependencySnapshot, dependency_files: dependency_files, notices: [])
+    end
+
+    it "refreshes with the ignore ranges for each locked version" do
+      allow(dependency_snapshot).to receive(:job_dependencies).and_return([dependency])
+      allow(job).to receive(:dependencies).and_return(["syn"])
+      allow(stub_update_checker).to receive(:up_to_date?).and_return(true)
+      perform
+      expect(stub_update_checker_class).to have_received(:new).with(
+        hash_including(options: hash_including(cargo_ignored_versions_by_locked_version: patch_ranges))
+      )
+    end
   end
 
   describe "#perform" do

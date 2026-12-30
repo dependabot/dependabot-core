@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "support/multiple_locked_versions_context"
 require "dependabot/updater/group_update_creation"
 require "dependabot/dependency_snapshot"
 require "dependabot/updater/error_handler"
@@ -1264,6 +1265,39 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     it "classifies the actionable locked line instead of the collapsed dependency" do
       expect(test_instance.compile_updates_for(dependency, dependency_files, group))
         .to eq([updated_dependency])
+    end
+  end
+
+  describe "#compile_updates_for with ignore rules for a Cargo dependency locked at multiple versions" do
+    include_context "with a Cargo dependency locked at multiple versions"
+
+    let(:job) { Dependabot::Job.new_update_job(job_id: "1", job_definition: job_definition) }
+    let(:dependencies) { [dependency] }
+    let(:group) { Dependabot::DependencyGroup.new(name: "all", rules: { "patterns" => ["*"] }) }
+    let(:checker_class) { class_double(Dependabot::UpdateCheckers::Base, new: checker) }
+
+    before do
+      allow(Dependabot::UpdateCheckers).to receive(:for_package_manager).with("cargo").and_return(checker_class)
+      allow(checker).to receive_messages(latest_version: "3.0.10", up_to_date?: true)
+    end
+
+    it "passes the ignore ranges for each locked version to the grouped checker" do
+      test_instance.compile_updates_for(dependency, dependency_files, group)
+      expect(checker_class).to have_received(:new).with(
+        hash_including(options: hash_including(cargo_ignored_versions_by_locked_version: patch_ranges))
+      )
+    end
+
+    context "with a security-only job" do
+      let(:update_rules) { super().merge("security-updates-only" => true, "dependencies" => ["syn"]) }
+
+      it "does not restrict security fixes by version update type" do
+        allow(checker).to receive_messages(lowest_security_fix_version: "3.0.10", vulnerable?: false)
+        test_instance.compile_updates_for(dependency, dependency_files, group)
+        expect(checker_class).to have_received(:new).with(
+          hash_including(ignored_versions: [], options: job.experiments)
+        )
+      end
     end
   end
 

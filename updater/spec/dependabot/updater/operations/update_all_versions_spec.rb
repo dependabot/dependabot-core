@@ -4,6 +4,7 @@
 require "spec_helper"
 require "support/dummy_pkg_helpers"
 require "support/dependency_file_helpers"
+require "support/multiple_locked_versions_context"
 
 require "dependabot/dependency_change"
 require "dependabot/dependency_snapshot"
@@ -515,6 +516,53 @@ RSpec.describe Dependabot::Updater::Operations::UpdateAllVersions do
           expect(update_all_versions).not_to receive(:create_pull_request)
           update_all_versions.send(:check_and_create_pull_request, dependency)
         end
+      end
+    end
+  end
+
+  describe "#perform with a Cargo dependency locked at multiple versions" do
+    include_context "with a Cargo dependency locked at multiple versions"
+
+    let(:dependency_snapshot) { instance_double(Dependabot::DependencySnapshot, dependency_files: dependency_files) }
+
+    before do
+      allow(dependency_snapshot).to receive_messages(
+        dependencies: [dependency], allowed_dependencies: [dependency], ungrouped_dependencies: [dependency]
+      )
+      allow(stub_update_checker).to receive(:up_to_date?).and_return(true)
+    end
+
+    it "passes per-version ignore ranges alongside the existing experiments" do
+      perform
+      expect(stub_update_checker_class).to have_received(:new).with(
+        hash_including(options: job.experiments.merge(cargo_ignored_versions_by_locked_version: patch_ranges))
+      )
+    end
+
+    context "when an explicit ignore applies equally to every locked version" do
+      let(:update_rules) do
+        { "ignore-conditions" => [{ "dependency-name" => "*", "version-requirement" => "= 3.0.10" }] }
+      end
+
+      it "passes the shared ignore without per-version options" do
+        perform
+        expect(stub_update_checker_class).to have_received(:new).with(
+          hash_including(ignored_versions: ["= 3.0.10"], options: job.experiments)
+        )
+      end
+    end
+
+    context "when only major and minor updates are allowed" do
+      let(:update_rules) do
+        types = %w(version-update:semver-major version-update:semver-minor)
+        { "allowed-updates" => [{ "dependency-name" => "*", "update-types" => types }] }
+      end
+
+      it "excludes patch updates relative to each locked version" do
+        perform
+        expect(stub_update_checker_class).to have_received(:new).with(
+          hash_including(options: hash_including(cargo_ignored_versions_by_locked_version: patch_ranges))
+        )
       end
     end
   end

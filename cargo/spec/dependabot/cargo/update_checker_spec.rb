@@ -51,6 +51,7 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
   let(:security_advisories) { [] }
   let(:raise_on_ignored) { false }
   let(:ignored_versions) { [] }
+  let(:options) { {} }
   let(:update_cooldown) { nil }
   let(:checker) do
     described_class.new(
@@ -58,6 +59,7 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
       dependency_files: dependency_files,
       credentials: credentials,
       ignored_versions: ignored_versions,
+      options: options,
       raise_on_ignored: raise_on_ignored,
       security_advisories: security_advisories,
       requirements_update_strategy: requirements_update_strategy,
@@ -832,6 +834,147 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
             expect(updated_dependencies.map { |candidate| [candidate.previous_version, candidate.version] })
               .to eq([["0.2.16", "0.2.17"], ["0.4.2", "0.4.3"]])
           end
+        end
+      end
+    end
+  end
+
+  context "with different ignore ranges for each locked version" do
+    let(:dependency_name) { "getrandom" }
+    let(:manifest_fixture_name) { "multiple_locked_versions" }
+    let(:lockfile_fixture_name) { "multiple_locked_versions" }
+    let(:dependency) do
+      Dependabot::Cargo::FileParser.new(dependency_files: dependency_files, source: nil)
+                                   .parse.find { |candidate| candidate.name == dependency_name }
+    end
+    let(:raise_on_ignored) { true }
+    let(:ignored_versions) { ranges.fetch("0.2.17") }
+    let(:options) { { cargo_ignored_versions_by_locked_version: ranges } }
+    let(:ranges) do
+      {
+        "0.2.17" => Dependabot::Cargo::Version.new("0.2.17").ignored_patch_versions,
+        "0.4.2" => Dependabot::Cargo::Version.new("0.4.2").ignored_patch_versions
+      }
+    end
+    let(:versions) { %w(0.2.17 0.4.2 0.4.3) }
+    let(:crates_response) do
+      releases = versions.map do |num|
+        { num:, yanked: false, created_at: num == "0.4.3" ? nil : "2024-01-01T00:00:00Z" }
+      end
+      { versions: releases }.to_json
+    end
+    let(:resolved) { { "0.2.17" => "0.2.17", "0.4.2" => "0.4.3" } }
+
+    before do
+      allow(Dependabot::Cargo::UpdateChecker::VersionResolver).to receive(:new) do |dependency:, **|
+        instance_double(
+          Dependabot::Cargo::UpdateChecker::VersionResolver,
+          latest_resolvable_version: Dependabot::Cargo::Version.new(resolved.fetch(dependency.version))
+        )
+      end
+    end
+
+    it "reports an ignored patch for the newer locked version during preflight" do
+      expect { checker.latest_version }.to raise_error(Dependabot::AllVersionsIgnored)
+    end
+
+    context "when the dependency is locked at multiple stable major versions" do
+      let(:dependency_name) { "syn" }
+      let(:versions) { %w(1.0.109 2.0.119 2.1.0 3.0.9 3.0.10) }
+      let(:resolved) { { "1.0.109" => "1.0.109", "2.0.119" => "2.1.0", "3.0.9" => "3.0.10" } }
+      let(:ignored_versions) { ranges.fetch("1.0.109") }
+      let(:ranges) do
+        resolved.keys.to_h { |version| [version, Dependabot::Cargo::Version.new(version).ignored_patch_versions] }
+      end
+      let(:dependency) do
+        attributes = { name: dependency_name, requirements: [], package_manager: "cargo" }
+        source = "registry+https://github.com/rust-lang/crates.io-index"
+        locked = resolved.keys.map do |version|
+          Dependabot::Dependency.new(**attributes, version: version, metadata: { cargo_package_source: source })
+        end
+        Dependabot::Dependency.new(**attributes, version: "1.0.109", metadata: { all_versions: locked })
+      end
+
+      it "proposes the permitted minor update but ignores the patch update" do
+        expect(checker.updated_dependencies(requirements_to_unlock: :own))
+          .to contain_exactly(having_attributes(previous_version: "2.0.119", version: "2.1.0"))
+      end
+    end
+
+    context "when a permitted breaking release hides an ignored compatible patch" do
+      let(:versions) { super() + %w(0.2.18 0.5.0) }
+      let(:resolved) { { "0.2.17" => "0.2.18", "0.4.2" => "0.5.0" } }
+
+      it "only proposes the permitted update" do
+        expect(checker).not_to be_up_to_date
+        expect(checker.updated_dependencies(requirements_to_unlock: :own))
+          .to contain_exactly(having_attributes(previous_version: "0.4.2", version: "0.5.0"))
+      end
+
+      it "resolves each locked version only once per unlock mode" do
+        checker.latest_version
+        expect(checker).not_to be_up_to_date
+        %i(own none).each do |mode|
+          expect(checker.can_update?(requirements_to_unlock: mode)).to be(true)
+          expect(checker.updated_dependencies(requirements_to_unlock: mode).map(&:version)).to eq(["0.5.0"])
+        end
+
+        resolved.each_key do |version|
+          expect(Dependabot::Cargo::UpdateChecker::VersionResolver).to have_received(:new)
+            .with(hash_including(dependency: having_attributes(version: version))).twice
+        end
+      end
+
+      context "when both locked versions resolve to ignored patches" do
+        let(:resolved) { { "0.2.17" => "0.2.18", "0.4.2" => "0.4.3" } }
+
+        it "reports ignored updates during preflight despite the unreachable major" do
+          expect { checker.latest_version }.to raise_error(Dependabot::AllVersionsIgnored)
+        end
+
+        context "when ignored updates should not raise" do
+          let(:raise_on_ignored) { false }
+
+          it "does not propose either patch" do
+            expect(checker).to be_up_to_date
+            expect(checker.updated_dependencies(requirements_to_unlock: :own)).to be_empty
+          end
+        end
+      end
+
+      context "when only the older locked version has a permitted update" do
+        let(:resolved) { { "0.2.17" => "0.5.0", "0.4.2" => "0.4.3" } }
+
+        it "keeps the permitted update after preflight" do
+          expect(checker.latest_version.to_s).to eq("0.5.0")
+          expect(checker.updated_dependencies(requirements_to_unlock: :own))
+            .to contain_exactly(having_attributes(previous_version: "0.2.17", version: "0.5.0"))
+        end
+      end
+    end
+
+    context "when breaking updates are ignored" do
+      let(:ranges) do
+        super().keys.to_h { |version| [version, Dependabot::Cargo::Version.new(version).ignored_major_versions] }
+      end
+      let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 3) }
+
+      it "keeps the patch for the newer locked version and flags its missing release date" do
+        expect(checker.latest_version.to_s).to eq("0.4.3")
+        expect(checker.updated_dependencies(requirements_to_unlock: :none))
+          .to contain_exactly(having_attributes(previous_version: "0.4.2", version: "0.4.3"))
+        expect(Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(dependency)).to be(true)
+      end
+
+      context "when all locked versions have release dates" do
+        let(:versions) { %w(0.2.17 0.4.2 0.4.4) }
+        let(:resolved) { super().merge("0.4.2" => "0.4.4") }
+
+        it "clears a stale cooldown warning on the aggregate dependency" do
+          dependency.metadata[Dependabot::UpdateCheckers::CooldownCalculation::DATE_UNAVAILABLE_METADATA_KEY] = true
+
+          expect(checker.latest_version.to_s).to eq("0.4.4")
+          expect(Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(dependency)).to be(false)
         end
       end
     end

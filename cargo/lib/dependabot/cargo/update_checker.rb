@@ -7,6 +7,7 @@ require "dependabot/git_commit_checker"
 require "dependabot/requirements_update_strategy"
 require "dependabot/update_checkers"
 require "dependabot/update_checkers/base"
+require "dependabot/update_checkers/cooldown_calculation"
 
 module Dependabot
   module Cargo
@@ -63,7 +64,9 @@ module Dependabot
         raise Dependabot::AllVersionsIgnored if multiple_locked_versions? && only_ignored_updates_remaining?
 
         @latest_version = T.let(
-          if git_dependency?
+          if multiple_locked_versions? && locked_version_ignores.any?
+            latest_version_across_locked_lines
+          elsif git_dependency?
             latest_version_for_git_dependency
           elsif git_subdependency?
             # TODO: Dependabot can't update git sub-dependencies yet, because
@@ -299,7 +302,30 @@ module Dependabot
       end
 
       sig { params(unlock_requirement: T::Boolean).returns(T.nilable(T.any(String, Gem::Version))) }
-      def fetch_latest_resolvable_version(unlock_requirement:)
+      def resolve_version(unlock_requirement:)
+        # Raising AllVersionsIgnored bypasses the caller's version cache,
+        # so cache ignored resolutions separately to avoid rerunning Cargo.
+        raise Dependabot::AllVersionsIgnored if @ignored_unlock_modes&.include?(unlock_requirement)
+
+        resolver = version_resolver(unlock_requirement: unlock_requirement)
+        result = resolver.latest_resolvable_version
+        return result unless result.is_a?(Gem::Version)
+
+        # The aggregate dependency shares the lowest locked version's number.
+        return result unless locked_version_ignores.key?(dependency.version)
+        return result if dependency.metadata.key?(:all_versions)
+
+        # Cargo's newest compatible release may be ignored even when the registry's latest release is permitted.
+        return result unless result > current_version && ignored_version?(result)
+        return current_version unless raise_on_ignored
+
+        @ignored_unlock_modes ||= T.let(Set.new, T.nilable(T::Set[T::Boolean]))
+        @ignored_unlock_modes.add(unlock_requirement)
+        raise Dependabot::AllVersionsIgnored
+      end
+
+      sig { params(unlock_requirement: T::Boolean).returns(VersionResolver) }
+      def version_resolver(unlock_requirement:)
         prepared_files = FilePreparer.new(
           dependency_files: dependency_files,
           dependency: dependency,
@@ -307,12 +333,17 @@ module Dependabot
           latest_allowable_version: latest_version
         ).prepared_dependency_files
 
-        result = VersionResolver.new(
+        VersionResolver.new(
           dependency: dependency,
           prepared_dependency_files: prepared_files,
           original_dependency_files: dependency_files,
           credentials: credentials
-        ).latest_resolvable_version
+        )
+      end
+
+      sig { params(unlock_requirement: T::Boolean).returns(T.nilable(T.any(String, Gem::Version))) }
+      def fetch_latest_resolvable_version(unlock_requirement:)
+        result = resolve_version(unlock_requirement: unlock_requirement)
 
         # If the resolver returns a version higher than latest_version, cap it at latest_version
         # This handles cases where the resolver might pick prereleases or incorrect versions
@@ -443,7 +474,7 @@ module Dependabot
               dependency_files: dependency_files,
               repo_contents_path: repo_contents_path,
               credentials: credentials,
-              ignored_versions: ignored_versions,
+              ignored_versions: locked_version_ignores.fetch(locked_dependency.version, ignored_versions),
               security_advisories: security_advisories,
               raise_on_ignored: raise_on_ignored,
               requirements_update_strategy: requirements_update_strategy,
@@ -454,6 +485,46 @@ module Dependabot
           end,
           T.nilable(T::Array[Dependabot::Cargo::UpdateChecker])
         )
+      end
+
+      # The updater supplies per-version ignore ranges only when they differ
+      # between locked versions. Otherwise, all versions share ignored_versions.
+      sig { returns(T::Hash[T.nilable(String), T::Array[String]]) }
+      def locked_version_ignores
+        T.cast(
+          options.fetch(:cargo_ignored_versions_by_locked_version, {}),
+          T::Hash[T.nilable(String), T::Array[String]]
+        )
+      end
+
+      sig { params(version: Gem::Version).returns(T::Boolean) }
+      def ignored_version?(version)
+        ignore_requirements.any? { |requirement| requirement.satisfied_by?(version) }
+      end
+
+      # Ignore ranges are relative to each locked version, so the lowest
+      # version's ranges may exclude valid updates to newer locked versions.
+      sig { returns(T.nilable(Gem::Version)) }
+      def latest_version_across_locked_lines
+        versions, = locked_version_results(nil, &:latest_version)
+        propagate_locked_version_cooldown
+        versions.grep(Gem::Version).max
+      end
+
+      # The updater inspects the aggregate dependency for cooldown warnings,
+      # but release dates are checked on each locked version independently.
+      sig { void }
+      def propagate_locked_version_cooldown
+        key = Dependabot::UpdateCheckers::CooldownCalculation::DATE_UNAVAILABLE_METADATA_KEY
+        missing_date = locked_version_checkers.any? do |checker|
+          Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(checker.dependency)
+        end
+
+        if missing_date
+          dependency.metadata[key] = true
+        else
+          dependency.metadata.delete(key)
+        end
       end
 
       # The operations layer only rescues AllVersionsIgnored around its
