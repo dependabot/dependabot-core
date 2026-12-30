@@ -2196,6 +2196,22 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
         end
       end
 
+      context "when pnpm-workspace.yaml has no content" do
+        let(:files) do
+          project_dependency_files("pnpm/catalogs_all_examples").map do |file|
+            next file unless file.name == "pnpm-workspace.yaml"
+
+            file.content = "# no workspace configuration\n"
+            file
+          end
+        end
+
+        it "parses without catalog dependencies" do
+          expect(dependencies.none? { |dep| dep.requirements.any? { |r| r[:file] == "pnpm-workspace.yaml" } })
+            .to be(true)
+        end
+      end
+
       context "when a catalogued dependency also resolves to an older transitive version" do
         subject(:globals) { top_level_dependencies.find { |dep| dep.name == "globals" } }
 
