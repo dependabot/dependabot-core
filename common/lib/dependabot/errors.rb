@@ -469,6 +469,7 @@ module Dependabot
         Regexp.escape(Utils::BUMP_TMP_DIR_PATH) + "\\/" +
         Regexp.escape(Utils::BUMP_TMP_FILE_PREFIX) + "[a-zA-Z0-9-]*"
 
+      message = message.scrub unless message.valid_encoding?
       message = message.gsub(/#{path_regex}/, "dependabot_tmp_dir").strip
       filter_sensitive_data(message)
     end

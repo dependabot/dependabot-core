@@ -71,6 +71,14 @@ RSpec.describe Dependabot::DependabotError do
       it { is_expected.to eq("git://github.com error") }
     end
 
+    context "with invalid UTF-8 bytes" do
+      let(:message) { "unexpected token \xFF in file".dup.force_encoding(Encoding::UTF_8) }
+
+      it "scrubs the invalid bytes instead of raising" do
+        expect(error_message).to eq("unexpected token \uFFFD in file")
+      end
+    end
+
     context "with multiple uri's include @ in their fragment, but no auth" do
       let(:message) do
         <<~MESSAGE.strip
