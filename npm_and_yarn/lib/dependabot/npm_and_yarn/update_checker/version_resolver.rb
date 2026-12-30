@@ -234,6 +234,9 @@ module Dependabot
             previous_version: latest_resolvable_previous_version(latest_allowable_version)
           }
           newly_broken_peer_reqs_on_dep.each do |peer_req|
+            # A group update changes another member only when it processes that member
+            return nil if dependency_group
+
             dep_name = peer_req.requiring_dep_name
             dep = top_level_dependencies.find { |d| d.name == dep_name }
 
@@ -674,23 +677,14 @@ module Dependabot
         end
 
         sig { returns(T::Array[PeerDependencyConflict]) }
-        def relevant_unmet_peer_dependencies # rubocop:disable Metrics/PerceivedComplexity
+        def relevant_unmet_peer_dependencies
           relevant_unmet_peer_dependencies =
             peer_dependency_errors.select do |dep|
               dep.requirement_name == dependency.name ||
                 dep.requiring_dep_name == dependency.name
             end
 
-          unless dependency_group.nil?
-            # Ignore unmet peer dependencies that are in the dependency group because
-            # the update is also updating those dependencies.
-            relevant_unmet_peer_dependencies.reject! do |dep|
-              dependency_group&.dependencies&.any? do |group_dep|
-                dep.requirement_name == group_dep.name ||
-                  dep.requiring_dep_name == group_dep.name
-              end
-            end
-          end
+          relevant_unmet_peer_dependencies.reject! { |conflict| met_by_group_update?(conflict) }
 
           return [] if relevant_unmet_peer_dependencies.empty?
 
@@ -700,7 +694,6 @@ module Dependabot
           end
         end
 
-        # rubocop:disable Metrics/PerceivedComplexity
         sig { returns(T::Array[T.any(String, Gem::Version)]) }
         def satisfying_versions
           maximum_version = version_class.new(latest_allowable_version.to_s)
@@ -712,27 +705,146 @@ module Dependabot
               next false unless satisfies_peer_reqs_on_dep?(version)
               next true if version == version_for_dependency(dependency)
 
-              peer_requirements = Dependabot::Package::NpmRegistryPackage.peer_dependencies(
-                details: release.details,
-                package_name: dependency.name,
-                version: version.to_s
-              )
-              peer_requirements.all? do |dep, req|
-                dep = top_level_dependencies.find { |d| d.name == dep }
-                next false unless dep
-                next git_dependency?(dep) if req.include?("/")
-
-                reqs = requirement_class.requirements_array(req)
-                next false unless version_for_dependency(dep)
-
-                reqs.any? { |r| r.satisfied_by?(version_for_dependency(dep)) }
-              rescue Gem::Requirement::BadRequirementError
-                false
+              peer_requirements_of(dependency, release).all? do |name, requirement|
+                dep = top_level_dependencies.find { |d| d.name == name }
+                !dep.nil? && meets_peer_requirement?(dep, requirement)
               end
             end.map(&:version)
         end
 
-        # rubocop:enable Metrics/PerceivedComplexity
+        # A group update also moves the members that it did not process yet. A conflict with one of them goes away
+        # only when the group update moves that member to a version that meets the peer requirement. A planned release
+        # of a member accepts the new version of `dependency`.
+        sig { params(conflict: PeerDependencyConflict).returns(T::Boolean) }
+        def met_by_group_update?(conflict)
+          return false unless dependency_group
+
+          requires_dependency = conflict.requirement_name == dependency.name
+          member_name = requires_dependency ? conflict.requiring_dep_name : conflict.requirement_name
+          member = top_level_dependencies.find { |dep| dep.name == member_name }
+          return false unless member && planned_release(member)
+
+          # The requirements come from the registry, because a Yarn Berry error does not give the requirement. npm
+          # shows only the first conflict, so all peer requirements of the new version must be met.
+          release = new_version_release
+          return false unless release
+
+          requirements = peer_requirements_of(dependency, release)
+          (requires_dependency || requirements.key?(member_name)) && peer_requirements_met?(requirements)
+        end
+
+        sig { returns(T.nilable(Dependabot::Package::PackageRelease)) }
+        def new_version_release
+          @new_version_release ||= T.let(
+            latest_version_finder(dependency).possible_previous_releases.find do |candidate|
+              candidate.version.to_s == latest_allowable_version.to_s
+            end,
+            T.nilable(Dependabot::Package::PackageRelease)
+          )
+        end
+
+        # Whether the peer requirements are met after the group update, with `dependency` at its new version. A peer
+        # that is not a top-level dependency counts as met.
+        sig { params(requirements: T::Hash[String, String]).returns(T::Boolean) }
+        def peer_requirements_met?(requirements)
+          requirements.all? do |name, requirement|
+            next peer_requirement_satisfied?(requirement, latest_allowable_version) if name == dependency.name
+
+            dep = top_level_dependencies.find { |d| d.name == name }
+            dep.nil? || meets_peer_requirement?(dep, requirement)
+          end
+        end
+
+        # A peer requirement is met by the current version of `dep`, or by the version that the group update gives it
+        sig { params(dep: Dependabot::Dependency, requirement: String).returns(T::Boolean) }
+        def meets_peer_requirement?(dep, requirement)
+          return git_dependency?(dep) if requirement.include?("/")
+
+          peer_requirement_satisfied?(requirement, version_for_dependency(dep)) ||
+            peer_requirement_satisfied?(requirement, planned_release(dep)&.version)
+        end
+
+        sig { params(requirement: String, version: T.nilable(T.any(String, Gem::Version))).returns(T::Boolean) }
+        def peer_requirement_satisfied?(requirement, version)
+          return false unless version
+
+          candidate = version_class.new(version.to_s)
+          requirement_class.requirements_array(requirement).any? { |r| r.satisfied_by?(candidate) }
+        rescue Gem::Requirement::BadRequirementError
+          false
+        end
+
+        sig do
+          params(dep: Dependabot::Dependency, release: Dependabot::Package::PackageRelease)
+            .returns(T::Hash[String, String])
+        end
+        def peer_requirements_of(dep, release)
+          Dependabot::Package::NpmRegistryPackage.peer_dependencies(
+            details: release.details,
+            package_name: dep.name,
+            version: release.version.to_s
+          )
+        end
+
+        # The release to which the group update moves a member that it did not process yet. It is nil when the group
+        # update does not change `dep`.
+        sig { params(dep: Dependabot::Dependency).returns(T.nilable(Dependabot::Package::PackageRelease)) }
+        def planned_release(dep)
+          group = dependency_group
+          return unless group
+
+          ignored_versions = group.pending_members[dep.name]
+          return unless ignored_versions
+
+          planned_releases = @planned_releases ||= T.let(
+            {}, T.nilable(T::Hash[String, T.nilable(Dependabot::Package::PackageRelease)])
+          )
+          return planned_releases[dep.name] if planned_releases.key?(dep.name)
+
+          # In a cycle of peer requirements, the member that is already in progress stays at its current version
+          planned_releases[dep.name] = nil
+          planned_releases[dep.name] = find_planned_release(dep, ignored_versions)
+        end
+
+        sig do
+          params(dep: Dependabot::Dependency, ignored_versions: T::Array[String])
+            .returns(T.nilable(Dependabot::Package::PackageRelease))
+        end
+        def find_planned_release(dep, ignored_versions)
+          finder = PackageLatestVersionFinder.new(
+            dependency: dep,
+            dependency_files: dependency_files,
+            credentials: credentials,
+            ignored_versions: ignored_versions,
+            security_advisories: [],
+            security_updates_only: @security_updates_only,
+            cooldown_options: update_cooldown
+          )
+          version = finder.latest_version_from_registry
+          return unless version && group_moves_to?(dep, version)
+
+          # The checker of `dep` does not use a release that has a peer requirement that stays unmet
+          release = finder.possible_previous_releases.find { |candidate| candidate.version == version }
+          release if release && peer_requirements_met?(peer_requirements_of(dep, release))
+        end
+
+        # Applies the "update-types" rule of Dependabot::Updater::SemverGroupingRules, which this gem cannot load
+        sig { params(dep: Dependabot::Dependency, new_version: Gem::Version).returns(T::Boolean) }
+        def group_moves_to?(dep, new_version)
+          current = version_for_dependency(dep)
+          return false unless current && new_version > version_class.new(current.to_s)
+
+          update_types = dependency_group&.update_types
+          return true unless update_types
+
+          # Like that rule, use the locked version, and do not move a member that has no locked version
+          locked = dep.version
+          return false unless locked && version_class.correct?(locked)
+
+          locked_version = version_class.new(locked)
+          index = (0..2).find { |i| (new_version.segments[i] || 0) != (locked_version.segments[i] || 0) }
+          !index.nil? && update_types.include?(%w(major minor patch).fetch(index))
+        end
 
         sig { params(version: T.nilable(T.any(String, Gem::Version))).returns(T::Boolean) }
         def satisfies_peer_reqs_on_dep?(version)

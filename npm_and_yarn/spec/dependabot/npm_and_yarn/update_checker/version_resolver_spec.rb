@@ -89,6 +89,246 @@ RSpec.describe Dependabot::NpmAndYarn::UpdateChecker::VersionResolver do
     Dependabot::Experiments.reset!
   end
 
+  describe "#latest_resolvable_version in a group update" do
+    subject(:resolved_version) { resolver.latest_resolvable_version }
+
+    let(:project_name) { "npm8/peer_dependency" }
+    let(:latest_allowable_version) { Gem::Version.new("15.6.2") }
+    let(:dependency) { group_member("react-dom") }
+    let(:update_types) { nil }
+    let(:pending_members) { {} }
+    let(:group) do
+      rules = { "patterns" => ["*"], "update-types" => update_types }.compact
+      Dependabot::DependencyGroup.new(name: "group", rules: rules).tap do |dependency_group|
+        dependency_group.dependencies.push(group_member("react"), group_member("react-dom"))
+        dependency_group.pending_members = pending_members
+      end
+    end
+    let(:react_dom_registry_response) do
+      registry_response(
+        "15.2.0" => { "react" => "^15.2.0" },
+        "15.5.0" => { "react" => "^15.2.0" },
+        "15.6.2" => { "react" => "^16.0.0" }
+      )
+    end
+    let(:react_registry_response) { registry_response("15.2.0" => {}, "16.3.1" => {}) }
+    let(:npm_conflict) do
+      "npm ERR! Could not resolve dependency:\nnpm ERR! peer react@\"^16.0.0\" from react-dom@15.6.2"
+    end
+
+    def group_member(name)
+      Dependabot::Dependency.new(
+        name: name,
+        version: "15.2.0",
+        package_manager: "npm_and_yarn",
+        requirements: [{ file: "package.json", requirement: "^15.2.0", groups: ["dependencies"], source: nil }]
+      )
+    end
+
+    def registry_response(peers_by_version)
+      {
+        "versions" => peers_by_version.transform_values { |peers| { "peerDependencies" => peers } },
+        "dist-tags" => { "latest" => peers_by_version.keys.last }
+      }.to_json
+    end
+
+    def project_files_with_lodash
+      project_dependency_files(project_name).each do |file|
+        next unless file.name == "package.json"
+
+        file.content = file.content.sub('"react": "^15.2.0",', '"react": "^15.2.0", "lodash": "1.3.1",')
+      end
+    end
+
+    before do
+      stub_request(:head, %r{\Ahttps://registry\.npmjs\.org/react}).to_return(status: 200)
+      allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_npm_command) do |command, **|
+        next "" unless command.include?("@#{latest_allowable_version}")
+
+        raise Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: npm_conflict, error_context: {})
+      end
+    end
+
+    it "uses the newest version whose peer requirements are met when the group does not update the peer" do
+      expect(resolved_version).to eq(Gem::Version.new("15.5.0"))
+    end
+
+    context "when the group will also update the peer" do
+      let(:pending_members) { { "react" => [] } }
+
+      it "keeps the newest version" do
+        expect(resolved_version).to eq(latest_allowable_version)
+      end
+
+      context "when the project also depends on lodash 1.3.1" do
+        let(:dependency_files) { project_files_with_lodash }
+
+        context "when the new version needs a newer lodash" do
+          let(:react_dom_registry_response) do
+            registry_response(
+              "15.2.0" => { "react" => "^15.2.0" },
+              "15.5.0" => { "react" => "^15.2.0" },
+              "15.6.2" => { "react" => "^16.0.0", "lodash" => "^4.0.0" }
+            )
+          end
+
+          it { is_expected.to eq(Gem::Version.new("15.5.0")) }
+        end
+
+        context "when the new version of the peer needs a newer lodash" do
+          let(:react_registry_response) { registry_response("15.2.0" => {}, "16.3.1" => { "lodash" => "^4.0.0" }) }
+
+          it { is_expected.to eq(Gem::Version.new("15.5.0")) }
+
+          context "when the group will also update lodash, and its new version needs the new version of react" do
+            let(:pending_members) { { "react" => [], "lodash" => [] } }
+
+            before do
+              stub_request(:head, %r{\Ahttps://registry\.npmjs\.org/lodash}).to_return(status: 200)
+              stub_request(:get, %r{\Ahttps://registry\.npmjs\.org/lodash})
+                .to_return(status: 200, body: registry_response("1.3.1" => {}, "4.17.21" => { "react" => "^16.0.0" }))
+            end
+
+            it "stops at the cycle and does not rely on either of them" do
+              expect(resolved_version).to eq(Gem::Version.new("15.5.0"))
+            end
+          end
+        end
+      end
+
+      context "when the update types of the group do not allow the new version of the peer" do
+        let(:update_types) { %w(minor patch) }
+
+        it { is_expected.to eq(Gem::Version.new("15.5.0")) }
+      end
+
+      context "when the peer has no locked version and the group limits the update types" do
+        let(:update_types) { %w(minor patch) }
+        let(:dependency_files) do
+          project_dependency_files(project_name).reject { |file| file.name == "package-lock.json" }
+        end
+        let(:react_dom_registry_response) do
+          registry_response(
+            "15.2.0" => { "react" => "^15.2.0" },
+            "15.5.0" => { "react" => "^15.2.0" },
+            "15.6.2" => { "react" => "^15.6.0" }
+          )
+        end
+        let(:react_registry_response) { registry_response("15.2.0" => {}, "15.6.2" => {}) }
+        let(:npm_conflict) do
+          "npm ERR! Could not resolve dependency:\nnpm ERR! peer react@\"^15.6.0\" from react-dom@15.6.2"
+        end
+
+        it { is_expected.to eq(Gem::Version.new("15.5.0")) }
+      end
+
+      context "when the new version of the peer is ignored" do
+        let(:pending_members) { { "react" => [">= 16.0.0"] } }
+
+        it { is_expected.to eq(Gem::Version.new("15.5.0")) }
+      end
+    end
+
+    context "when another member requires the updated dependency" do
+      let(:dependency) { group_member("react") }
+      let(:latest_allowable_version) { Gem::Version.new("16.3.1") }
+      let(:npm_conflict) do
+        "npm ERR! Could not resolve dependency:\nnpm ERR! peer react@\"^15.2.0\" from react-dom@15.2.0"
+      end
+
+      it "keeps the current version when the group does not update that member" do
+        expect(resolved_version).to eq(Gem::Version.new("15.2.0"))
+      end
+
+      it "does not update that member through a full unlock" do
+        expect(resolver.dependency_updates_from_full_unlock).to be_nil
+      end
+
+      context "when the group will update that member to a version that accepts the update" do
+        let(:pending_members) { { "react-dom" => [] } }
+
+        it { is_expected.to eq(latest_allowable_version) }
+
+        context "when the new version has a peer requirement that stays unmet" do
+          let(:dependency_files) { project_files_with_lodash }
+          let(:react_registry_response) { registry_response("15.2.0" => {}, "16.3.1" => { "lodash" => "^4.0.0" }) }
+
+          it { is_expected.to eq(Gem::Version.new("15.2.0")) }
+        end
+      end
+    end
+
+    context "with a yarn.lock" do
+      let(:project_name) { "yarn/peer_dependency" }
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_call_original
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+          .with(hash_including(function: "yarn:checkPeerDependencies")).and_return(nil)
+        allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
+          .with(
+            hash_including(function: "yarn:checkPeerDependencies", args: array_including(latest_allowable_version))
+          )
+          .and_raise(
+            Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+              message: "\" > react-dom@15.6.2\" has incorrect peer dependency \"react@^16.0.0\"",
+              error_context: {}
+            )
+          )
+      end
+
+      it { is_expected.to eq(Gem::Version.new("15.5.0")) }
+
+      context "when the group will also update the peer" do
+        let(:pending_members) { { "react" => [] } }
+
+        it { is_expected.to eq(latest_allowable_version) }
+      end
+    end
+
+    context "with a Yarn Berry lockfile" do
+      let(:project_name) { "yarn_berry/peer_dependency" }
+
+      before do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:yarn_berry_args).and_return("")
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_yarn_command) do |command, **|
+          next "" unless command.include?("@#{latest_allowable_version}")
+
+          "➤ YN0060: │ react is listed by your project with version 15.2.0, " \
+            "which doesn't satisfy what react-dom (p89012) requests (^16.0.0)."
+        end
+      end
+
+      it { is_expected.to eq(Gem::Version.new("15.5.0")) }
+
+      context "when the group will also update the peer" do
+        let(:pending_members) { { "react" => [] } }
+
+        it { is_expected.to eq(latest_allowable_version) }
+      end
+    end
+
+    context "with a pnpm-lock.yaml" do
+      let(:project_name) { "pnpm/peer_dependency" }
+
+      before do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command) do |command, **|
+          next "" unless command.include?("@#{latest_allowable_version}")
+
+          ".\n└─┬ react-dom 15.6.2\n  └── ✕ unmet peer react@^16.0.0: found 15.2.0\n"
+        end
+      end
+
+      it { is_expected.to eq(Gem::Version.new("15.5.0")) }
+
+      context "when the group will also update the peer" do
+        let(:pending_members) { { "react" => [] } }
+
+        it { is_expected.to eq(latest_allowable_version) }
+      end
+    end
+  end
+
   describe "#latest_resolvable_version peer metadata boundary" do
     subject(:resolved_version) { resolver.latest_resolvable_version }
 

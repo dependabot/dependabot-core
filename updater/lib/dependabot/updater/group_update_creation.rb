@@ -149,10 +149,15 @@ module Dependabot
         @compiling_directory = T.let(job.source.directory || "/", T.nilable(String))
         # Kept local until the aggregate change passes validation, since a rejected change is never submitted.
         removed_names = T.let(Set.new, T::Set[String])
+        processed_names = T.let(Set.new, T::Set[String])
+        @processed_member_names = T.let(processed_names, T.nilable(T::Set[String]))
+        @member_ignored_versions = T.let(nil, T.nilable(T::Hash[String, T::Array[String]]))
         group.dependencies.each do |dependency|
           # We still want to update a dependency if it's been updated in another manifest files,
           # but we should skip it if it's been updated in _the same_ manifest file
           next if skip_dependency?(dependency, group)
+
+          processed_names << dependency.name
 
           # Get the current state of the dependency files for use in this iteration, filter by directory
           dependency_files = group_changes.current_dependency_files(job)
@@ -204,6 +209,7 @@ module Dependabot
 
           # Store the updated files for the next loop
           group_changes.merge(dependency_change)
+          processed_names.merge(dependency_change.updated_dependencies.map(&:name))
           store_changes(dependency)
         end
 
@@ -238,6 +244,8 @@ module Dependabot
         dependency_change
       ensure
         @compiling_directory = nil
+        @processed_member_names = nil
+        @member_ignored_versions = nil
         cleanup_created_workspace_files(workspace_files) if workspace_files
         cleanup_workspace
       end
@@ -387,23 +395,12 @@ module Dependabot
       sig { params(dependency: Dependabot::Dependency, group: Dependabot::DependencyGroup).returns(T::Boolean) }
       def skip_dependency?(dependency, group)
         # Skip dependencies that belong to a different directory than the one currently being processed
-        if dependency.directory
-          dep_dir = Pathname.new(dependency.directory).cleanpath.to_s
-          source_dir = Pathname.new(job.source.directory || "/").cleanpath.to_s
-          if dep_dir != source_dir
-            record_skipped_dependency(dependency.name, "belongs-to-another-directory")
-            return true
-          end
+        if belongs_to_another_directory?(dependency)
+          record_skipped_dependency(dependency.name, "belongs-to-another-directory")
+          return true
         end
 
-        # Check if dependency has already been handled
-        handled_dependency = dependency_snapshot.handled_dependencies.include?(dependency.name)
-
-        # Check if the job is refreshing this specific group
-        refreshing_this_group = job.dependency_group_to_refresh == group.name
-
-        # Include all dependencies when refreshing the group.
-        if handled_dependency && !refreshing_this_group
+        if handled_by_previous_group?(dependency, group)
           Dependabot.logger.info(
             "Skipping #{dependency.name} in group #{group.name} as it has already been handled by a previous group"
           )
@@ -417,6 +414,46 @@ module Dependabot
       # rubocop:enable Metrics/PerceivedComplexity
       # rubocop:enable Metrics/AbcSize
       # rubocop:enable Metrics/MethodLength
+
+      sig { params(dependency: Dependabot::Dependency).returns(T::Boolean) }
+      def belongs_to_another_directory?(dependency)
+        directory = dependency.directory
+        return false unless directory
+
+        Pathname.new(directory).cleanpath.to_s != Pathname.new(job.source.directory || "/").cleanpath.to_s
+      end
+
+      sig { params(dependency: Dependabot::Dependency, group: Dependabot::DependencyGroup).returns(T::Boolean) }
+      def handled_by_previous_group?(dependency, group)
+        # Include all dependencies when refreshing the group.
+        return false if job.dependency_group_to_refresh == group.name
+
+        dependency_snapshot.handled_dependencies.include?(dependency.name)
+      end
+
+      # The members that the group loop did not process yet in the current directory, with their ignored versions.
+      # The members are read once, at the first checker, because the loop marks each member that it processes as
+      # handled. A security update moves only the vulnerable members, to a fixed version that a checker cannot
+      # predict, so it gives no members.
+      sig { params(group: Dependabot::DependencyGroup).returns(T::Hash[String, T::Array[String]]) }
+      def pending_members_for(group)
+        return {} if job.security_updates_only?
+
+        members = @member_ignored_versions ||= member_ignored_versions(group)
+        members.reject { |name, _| @processed_member_names&.include?(name) }
+      end
+
+      sig { params(group: Dependabot::DependencyGroup).returns(T::Hash[String, T::Array[String]]) }
+      def member_ignored_versions(group)
+        ignored_versions = T.let({}, T::Hash[String, T::Array[String]])
+        group.dependencies.each do |dependency|
+          next if belongs_to_another_directory?(dependency) || handled_by_previous_group?(dependency, group)
+
+          ignored_versions[dependency.name] = job.ignore_conditions_for(dependency)
+        end
+        ignored_versions
+      end
+
       sig { params(dependency_change: Dependabot::DependencyChange).void }
       def log_missing_previous_version(dependency_change)
         deps_no_previous_version = dependency_change.updated_dependencies.reject(&:previous_version).map(&:name)
@@ -609,6 +646,7 @@ module Dependabot
           .returns(Dependabot::UpdateCheckers::Base)
       end
       def update_checker_for(dependency, dependency_files, dependency_group, raise_on_ignored:)
+        dependency_group.pending_members = pending_members_for(dependency_group)
         Dependabot::UpdateCheckers.for_package_manager(job.package_manager).new(
           dependency: dependency,
           dependency_files: dependency_files,
