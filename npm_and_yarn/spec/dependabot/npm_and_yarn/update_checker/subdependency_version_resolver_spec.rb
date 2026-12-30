@@ -437,6 +437,58 @@ RSpec.describe namespace::SubdependencyVersionResolver do
         expect(latest_resolvable_version).to eq(Gem::Version.new("5.7.4"))
       end
 
+      context "when the updated lockfile resolves the dependency to a commit SHA" do
+        let(:parsed_dep) do
+          Dependabot::Dependency.new(
+            name: "acorn",
+            version: "0123456789abcdef0123456789abcdef01234567",
+            requirements: [],
+            package_manager: "npm_and_yarn"
+          )
+        end
+
+        before do
+          allow(Dependabot::NpmAndYarn::NativeHelpers).to receive(:run_npm8_subdependency_update_command) do
+            updated_lockfile = File.expand_path(
+              "../../../../spec/fixtures/updated_projects/npm8/git_sha_subdependency/package-lock.json",
+              __dir__
+            )
+            File.write("package-lock.json", File.read(updated_lockfile))
+          end
+
+          parser = instance_double(Dependabot::NpmAndYarn::FileParser, parse: [parsed_dep])
+          allow(Dependabot::NpmAndYarn::FileParser).to receive(:new).and_return(parser)
+        end
+
+        it { is_expected.to be_nil }
+      end
+
+      context "when the current dependency version is a commit SHA" do
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: "acorn",
+            version: "0123456789abcdef0123456789abcdef01234567",
+            requirements: [],
+            package_manager: "npm_and_yarn"
+          )
+        end
+
+        before do
+          allow(Dependabot::NpmAndYarn::NativeHelpers).to receive(:run_npm8_subdependency_update_command)
+
+          parsed_dep = Dependabot::Dependency.new(
+            name: "acorn",
+            version: "5.7.4",
+            requirements: [],
+            package_manager: "npm_and_yarn"
+          )
+          parser = instance_double(Dependabot::NpmAndYarn::FileParser, parse: [parsed_dep])
+          allow(Dependabot::NpmAndYarn::FileParser).to receive(:new).and_return(parser)
+        end
+
+        it { is_expected.to eq(Gem::Version.new("5.7.4")) }
+      end
+
       context "when resolving a security update" do
         let(:resolver) do
           described_class.new(
