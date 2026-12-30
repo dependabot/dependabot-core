@@ -1138,6 +1138,76 @@ RSpec.describe Dependabot::Gradle::FileUpdater do
                         "f759b8dd5204e2e3fa4ca3e73f452f087153cf81bac9561eeb854229cc2c5365"
       end
 
+      context "when the wrapper properties file is a symlink" do
+        let(:buildfile) { alias_properties_file }
+        let(:wrapper_file) { root_properties_file }
+        let(:dependency_files) { [buildfile, wrapper_file] }
+        let(:original_properties) do
+          "distributionUrl=https\\://services.gradle.org/distributions/gradle-8.14.2-bin.zip\n"
+        end
+        let(:updated_properties) do
+          "distributionUrl=https\\://services.gradle.org/distributions/gradle-9.0.0-bin.zip\n"
+        end
+        let(:alias_properties_file) do
+          Dependabot::DependencyFile.new(
+            name: "somewhereElse/gradle/wrapper/gradle-wrapper.properties",
+            content: original_properties,
+            type: "symlink",
+            symlink_target: "gradle/wrapper/gradle-wrapper.properties"
+          )
+        end
+        let(:root_properties_file) do
+          Dependabot::DependencyFile.new(
+            name: "gradle/wrapper/gradle-wrapper.properties",
+            content: original_properties
+          )
+        end
+        let(:dependency) do
+          Dependabot::Dependency.new(
+            name: "gradle-wrapper",
+            version: "9.0.0",
+            previous_version: "8.14.2",
+            requirements: [{
+              file: alias_properties_file.name,
+              requirement: "9.0.0",
+              groups: [],
+              source: {
+                type: "gradle-distribution",
+                url: "https://services.gradle.org/distributions/gradle-9.0.0-bin.zip",
+                property: "distributionUrl"
+              }
+            }],
+            previous_requirements: [{
+              file: alias_properties_file.name,
+              requirement: "8.14.2",
+              groups: [],
+              source: {
+                type: "gradle-distribution",
+                url: "https://services.gradle.org/distributions/gradle-8.14.2-bin.zip",
+                property: "distributionUrl"
+              }
+            }],
+            package_manager: "gradle"
+          )
+        end
+
+        before do
+          allow(Dependabot::SharedHelpers).to receive(:run_shell_command) do |command, cwd:, **|
+            next "Gradle 8.0\n\nBuild time: 2023-01-01" if command == "gradle --version"
+
+            File.write(File.join(cwd, "gradle/wrapper/gradle-wrapper.properties"), updated_properties)
+            ""
+          end
+        end
+
+        it "returns the real target without the modified symlink alias" do
+          updated_files = updater.updated_dependency_files
+
+          expect(updated_files.map(&:name)).to eq([root_properties_file.name])
+          expect(updated_files.first.content).to eq(updated_properties)
+        end
+      end
+
       context "with a version catalog" do
         subject(:updated_buildfile) do
           updated_files.find { |f| f.name == "gradle/libs.versions.toml" }

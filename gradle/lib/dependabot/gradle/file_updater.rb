@@ -151,7 +151,11 @@ module Dependabot
 
         # runs native updaters (e.g. wrapper, lockfile) on relevant build files updated
         buildfiles_processed.each_value do |buildfile|
-          wrapper_updater = WrapperUpdater.new(dependency_files: files, dependency: dependency)
+          wrapper_updater = WrapperUpdater.new(
+            dependency_files: files,
+            dependency: dependency,
+            repo_contents_path: repo_contents_path
+          )
           updated_files = wrapper_updater.update_files(buildfile)
           replace_updated_files(files, updated_files)
         end

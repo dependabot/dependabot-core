@@ -2,7 +2,6 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
-require "base64"
 require "shellwords"
 require "pathname"
 
@@ -20,11 +19,26 @@ module Dependabot
         require_relative "wrapper/executing_version_detector"
         require_relative "wrapper/properties_document"
         require_relative "wrapper/properties_reconciler"
+        require_relative "wrapper/symlink_handler"
 
-        sig { params(dependency_files: T::Array[Dependabot::DependencyFile], dependency: Dependabot::Dependency).void }
-        def initialize(dependency_files:, dependency:)
+        sig do
+          params(
+            dependency_files: T::Array[Dependabot::DependencyFile],
+            dependency: Dependabot::Dependency,
+            repo_contents_path: T.nilable(String)
+          ).void
+        end
+        def initialize(dependency_files:, dependency:, repo_contents_path: nil)
           @dependency_files = dependency_files
           @dependency = dependency
+          @repo_contents_path = repo_contents_path
+          @symlink_handler = T.let(
+            Wrapper::SymlinkHandler.new(
+              dependency_files: dependency_files,
+              repo_contents_path: repo_contents_path
+            ),
+            Wrapper::SymlinkHandler
+          )
           @target_files = T.let(
             %w(
               /gradlew
@@ -63,9 +77,10 @@ module Dependabot
           end
           return [] unless target_requirements.any?
 
-          updated_files = dependency_files.dup
+          working_files = symlink_handler.files_with_targets(local_files, dependency_files)
+          updated_files = working_files.dup
           SharedHelpers.in_a_temporary_directory do |temp_dir|
-            populate_temp_directory(temp_dir)
+            populate_temp_directory(temp_dir, working_files, local_files)
             cwd = File.join(temp_dir, base_path(build_file))
 
             has_local_script = File.exist?(File.join(cwd, "./gradlew"))
@@ -223,12 +238,19 @@ module Dependabot
 
         # Gradle builds can be complex, to maximize the chances of a successful we just keep related wrapper files
         # and produce a minimal build for it to run (losing any customisations of the `wrapper` task in the process)
-        sig { returns(T::Array[Dependabot::DependencyFile]) }
-        def files_to_populate
-          @dependency_files.filter_map do |f|
+        sig do
+          params(
+            files: T::Array[Dependabot::DependencyFile],
+            local_files: T::Array[Dependabot::DependencyFile]
+          ).returns(T::Array[Dependabot::DependencyFile])
+        end
+        def files_to_populate(files, local_files = [])
+          wrapper_targets = symlink_handler.target_files(local_files, files)
+          populated_files = files.filter_map do |f|
             next f if target_file?(f)
             next Dependabot::DependencyFile.new(directory: f.directory, name: f.name, content: "") if build_file?(f)
           end
+          (populated_files + wrapper_targets).uniq(&:path)
         end
 
         sig { params(file: Dependabot::DependencyFile).returns(T::Boolean) }
@@ -249,25 +271,21 @@ module Dependabot
           ).void
         end
         def update_files_content(temp_dir, local_files, updated_files)
-          local_files.each do |file|
-            f_content = if file.binary?
-                          File.binread(File.join(temp_dir, file.directory, file.name))
-                        else
-                          File.read(File.join(temp_dir, file.directory, file.name))
-                        end
-            tmp_file = file.dup
-            tmp_file.content = tmp_file.binary? ? Base64.encode64(f_content) : f_content
-            updated_files[T.must(updated_files.index(file))] = tmp_file
-          end
+          symlink_handler.update_files_content(temp_dir, local_files, updated_files)
         end
 
-        sig { params(temp_dir: T.any(Pathname, String)).void }
-        def populate_temp_directory(temp_dir)
-          files_to_populate.each do |file|
-            in_path_name = File.join(temp_dir, file.directory, file.name)
-            FileUtils.mkdir_p(File.dirname(in_path_name))
-            File.binwrite(in_path_name, file.decoded_content)
-          end
+        sig do
+          params(
+            temp_dir: T.any(Pathname, String),
+            files: T::Array[Dependabot::DependencyFile],
+            local_files: T::Array[Dependabot::DependencyFile]
+          ).void
+        end
+        def populate_temp_directory(temp_dir, files = dependency_files, local_files = [])
+          symlink_handler.populate_temp_directory(
+            temp_dir,
+            files_to_populate(files, local_files)
+          )
         end
 
         sig { params(path: T.any(Pathname, String)).returns(T.nilable(String)) }
@@ -313,6 +331,12 @@ module Dependabot
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :dependency_files
+
+        sig { returns(T.nilable(String)) }
+        attr_reader :repo_contents_path
+
+        sig { returns(Wrapper::SymlinkHandler) }
+        attr_reader :symlink_handler
 
         sig { returns(Dependabot::Dependency) }
         attr_reader :dependency
