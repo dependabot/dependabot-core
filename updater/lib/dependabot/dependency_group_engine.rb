@@ -63,6 +63,10 @@ module Dependabot
 
       unsupported_groups = job.dependency_groups.select do |group|
         rules = group.rules || {}
+        dependency_type = rules["dependency-type"]
+        # Directness uses manifest requirements and doesn't need ecosystem-specific production metadata.
+        next false if dependency_type == "direct" || dependency_type == "indirect"
+
         rules.key?("dependency-type") &&
           !PACKAGE_MANAGERS_SUPPORTING_DEPENDENCY_TYPE.include?(job.package_manager)
       end

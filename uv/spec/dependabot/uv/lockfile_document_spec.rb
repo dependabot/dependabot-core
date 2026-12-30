@@ -40,6 +40,11 @@ RSpec.describe Dependabot::Uv::LockfileDocument do
     expect(document.workspace_members).to eq(%w(Root_Project second))
   end
 
+  it "identifies workspace roots and their direct runtime and development dependencies" do
+    expect(document.root_package_names).to eq(%w(Root_Project second))
+    expect(document.direct_dependency_names).to eq([%w(Foo_Bar other optional), ["test"]])
+  end
+
   it "retains package occurrences and versionless graph roots" do
     packages = document.graph_packages
 

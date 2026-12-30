@@ -609,6 +609,96 @@ RSpec.describe Dependabot::DependencySnapshot do
       end
     end
 
+    context "when a dependency is indirect in one directory and direct in another" do
+      let(:direct_a) do
+        Dependabot::Dependency.new(
+          name: "dummy-pkg-a",
+          version: "2.0.0",
+          package_manager: "bundler",
+          requirements: [{ file: "Gemfile", requirement: "~> 2.0", source: nil, groups: ["default"] }]
+        )
+      end
+      let(:direct_b) do
+        Dependabot::Dependency.new(
+          name: "dummy-pkg-b",
+          version: "1.1.0",
+          package_manager: "bundler",
+          requirements: [{ file: "Gemfile", requirement: "~> 1.1", source: nil, groups: ["default"] }]
+        )
+      end
+      let(:transitive_a) do
+        Dependabot::Dependency.new(name: "dummy-pkg-a", version: "2.0.0", package_manager: "bundler", requirements: [])
+      end
+      let(:dependency_groups) do
+        [{ "name" => "group-a", "rules" => { "dependency-type" => "indirect" } }]
+      end
+      let(:existing_group_pull_requests) do
+        [
+          {
+            "dependency-group-name" => "group-a",
+            "dependencies" => [
+              { "dependency-name" => "dummy-pkg-a", "dependency-version" => "2.0.0", "directory" => "/bar" }
+            ]
+          }
+        ]
+      end
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "Gemfile",
+            content: fixture("bundler/original/Gemfile"),
+            directory: "/foo"
+          ),
+          Dependabot::DependencyFile.new(
+            name: "Gemfile.lock",
+            content: fixture("bundler/original/Gemfile.lock"),
+            directory: "/foo"
+          ),
+          Dependabot::DependencyFile.new(
+            name: "Gemfile",
+            content: "source 'https://rubygems.org'\ngem 'dummy-pkg-b', '~> 1.1.0'\n",
+            directory: "/bar"
+          ),
+          Dependabot::DependencyFile.new(
+            name: "Gemfile.lock",
+            content: fixture("bundler/original/Gemfile.lock").sub("  dummy-pkg-a (~> 2.0.0)\n", ""),
+            directory: "/bar"
+          )
+        ]
+      end
+
+      before do
+        allow(Dependabot::Bundler::FileParser).to receive(:new).and_wrap_original do |constructor, **args|
+          constructor.call(**args).tap do |parser|
+            allow(parser).to receive_messages(
+              ecosystem: nil,
+              parse: if args.fetch(:source).directory == "/foo"
+                       [
+                         direct_a, direct_b
+                       ]
+                     else
+                       [transitive_a, direct_b]
+                     end
+            )
+          end
+        end
+      end
+
+      it "keeps the direct update eligible outside the directory covered by the group PR" do
+        snapshot = create_dependency_snapshot
+        group = snapshot.groups.first
+        snapshot.mark_group_handled(group)
+
+        snapshot.current_directory = "/foo"
+        expect(snapshot.group_dependencies(group)).to be_empty
+        expect(snapshot.ungrouped_dependencies.map(&:name)).to include("dummy-pkg-a")
+
+        snapshot.current_directory = "/bar"
+        expect(snapshot.group_dependencies(group).map(&:name)).to eq(["dummy-pkg-a"])
+        expect(snapshot.ungrouped_dependencies.map(&:name)).not_to include("dummy-pkg-a")
+      end
+    end
+
     context "when group_by_dependency_name? is false" do
       include_context "with cross-directory existing PR dependencies"
 
@@ -616,16 +706,9 @@ RSpec.describe Dependabot::DependencySnapshot do
         snapshot = create_dependency_snapshot
         snapshot.mark_group_handled(snapshot.groups.first)
 
-        # Both directories will have both deps handled because:
-        # 1. group.dependencies includes all deps matching the pattern (dummy-pkg-a, dummy-pkg-b)
-        # 2. The directory filtering only affects which deps from existing_group_pull_requests are added
-        #
-        # The key difference from group_by_dependency_name?=true is:
-        # - With true: existing PR deps from ALL directories are included
-        # - With false: existing PR deps are filtered to current directory only
-        #
-        # However, since group.dependencies already includes all matching deps,
-        # this test verifies the filtering logic runs without error
+        # Existing group PR dependencies for a normal group are scoped to their directory.
+        # A `group-by: dependency-name` parent is handled separately and includes PR members
+        # across directories to avoid duplicate updates.
         snapshot.current_directory = "/foo"
         handled_foo = snapshot.handled_dependencies
         expect(handled_foo).to include("dummy-pkg-a")

@@ -149,7 +149,7 @@ module Dependabot
         @compiling_directory = T.let(job.source.directory || "/", T.nilable(String))
         # Kept local until the aggregate change passes validation, since a rejected change is never submitted.
         removed_names = T.let(Set.new, T::Set[String])
-        group.dependencies.each do |dependency|
+        dependency_snapshot.group_dependencies(group).each do |dependency|
           # We still want to update a dependency if it's been updated in another manifest files,
           # but we should skip it if it's been updated in _the same_ manifest file
           next if skip_dependency?(dependency, group)
