@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "dependabot/bundler/version"
 require "dependabot/updater/group_update_creation"
 require "dependabot/dependency_snapshot"
 require "dependabot/updater/error_handler"
@@ -486,6 +487,44 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         Dependabot::Service::ErrorRecord.new(error_type: "security_update_not_possible", error_details: {})
 
       expect(test_instance.failed_security_update_dependencies(nil)).to include(dependency)
+    end
+  end
+
+  describe "#add_deduced_update" do
+    let(:batch) { Dependabot::Updater::DependencyGroupChangeBatch.new(initial_dependency_files: []) }
+    let(:deduced) do
+      Dependabot::Dependency.new(
+        name: "dep1", version: "1.1.0", previous_version: "1.0.0", requirements: [], package_manager: "bundler"
+      )
+    end
+    let(:earlier_update) do
+      Dependabot::Dependency.new(
+        name: "dep1",
+        version: "1.1.0",
+        previous_version: "1.0.0",
+        requirements: [],
+        package_manager: "bundler",
+        metadata: earlier_metadata
+      )
+    end
+    let(:earlier_metadata) { {} }
+
+    before { batch.add_updated_dependency(earlier_update) }
+
+    it "keeps repeated entries so multi-directory PR metadata is unchanged" do
+      test_instance.send(:add_deduced_update, batch, deduced)
+
+      expect(batch.updated_dependencies).to eq([earlier_update, deduced])
+    end
+
+    context "when the earlier entry is a pip constraint companion" do
+      let(:earlier_metadata) { { pip_constraint_companion: true } }
+
+      it "does not list the companion twice" do
+        test_instance.send(:add_deduced_update, batch, deduced)
+
+        expect(batch.updated_dependencies).to eq([earlier_update])
+      end
     end
   end
 
@@ -1180,6 +1219,39 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         expect(error_handler).to have_received(:handle_dependency_error)
           .with(hash_including(error: an_instance_of(Dependabot::AllVersionsIgnored)))
       end
+    end
+  end
+
+  describe "#compile_updates_for with a Bundler dependency without a lockfile" do
+    let(:dependency) do
+      Dependabot::Dependency.new(name: "dep1", requirements: [], package_manager: "bundler")
+    end
+    let(:dependencies) { [dependency] }
+    let(:updated_dependency) do
+      Dependabot::Dependency.new(name: dependency.name, version: "2.0.0", requirements: [], package_manager: "bundler")
+    end
+    let(:group) do
+      Dependabot::DependencyGroup.new(
+        name: "per-dependency/dep1",
+        rules: { "patterns" => ["dep1"], "group-by" => "dependency-name", "update-types" => ["major"] }
+      )
+    end
+
+    before do
+      allow(job).to receive(:security_updates_only?).and_return(false)
+      allow(test_instance).to receive_messages(
+        update_checker_for: checker,
+        raise_on_ignored?: false,
+        log_checking_for_update: nil,
+        all_versions_ignored?: false,
+        requirements_to_unlock: :own,
+        log_requirements_for_update: nil
+      )
+      allow(checker).to receive_messages(latest_version: "2.0.0", updated_dependencies: [updated_dependency])
+    end
+
+    it "includes the dependency when the group accepts major updates" do
+      expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([updated_dependency])
     end
   end
 

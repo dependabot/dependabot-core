@@ -5,6 +5,7 @@ require "sorbet-runtime"
 
 require "dependabot/dependency_change_builder"
 require "dependabot/updater/dependency_group_change_batch"
+require "dependabot/updater/group_dependency_selector"
 require "dependabot/updater/semver_grouping_rules"
 require "dependabot/workspace"
 require "dependabot/updater/security_update_helpers"
@@ -171,11 +172,11 @@ module Dependabot
           original_dependency = original_dependencies.find { |d| d.name == dependency.name }
           updated_dependency = deduce_updated_dependency(dependency, original_dependency)
           unless updated_dependency.nil?
-            group_changes.add_updated_dependency(updated_dependency)
+            add_deduced_update(group_changes, updated_dependency)
             next
           end
 
-          updated_dependencies = compile_updates_for(dependency, dependency_files, group)
+          updated_dependencies = compile_updates_for(dependency, dependency_files, group, reparsed_dependencies)
           if original_dependency &&
              Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(dependency)
             original_dependency.metadata[
@@ -493,15 +494,17 @@ module Dependabot
         params(
           dependency: Dependabot::Dependency,
           dependency_files: T::Array[Dependabot::DependencyFile],
-          group: Dependabot::DependencyGroup
+          group: Dependabot::DependencyGroup,
+          parsed_dependencies: T::Array[Dependabot::Dependency]
         )
           .returns(T::Array[Dependabot::Dependency])
       end
-      def compile_updates_for(dependency, dependency_files, group) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
+      def compile_updates_for(dependency, dependency_files, group, parsed_dependencies = []) # rubocop:disable Metrics/MethodLength, Metrics/AbcSize
         checker = update_checker_for(
           dependency,
           dependency_files,
           group,
+          parsed_dependencies,
           raise_on_ignored: raise_on_ignored?(dependency)
         )
 
@@ -548,9 +551,13 @@ module Dependabot
           return []
         end
 
-        checker.updated_dependencies(
+        updates = checker.updated_dependencies(
           requirements_to_unlock: requirements_to_unlock
         )
+        return updates if allowed_pin_updates?(updates, group)
+
+        note_security_update_not_possible(dependency, checker, group)
+        []
       rescue Dependabot::InconsistentRegistryResponse => e
         dependency_snapshot.add_handled_dependencies(dependency.name)
         error_handler.log_dependency_error(
@@ -604,11 +611,12 @@ module Dependabot
           dependency: Dependabot::Dependency,
           dependency_files: T::Array[Dependabot::DependencyFile],
           dependency_group: Dependabot::DependencyGroup,
+          parsed_dependencies: T::Array[Dependabot::Dependency],
           raise_on_ignored: T::Boolean
         )
           .returns(Dependabot::UpdateCheckers::Base)
       end
-      def update_checker_for(dependency, dependency_files, dependency_group, raise_on_ignored:)
+      def update_checker_for(dependency, dependency_files, dependency_group, parsed_dependencies, raise_on_ignored:)
         Dependabot::UpdateCheckers.for_package_manager(job.package_manager).new(
           dependency: dependency,
           dependency_files: dependency_files,
@@ -620,8 +628,51 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: job.experiments
+          options: checker_options(parsed_dependencies)
         )
+      end
+
+      sig { params(parsed_dependencies: T::Array[Dependabot::Dependency]).returns(T::Hash[Symbol, Object]) }
+      def checker_options(parsed_dependencies)
+        return job.experiments unless job.package_manager == "pip"
+
+        job.pip_update_checker_options.merge(
+          pip_constraint_peers: parsed_dependencies,
+          pip_constraint_peer_policy: ->(peer) { pip_constraint_peer_policy(T.cast(peer, Dependabot::Dependency)) }
+        )
+      end
+
+      sig { params(dependency: Dependabot::Dependency).returns([T::Array[String], T::Array[SecurityAdvisory]]) }
+      def pip_constraint_peer_policy(dependency)
+        [job.ignore_conditions_for(dependency), job.security_advisories_for(dependency)]
+      end
+
+      sig do
+        params(group_changes: DependencyGroupChangeBatch, updated: Dependabot::Dependency).void
+      end
+      def add_deduced_update(group_changes, updated)
+        # Only pip constraint companions are skipped; other repeated entries are per-directory and must be kept.
+        already_updated_as_companion = group_changes.updated_dependencies.any? do |dep|
+          dep.metadata_boolean(:pip_constraint_companion) &&
+            dep.name == updated.name && dep.version == updated.version
+        end
+        return if already_updated_as_companion
+
+        group_changes.add_updated_dependency(updated)
+      end
+
+      sig { params(updates: T::Array[Dependabot::Dependency], group: Dependabot::DependencyGroup).returns(T::Boolean) }
+      def allowed_pin_updates?(updates, group)
+        return true unless job.package_manager == "pip" &&
+                           updates.any? { |dep| dep.metadata_boolean(:pip_constraint_companion) }
+
+        selector = GroupDependencySelector.new(group: group, dependency_snapshot: dependency_snapshot)
+        semver = SemverGroupingRules.new(job: job)
+        updates.all? do |dep|
+          assigned = job.security_updates_only? || group.dependencies.any? { |member| member.name == dep.name }
+          assigned && selector.includes_update?(dep, job) &&
+            semver.allows_version?(group, dep.previous_version, dep.version)
+        end
       end
 
       sig { params(dependency: Dependabot::Dependency).void }

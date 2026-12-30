@@ -29,7 +29,6 @@ module Dependabot
       # then it should not be in the group, but be an individual PR, or in another group that fits it.
       # SemVer Grouping rules have to be applied after we have a checker, because we need to know the latest version.
       # Other rules are applied earlier in the process.
-      # rubocop:disable Metrics/AbcSize
       sig do
         params(
           group: Dependabot::DependencyGroup,
@@ -48,13 +47,25 @@ module Dependabot
           return cargo_allow_grouping?(group, dependency, checker, requirements_to_unlock)
         end
 
-        version_class = Dependabot::Utils.version_class_for_package_manager(job.package_manager)
-        unless version_class.correct?(dependency.version.to_s) && version_class.correct?(checker.latest_version)
-          return false
-        end
+        allows_version?(group, dependency.version, checker.latest_version)
+      end
 
-        version = version_class.new(dependency.version.to_s)
-        latest_version = version_class.new(checker.latest_version)
+      sig do
+        params(
+          group: Dependabot::DependencyGroup,
+          previous: T.nilable(String),
+          candidate: T.nilable(T.any(String, Gem::Version))
+        ).returns(T::Boolean)
+      end
+      def allows_version?(group, previous, candidate)
+        update_types = group.update_types
+        return true unless update_types
+
+        version_class = Dependabot::Utils.version_class_for_package_manager(job.package_manager)
+        return false unless version_class.correct?(previous.to_s) && version_class.correct?(candidate)
+
+        version = version_class.new(previous.to_s)
+        latest_version = version_class.new(candidate)
 
         # Not every version class implements .major, .minor, .patch so we calculate it here from the segments
         latest = semver_segments(latest_version)
@@ -69,7 +80,6 @@ module Dependabot
         # some ecosystems don't do semver exactly, so anything lower gets individual for now
         false
       end
-      # rubocop:enable Metrics/AbcSize
 
       private
 
