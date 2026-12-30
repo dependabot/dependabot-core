@@ -13,6 +13,7 @@ from pip._internal.req.constructors import (
     install_req_from_parsed_requirement,
 )
 
+from packaging.markers import Marker
 from packaging.requirements import InvalidRequirement, Requirement
 # TODO: Replace 3p package `tomli` with 3.11's new stdlib `tomllib` once we
 #       drop support for Python 3.10.
@@ -32,7 +33,13 @@ def parse_pep621_pep735_dependencies(pyproject_path):
                 next(iter(specifier_set)).operator in {"==", "==="}):
             return next(iter(specifier_set)).version
 
-    def parse_requirement(entry, pyproject_path, requirement_type=None):
+    def parse_requirement(
+        entry,
+        pyproject_path,
+        requirement_type=None,
+        dependency_group=None,
+        optional_dependency_group=None,
+    ):
         try:
             req = Requirement(entry)
         except InvalidRequirement as e:
@@ -47,30 +54,54 @@ def parse_pep621_pep735_dependencies(pyproject_path):
                 "requirement": str(req.specifier),
                 "extras": sorted(list(req.extras)),
                 "requirement_type": requirement_type,
+                "dependency_group": dependency_group,
+                "optional_dependency_group": optional_dependency_group,
             }
             return data
 
     def parse_toml_section_pep621_dependencies(
-        pyproject_path, dependencies, requirement_type=None
+        pyproject_path,
+        dependencies,
+        requirement_type=None,
+        optional_dependency_group=None,
     ):
         requirement_packages = []
 
         for dependency in dependencies:
             parsed_dependency = parse_requirement(
-                dependency, pyproject_path, requirement_type
+                dependency,
+                pyproject_path,
+                requirement_type,
+                optional_dependency_group=optional_dependency_group,
             )
             requirement_packages.append(parsed_dependency)
 
         return requirement_packages
+
+    def normalise_pep735_group_name(name):
+        return re.sub(r"[-_.]+", "-", name).lower()
 
     def parse_toml_section_pep735_dependencies(
         pyproject_path,
         dependency_groups,
         group_name,
         visited=None,
+        including_group=None,
     ):
         requirement_packages = []
         visited = visited or set()
+        including_group = including_group or group_name
+
+        normalized_group_name = normalise_pep735_group_name(group_name)
+        group_name = next(
+            (
+                name for name in dependency_groups
+                if normalise_pep735_group_name(name) == normalized_group_name
+            ),
+            None,
+        )
+        if group_name is None:
+            return requirement_packages
 
         if group_name in visited:
             return requirement_packages
@@ -81,7 +112,10 @@ def parse_pep621_pep735_dependencies(pyproject_path):
             # Handle direct requirement
             if isinstance(entry, str):
                 parsed_dependency = parse_requirement(
-                    entry, pyproject_path, group_name
+                    entry,
+                    pyproject_path,
+                    group_name,
+                    dependency_group=including_group,
                 )
                 requirement_packages.append(parsed_dependency)
             # Handle include-group directive
@@ -92,7 +126,8 @@ def parse_pep621_pep735_dependencies(pyproject_path):
                         pyproject_path,
                         dependency_groups,
                         included_group,
-                        visited
+                        visited,
+                        including_group=including_group,
                     )
                 )
 
@@ -118,7 +153,8 @@ def parse_pep621_pep735_dependencies(pyproject_path):
             for group in optional_dependencies_toml:
                 group_dependencies = parse_toml_section_pep621_dependencies(
                     pyproject_path,
-                    optional_dependencies_toml[group]
+                    optional_dependencies_toml[group],
+                    optional_dependency_group=group,
                 )
                 dependencies.extend(group_dependencies)
 
@@ -163,6 +199,10 @@ def parse_pep621_pep735_dependencies(pyproject_path):
                 })
 
     return json.dumps({"result": dependencies})
+
+
+def normalize_markers(markers):
+    return json.dumps({"result": [str(Marker(marker)) for marker in markers]})
 
 
 def parse_requirements(directory):

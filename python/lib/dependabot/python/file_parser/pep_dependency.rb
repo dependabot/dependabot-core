@@ -20,6 +20,8 @@ module Dependabot
         const :source_requirement, T.nilable(String), default: nil
         const :extras, T::Array[String]
         const :requirement_type, T.nilable(String), default: nil
+        const :dependency_group, T.nilable(String), default: nil
+        const :optional_dependency_group, T.nilable(String), default: nil
         # Reached through a `-c` line, so it pins a version without adding a requirement.
         const :constraint, T::Boolean, default: false
 
@@ -58,6 +60,14 @@ module Dependabot
             requirement_type: PyprojectValueParser.optional_string(
               hash["requirement_type"],
               "PEP dependency requirement_type"
+            ),
+            dependency_group: PyprojectValueParser.optional_string(
+              hash["dependency_group"],
+              "PEP dependency dependency_group"
+            ),
+            optional_dependency_group: PyprojectValueParser.optional_string(
+              hash["optional_dependency_group"],
+              "PEP dependency optional_dependency_group"
             ),
             constraint: hash["constraint"] == true
           )
