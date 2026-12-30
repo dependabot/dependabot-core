@@ -148,7 +148,7 @@ module Dependabot
         INVALID_PACKAGE_MANAGER_SPEC = /Invalid package manager specification/
 
         # Invalid npm authentication configuration
-        ERR_INVALID_AUTH = /npm error code ERR_INVALID_AUTH/
+        ERR_INVALID_AUTH = /code ERR_INVALID_AUTH/
         INVALID_AUTH_CONFIG = /Invalid auth configuration found.*_auth.*must be renamed to/
 
         # npm 12 blocked dependency errors
