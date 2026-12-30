@@ -194,7 +194,7 @@ module Dependabot
       def capitalise_first_word_from_previous_commits
         if using_angular_commit_messages? || using_eslint_commit_messages?
           prefixes = ANGULAR_PREFIXES + ESLINT_PREFIXES
-          semantic_msgs = recent_commit_messages.select do |message|
+          semantic_msgs = recent_commit_subjects.select do |message|
             prefixes.any? { |pre| message.match?(/#{pre}[:(]/i) }
           end
 
@@ -226,24 +226,24 @@ module Dependabot
       # rubocop:disable Metrics/PerceivedComplexity
       sig { returns(T::Boolean) }
       def using_angular_commit_messages?
-        return false if recent_commit_messages.none?
+        return false if recent_commit_subjects.none?
 
-        angular_messages = recent_commit_messages.select do |message|
+        angular_messages = recent_commit_subjects.select do |message|
           ANGULAR_PREFIXES.any? { |pre| message.match?(/#{pre}[:(]/i) }
         end
 
         # Definitely not using Angular commits if < 30% match angular commits
-        return false if angular_messages.count.to_f / recent_commit_messages.count < 0.3
+        return false if angular_messages.count.to_f / recent_commit_subjects.count < 0.3
 
         eslint_only_pres = ESLINT_PREFIXES.map(&:downcase) - ANGULAR_PREFIXES
         angular_only_pres = ANGULAR_PREFIXES - ESLINT_PREFIXES.map(&:downcase)
 
         uses_eslint_only_pres =
-          recent_commit_messages
+          recent_commit_subjects
           .any? { |m| eslint_only_pres.any? { |pre| m.match?(/#{pre}[:(]/i) } }
 
         uses_angular_only_pres =
-          recent_commit_messages
+          recent_commit_subjects
           .any? { |m| angular_only_pres.any? { |pre| m.match?(/#{pre}[:(]/i) } }
 
         # If using any angular-only prefixes, return true
@@ -257,25 +257,25 @@ module Dependabot
 
       sig { returns(T::Boolean) }
       def using_eslint_commit_messages?
-        return false if recent_commit_messages.none?
+        return false if recent_commit_subjects.none?
 
-        semantic_messages = recent_commit_messages.select do |message|
+        semantic_messages = recent_commit_subjects.select do |message|
           ESLINT_PREFIXES.any? { |pre| message.start_with?(/#{pre}[:(]/) }
         end
 
-        semantic_messages.count.to_f / recent_commit_messages.count > 0.3
+        semantic_messages.count.to_f / recent_commit_subjects.count > 0.3
       end
 
       sig { returns(T::Boolean) }
       def using_prefixed_commit_messages?
         return false if using_gitmoji_commit_messages?
-        return false if recent_commit_messages.none?
+        return false if recent_commit_subjects.none?
 
-        prefixed_messages = recent_commit_messages.select do |message|
+        prefixed_messages = recent_commit_subjects.select do |message|
           message.start_with?(/[a-z][^\s]+:/)
         end
 
-        prefixed_messages.count.to_f / recent_commit_messages.count > 0.3
+        prefixed_messages.count.to_f / recent_commit_subjects.count > 0.3
       end
 
       sig { returns(String) }
@@ -283,11 +283,11 @@ module Dependabot
         raise "Not using angular commits!" unless using_angular_commit_messages?
 
         recent_commits_using_chore =
-          recent_commit_messages
+          recent_commit_subjects
           .any? { |msg| msg.start_with?("chore", "Chore") }
 
         recent_commits_using_build =
-          recent_commit_messages
+          recent_commit_subjects
           .any? { |msg| msg.start_with?("build", "Build") }
 
         commit_prefix =
@@ -304,7 +304,7 @@ module Dependabot
 
       sig { returns(T::Boolean) }
       def capitalize_angular_commit_prefix?
-        semantic_messages = recent_commit_messages.select do |message|
+        semantic_messages = recent_commit_subjects.select do |message|
           ANGULAR_PREFIXES.any? { |pre| message.match?(/#{pre}[:(]/i) }
         end
 
@@ -317,26 +317,29 @@ module Dependabot
 
       sig { returns(T::Boolean) }
       def using_gitmoji_commit_messages?
-        return false unless recent_commit_messages.any?
+        return false unless recent_commit_subjects.any?
 
         gitmoji_messages =
-          recent_commit_messages
+          recent_commit_subjects
           .select { |m| GITMOJI_PREFIXES.any? { |pre| m.match?(/:#{pre}:/i) } }
 
-        gitmoji_messages.count / recent_commit_messages.count.to_f > 0.3
+        gitmoji_messages.count / recent_commit_subjects.count.to_f > 0.3
       end
 
       sig { returns(T::Array[String]) }
-      def recent_commit_messages
-        case source.provider
-        when "github" then recent_github_commit_messages
-        when "gitlab" then recent_gitlab_commit_messages
-        when "azure" then recent_azure_commit_messages
-        when "bitbucket" then recent_bitbucket_commit_messages
-        when "codecommit" then recent_codecommit_commit_messages
-        when "example" then []
-        else raise "Unsupported provider: #{source.provider}"
-        end
+      def recent_commit_subjects
+        messages =
+          case source.provider
+          when "github" then recent_github_commit_messages
+          when "gitlab" then recent_gitlab_commit_messages
+          when "azure" then recent_azure_commit_messages
+          when "bitbucket" then recent_bitbucket_commit_messages
+          when "codecommit" then recent_codecommit_commit_messages
+          when "example" then []
+          else raise "Unsupported provider: #{source.provider}"
+          end
+
+        messages.filter_map { |message| message.lines.first }
       end
 
       sig { returns(String) }
