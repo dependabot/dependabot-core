@@ -9,6 +9,8 @@ require "dependabot/job"
 require "dependabot/dependency_group"
 require "dependabot/dependency"
 require "dependabot/notices"
+require "dependabot/file_parsers/base"
+require "dependabot/update_checkers"
 require "dependabot/update_checkers/base"
 require "dependabot/experiments"
 require "dependabot/service"
@@ -650,6 +652,59 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
 
         expect(Dependabot::DependencyChange).to have_received(:new) do |notices:, **|
           expect(notices.map(&:type)).to include("cooldown_date_unavailable")
+        end
+      end
+    end
+
+    context "when a checker is built for each member" do
+      let(:group) { Dependabot::DependencyGroup.new(name: "test-group", rules: { "patterns" => ["*"] }) }
+      let(:dependencies) do
+        [["dep1", "/"], ["dep2", "/"], ["dep3", "/other"], ["dep4", "/"], ["dep5", "/"]].map do |name, directory|
+          Dependabot::Dependency.new(
+            name: name, version: "1.0.0", requirements: [], package_manager: "bundler", directory: directory
+          )
+        end
+      end
+      let(:pending_members) { [] }
+
+      before do
+        dependencies.each { |dependency| group.dependencies << dependency }
+        allow(dependency_snapshot).to receive(:handled_dependencies).and_return(["dep4"])
+        allow(test_instance).to receive(:skip_dependency?).and_call_original
+        allow(job).to receive_messages(
+          credentials: [],
+          requirements_update_strategy: nil,
+          cooldown: nil,
+          security_updates_only?: false,
+          experiments: {}
+        )
+        allow(job).to receive(:ignore_conditions_for) { |dependency| ["> #{dependency.name}"] }
+        allow(Dependabot::UpdateCheckers).to receive(:for_package_manager)
+          .and_return(class_double(Dependabot::UpdateCheckers::Base, new: checker))
+        allow(test_instance).to receive(:compile_updates_for) do |dependency, files, dependency_group|
+          test_instance.send(:update_checker_for, dependency, files, dependency_group, raise_on_ignored: false)
+          pending_members << dependency_group.pending_members
+          dependency.name == "dep1" ? [dependency] : []
+        end
+        # The update of dep1 also moves dep5
+        allow(test_instance).to receive(:create_change_for).and_return(
+          instance_double(Dependabot::DependencyChange, updated_dependencies: dependencies.values_at(0, 4))
+        )
+      end
+
+      it "gives the checker the members that the group will still process in this directory" do
+        test_instance.compile_all_dependency_changes_for(group)
+
+        expect(pending_members).to eq([{ "dep2" => ["> dep2"], "dep5" => ["> dep5"] }, {}, {}])
+      end
+
+      context "when the job updates only vulnerable dependencies" do
+        before { allow(job).to receive(:security_updates_only?).and_return(true) }
+
+        it "gives the checker no members" do
+          test_instance.compile_all_dependency_changes_for(group)
+
+          expect(pending_members).to eq([{}, {}, {}])
         end
       end
     end

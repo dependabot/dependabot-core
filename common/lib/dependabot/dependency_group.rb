@@ -41,6 +41,12 @@ module Dependabot
     sig { returns(T.nilable(T::Array[String])) }
     attr_reader :update_types
 
+    # The members that the running group update did not process yet, mapped to their ignored versions. The updater sets
+    # it before it builds the update checker of each member, so a checker can find out whether the group update also
+    # changes another member.
+    sig { returns(T::Hash[String, T::Array[String]]) }
+    attr_accessor :pending_members
+
     sig do
       params(
         name: String,
@@ -59,6 +65,7 @@ module Dependabot
       @exclude_patterns = T.let(string_array_rule(rules, "exclude-patterns"), T.nilable(T::Array[String]))
       @update_types = T.let(string_array_rule(rules, "update-types"), T.nilable(T::Array[String]))
       @dependencies = T.let([], T::Array[Dependabot::Dependency])
+      @pending_members = T.let({}, T::Hash[String, T::Array[String]])
     end
 
     sig { params(dependency: Dependabot::Dependency).returns(T::Boolean) }

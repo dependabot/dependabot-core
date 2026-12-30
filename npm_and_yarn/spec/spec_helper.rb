@@ -65,5 +65,6 @@ RSpec.configure do |config|
     Thread.current[:npm_and_yarn_credentials] = nil
     Thread.current[:npm_and_yarn_node_version_manager] = nil
     Thread.current[:npm_and_yarn_npm_version_selector] = nil
+    Thread.current[:npm_and_yarn_npm_version_selectors] = nil
   end
 end
