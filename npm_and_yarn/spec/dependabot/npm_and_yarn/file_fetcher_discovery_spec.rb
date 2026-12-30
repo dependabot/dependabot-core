@@ -24,6 +24,9 @@ RSpec.describe Dependabot::NpmAndYarn::FileFetcher do
   let(:support_files) { {} }
 
   sig { returns(String) }
+  let(:manifest_content) { { "workspaces" => [false] }.to_json }
+
+  sig { returns(String) }
   let(:directory_url) { "https://api.github.com/repos/example/project/contents/packages?ref=#{'a' * 40}" }
   # rubocop:enable RSpec/ScatteredLet
 
@@ -63,7 +66,7 @@ RSpec.describe Dependabot::NpmAndYarn::FileFetcher do
         body: {
           "name" => "package.json",
           "type" => "file",
-          "content" => Base64.strict_encode64({ "workspaces" => [false] }.to_json),
+          "content" => Base64.strict_encode64(manifest_content),
           "encoding" => "base64"
         }.to_json,
         headers: { "Content-Type" => "application/json" }
@@ -74,6 +77,81 @@ RSpec.describe Dependabot::NpmAndYarn::FileFetcher do
     expect { files }
       .to raise_error(Dependabot::DependencyFileNotParseable, /workspaces/) do |error|
       expect(error.file_path).to eq("/package.json")
+    end
+  end
+
+  context "with a valid manifest" do
+    sig { override.returns(String) }
+    let(:manifest_content) { "{}" }
+
+    context "with a malformed Lerna pattern" do
+      sig { override.returns(T::Hash[String, String]) }
+      let(:support_files) { { "lerna.json" => '{"packages":["packages/*",42]}' } }
+
+      it "reports the index before expanding earlier globs" do
+        expect { files }.to raise_error(Dependabot::DependencyFileNotParseable, /packages\[1\]/) do |error|
+          expect(error.file_path).to eq("/lerna.json")
+        end
+        expect(a_request(:get, directory_url)).not_to have_been_made
+      end
+    end
+
+    context "with a malformed pnpm pattern" do
+      sig { override.returns(T::Hash[String, String]) }
+      let(:support_files) do
+        { "pnpm-lock.yaml" => "lockfileVersion: '9.0'", "pnpm-workspace.yaml" => "packages: [false]" }
+      end
+
+      it "identifies the workspace file" do
+        expect { files }.to raise_error(Dependabot::DependencyFileNotParseable, /packages\[0\]/) do |error|
+          expect(error.file_path).to eq("/pnpm-workspace.yaml")
+        end
+      end
+    end
+
+    context "with a non-string shrinkwrap version" do
+      sig { override.returns(T::Hash[String, String]) }
+      let(:support_files) do
+        { "npm-shrinkwrap.json" => '{"lockfileVersion":1,"dependencies":{"demo":{"version":42}}}' }
+      end
+
+      it "reports the dependency and lockfile" do
+        expect { files }
+          .to raise_error(Dependabot::DependencyFileNotParseable, /dependencies\.demo\.version/) do |error|
+          expect(error.file_path).to eq("/npm-shrinkwrap.json")
+        end
+      end
+    end
+
+    context "with a null lockfile version" do
+      sig { override.returns(T::Hash[String, String]) }
+      let(:support_files) do
+        { "package-lock.json" => '{"lockfileVersion":1,"dependencies":{"missing":{},"demo":{"version":null}}}' }
+      end
+
+      it "distinguishes a missing version from an explicitly invalid one" do
+        expect { files }.to raise_error(Dependabot::DependencyFileNotParseable, /dependencies\.demo\.version/)
+      end
+    end
+
+    context "with an invalid dependency map" do
+      sig { override.returns(T::Hash[String, String]) }
+      let(:support_files) { { "npm-shrinkwrap.json" => '{"lockfileVersion":1,"dependencies":false}' } }
+
+      it "does not silently drop the lockfile dependencies" do
+        expect { files }.to raise_error(Dependabot::DependencyFileNotParseable, /dependencies/)
+      end
+    end
+
+    context "with a recursive workspace alias" do
+      sig { override.returns(T::Hash[String, String]) }
+      let(:support_files) do
+        { "pnpm-lock.yaml" => "lockfileVersion: '9.0'", "pnpm-workspace.yaml" => "packages:\n  packages: &p [*p]" }
+      end
+
+      it "reports the recursive array as a workspace error" do
+        expect { files }.to raise_error(Dependabot::DependencyFileNotParseable, /recursive array/)
+      end
     end
   end
 

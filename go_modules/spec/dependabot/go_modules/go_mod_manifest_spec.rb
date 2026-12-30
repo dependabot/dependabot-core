@@ -24,7 +24,8 @@ RSpec.describe Dependabot::GoModules::GoModManifest do
           "New" => { "Path" => "example.com/quote", "Version" => "v1.5.0" }
         }
       ],
-      "Exclude" => [{ "Path" => "rsc.io/quote", "Version" => "v1.3.0" }]
+      "Exclude" => [{ "Path" => "rsc.io/quote", "Version" => "v1.3.0" }],
+      "Tool" => [{ "Path" => "golang.org/x/tools/cmd/stringer" }]
     }
   end
 
@@ -60,8 +61,8 @@ RSpec.describe Dependabot::GoModules::GoModManifest do
 
   [
     {},
-    { "Require" => nil, "Replace" => nil, "Exclude" => nil },
-    { "Require" => [], "Replace" => [], "Exclude" => [] }
+    { "Require" => nil, "Replace" => nil, "Exclude" => nil, "Tool" => nil },
+    { "Require" => [], "Replace" => [], "Exclude" => [], "Tool" => [] }
   ].each do |fields|
     context "with empty sections #{fields}" do
       let(:data) { fields }
@@ -70,12 +71,13 @@ RSpec.describe Dependabot::GoModules::GoModManifest do
         expect(manifest.requirements).to eq([])
         expect(manifest.replacements).to eq([])
         expect(manifest.exclusions).to eq([])
+        expect(manifest.tool_paths).to be_empty
       end
     end
   end
 
   context "with unused fields" do
-    let(:data) { super().merge("Module" => false, "Go" => [], "Retract" => "ignored", "Future" => { "value" => nil }) }
+    let(:data) { super().merge("Go" => [], "Retract" => "ignored", "Future" => { "value" => nil }) }
 
     it "does not parse fields outside the consumed projection" do
       expect(manifest.requirements.first.path).to eq("rsc.io/quote")
@@ -154,7 +156,7 @@ RSpec.describe Dependabot::GoModules::GoModManifest do
 
   invalid_sections = [false, {}, 42, "do-not-echo-this"]
   invalid_entries = [nil, false, [], "do-not-echo-this"]
-  %w(Require Replace Exclude).each do |section|
+  %w(Require Replace Exclude Tool).each do |section|
     invalid_sections.each do |value|
       context "with #{section} #{value.inspect}" do
         let(:data) { super().merge(section => value) }
@@ -166,7 +168,7 @@ RSpec.describe Dependabot::GoModules::GoModManifest do
     invalid_entries.each do |value|
       context "with a malformed trailing #{section} entry #{value.inspect}" do
         let(:data) { super().tap { |fields| fields.fetch(section) << value } }
-        let(:invalid_index) { section == "Exclude" ? 1 : 2 }
+        let(:invalid_index) { data.fetch(section).length - 1 }
         let(:invalid_context) { "go mod edit -json for #{file_path}" }
 
         it "parses the whole list before returning any results" do
@@ -187,6 +189,8 @@ RSpec.describe Dependabot::GoModules::GoModManifest do
   end
 
   {
+    "Module.Path" => { "Module" => { "Path" => false } },
+    "Tool[0].Path" => { "Tool" => [{}] },
     "Require[0].Path" => { "Require" => [{ "Version" => "v1.0.0" }] },
     "Require[0].Version" => { "Require" => [{ "Path" => "example.com/module", "Version" => false }] },
     "Require[0].Indirect" => { "Require" => [{ "Path" => "example.com/module", "Indirect" => "do-not-echo-this" }] },

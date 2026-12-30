@@ -3,8 +3,8 @@
 
 require "dependabot/shared_helpers"
 require "dependabot/python/file_parser"
+require "dependabot/python/file_parser/pipfile_lock_document"
 require "dependabot/python/subprocess_error_context"
-require "json"
 require "sorbet-runtime"
 
 module Dependabot
@@ -57,9 +57,11 @@ module Dependabot
       def run_upgrade_and_fetch_version(constraint)
         run_upgrade(constraint)
 
-        updated_lockfile = JSON.parse(File.read("Pipfile.lock"))
+        updated_lockfile = FileParser::PipfileLockDocument.from_json(File.read("Pipfile.lock"), context: "Pipfile.lock")
+        section = lockfile_section
+        return unless section
 
-        fetch_version_from_parsed_lockfile(updated_lockfile)
+        updated_lockfile.version_for(section, dependency_name)&.gsub(/^==/, "")
       end
 
       # Called by Python::DependencyGrapher.
@@ -135,28 +137,19 @@ module Dependabot
 
       sig { returns(T.nilable(T::Array[String])) }
       def dependency_extras
-        return nil unless lockfile
+        return unless lockfile&.content
 
-        lockfile_content = T.must(lockfile).content
-        return nil unless lockfile_content
-
-        parsed_lockfile = JSON.parse(lockfile_content)
-        section_data = parsed_lockfile_section(parsed_lockfile, lockfile_section)
-        return nil unless section_data
-
-        dependency_data = section_data[dependency_name]
-        return nil unless dependency_data
-
-        dependency_data["extras"]
+        section = lockfile_section
+        original_lockfile.extras_for(section, dependency_name) if section
       end
 
-      sig { params(updated_lockfile: T::Hash[String, T.untyped]).returns(T.nilable(String)) }
-      def fetch_version_from_parsed_lockfile(updated_lockfile)
-        section_data = parsed_lockfile_section(updated_lockfile, lockfile_section)
-        return nil unless section_data
-
-        section_data.dig(dependency_name, "version")
-                    &.gsub(/^==/, "")
+      sig { returns(FileParser::PipfileLockDocument) }
+      def original_lockfile
+        file = T.must(lockfile)
+        @original_lockfile ||= T.let(
+          FileParser::PipfileLockDocument.from_json(T.must(file.content), context: file.path),
+          T.nilable(FileParser::PipfileLockDocument)
+        )
       end
 
       sig { params(command: String, fingerprint: T.nilable(String)).returns(String) }
@@ -183,34 +176,15 @@ module Dependabot
 
       sig { returns(T.nilable(String)) }
       def transitive_lockfile_section
-        parsed_lockfile = JSON.parse(T.must(T.must(lockfile).content))
         sections = Python::FileParser::DEPENDENCY_GROUP_KEYS.filter_map do |keys|
           section = keys.fetch(:lockfile)
-          section_data = parsed_lockfile_section(parsed_lockfile, section)
-          next unless section_data
-
-          section if section_data.key?(dependency_name)
+          section if original_lockfile.dependency?(section, dependency_name)
         end
 
         original_version = current_dependency.previous_version || current_dependency.version
         sections.find do |section|
-          parsed_lockfile.dig(section, dependency_name, "version")&.gsub(/^===?/, "") == original_version
+          original_lockfile.version_for(section, dependency_name)&.gsub(/^===?/, "") == original_version
         end || sections.first
-      end
-
-      sig do
-        params(
-          parsed_lockfile: T::Hash[String, T.untyped],
-          section: T.nilable(String)
-        ).returns(T.nilable(T::Hash[String, T.untyped]))
-      end
-      def parsed_lockfile_section(parsed_lockfile, section)
-        return nil unless section
-
-        section_data = parsed_lockfile[section]
-        return section_data if section_data.is_a?(Hash)
-
-        nil
       end
 
       sig { returns(String) }

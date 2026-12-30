@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "dependabot/dependency"
@@ -130,16 +130,17 @@ module Dependabot
 
       sig { returns(T.nilable(String)) }
       def detect_uv_version
-        version = uv_version.to_s.split("version ").last&.split(")")&.first
+        version = uv_version
+        return unless version
 
         log_if_version_malformed("uv", version)
 
-        version if version&.match?(/^\d+(?:\.\d+)*$/)
+        version if version.match?(/^\d+(?:\.\d+)*$/)
       rescue StandardError
         nil
       end
 
-      sig { returns(T.any(String, T.untyped)) }
+      sig { returns(T.nilable(String)) }
       def uv_version
         version_info = SharedHelpers.run_shell_command("pyenv exec uv --version")
         Dependabot.logger.info("Package manager uv, Info : #{version_info}")
@@ -345,7 +346,7 @@ module Dependabot
           .each do |file|
             path = file.name
             FileUtils.mkdir_p(Pathname.new(path).dirname)
-            File.write(path, remove_imports(file))
+            File.write(path, RequirementParser.content_for_helper(file))
           end
       end
 
@@ -371,22 +372,12 @@ module Dependabot
         end
       end
 
-      sig { params(file: T.untyped).returns(T.untyped) }
-      def remove_imports(file)
-        return file.content if file.path.end_with?(".tar.gz", ".whl", ".zip")
-
-        file.content.lines
-            .reject { |l| l.match?(/^['"]?(?<path>\..*?)(?=\[|#|'|"|$)/) }
-            .reject { |l| l.match?(/^(?:-e)\s+['"]?(?<path>.*?)(?=\[|#|'|"|$)/) }
-            .join
-      end
-
       sig { params(name: String, extras: T::Array[String]).returns(String) }
       def normalised_name(name, extras = [])
         FileParser.normalize_dependency_name(name, extras)
       end
 
-      sig { override.returns(T.untyped) }
+      sig { override.void }
       def check_required_files
         filenames = dependency_files.map(&:name)
         return if filenames.any? { |name| name.end_with?(".txt", ".in") }

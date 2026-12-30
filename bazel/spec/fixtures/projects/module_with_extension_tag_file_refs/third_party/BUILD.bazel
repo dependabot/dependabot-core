@@ -1,0 +1,3 @@
+load("//tools:sub/defs.bzl", "manifest")
+
+exports_files(["rust/Cargo.toml"])

@@ -1,10 +1,11 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "excon"
 require "sorbet-runtime"
 
 require "dependabot/bun/update_checker"
+require "dependabot/package/npm_package_json"
 require "dependabot/shared_helpers"
 
 module Dependabot
@@ -47,18 +48,18 @@ module Dependabot
 
         sig { returns(T::Boolean) }
         def package_json_may_be_for_library?
+          project_name = parsed_package_json.name_for_library_detection
           return false unless project_name
-          return false if T.must(project_name).match?(/\{\{.*\}\}/)
-          return false unless parsed_package_json["version"]
-          return false if parsed_package_json["private"]
+          return false if project_name.match?(/\{\{.*\}\}/)
+          return false unless parsed_package_json.version?
+          return false if parsed_package_json.private?
 
           true
         end
 
         sig { returns(T::Boolean) }
         def npm_response_matches_package_json?
-          project_description = parsed_package_json["description"]
-          return false unless project_description
+          return false unless parsed_package_json.description?
 
           # Check if the project is listed on npm. If it is, it's a library
           url = "#{registry.chomp('/')}/#{escaped_project_name}"
@@ -69,14 +70,14 @@ module Dependabot
           return false unless @project_npm_response.status == 200
 
           @project_npm_response.body.dup.force_encoding("UTF-8").encode
-                               .include?(project_description)
+                               .include?(parsed_package_json.description)
         rescue Excon::Error::Socket, Excon::Error::Timeout, URI::InvalidURIError
           false
         end
 
         sig { returns(T.nilable(String)) }
         def project_name
-          parsed_package_json.fetch("name", nil)
+          parsed_package_json.name_for_library_detection
         end
 
         sig { returns(T.nilable(String)) }
@@ -84,11 +85,11 @@ module Dependabot
           project_name&.gsub("/", "%2F")
         end
 
-        sig { returns(T::Hash[String, T.untyped]) }
+        sig { returns(Dependabot::Package::NpmPackageJson) }
         def parsed_package_json
           @parsed_package_json ||= T.let(
-            JSON.parse(T.must(package_json_file.content)),
-            T.nilable(T::Hash[String, T.untyped])
+            Dependabot::Package::NpmPackageJson.from_file(package_json_file),
+            T.nilable(Dependabot::Package::NpmPackageJson)
           )
         end
 

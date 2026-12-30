@@ -16,6 +16,7 @@ module Dependabot
 
       Audit = Dependabot::UpdateCheckers::VulnerabilityAudit
       FixUpdate = Dependabot::UpdateCheckers::VulnerabilityAudit::FixUpdate
+      LatestVersionDetails = T.type_alias { T::Hash[Symbol, T.nilable(T.any(String, Gem::Version))] }
 
       require_relative "update_checker/requirements_updater"
       require_relative "update_checker/library_detector"
@@ -37,7 +38,7 @@ module Dependabot
           requirements_update_strategy: T.nilable(Dependabot::RequirementsUpdateStrategy),
           dependency_group: T.nilable(Dependabot::DependencyGroup),
           update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
-          options: T::Hash[Symbol, T.untyped]
+          options: T::Hash[Symbol, T.anything]
         )
           .void
       end
@@ -62,7 +63,7 @@ module Dependabot
 
         @latest_version_for_git_dependency = T.let(nil, T.nilable(T.any(String, Gem::Version)))
         @latest_released_version = T.let(nil, T.nilable(Gem::Version))
-        @latest_version_details = T.let(nil, T.nilable(T::Hash[Symbol, T.untyped]))
+        @latest_version_details = T.let(nil, T.nilable(LatestVersionDetails))
         @latest_version_finder = T.let(nil, T.nilable(PackageLatestVersionFinder))
         @version_resolver = T.let(nil, T.nilable(VersionResolver))
         @subdependency_version_resolver = T.let(nil, T.nilable(SubdependencyVersionResolver))
@@ -101,7 +102,7 @@ module Dependabot
           if git_dependency?
             latest_version_for_git_dependency
           else
-            latest_version_details&.fetch(:version)
+            latest_version_details.fetch(:version)
           end
       end
 
@@ -184,7 +185,7 @@ module Dependabot
             # If the preferred_resolvable_version came back as anything other
             # than a version class or `nil` it must be because this is a git
             # dependency, for which we don't check resolvability.
-            latest_version_details&.fetch(:version, nil)&.to_s
+            latest_version_details[:version]&.to_s
           end
 
         @updated_requirements ||=
@@ -305,7 +306,7 @@ module Dependabot
         return conflicting_updated_dependencies if security_advisories.any? && vulnerability_audit.fix_available
 
         T.must(version_resolver.dependency_updates_from_full_unlock)
-         .map { |update_details| build_updated_dependency(update_details.transform_keys(&:to_sym)) }
+         .map { |update| build_updated_dependency(**update) }
       end
 
       # rubocop:disable Metrics/AbcSize
@@ -389,34 +390,34 @@ module Dependabot
 
       sig do
         params(
-          update_details: T::Hash[Symbol, T.untyped]
+          dependency: Dependabot::Dependency,
+          version: T.nilable(T.any(String, Gem::Version)),
+          previous_version: T.nilable(T.any(String, Gem::Version)),
+          removed: T::Boolean,
+          metadata: Dependabot::Dependency::Metadata
         ).returns(Dependabot::Dependency)
       end
-      def build_updated_dependency(update_details)
-        original_dep = update_details.fetch(:dependency)
-        removed = update_details.fetch(:removed, false)
-        version = update_details.fetch(:version).to_s unless removed
-        previous_version = update_details.fetch(:previous_version)&.to_s
-        metadata = update_details.fetch(:metadata, {})
+      def build_updated_dependency(dependency:, version:, previous_version:, removed: false, metadata: {})
+        new_version = version.to_s unless removed
 
         Dependency.new(
-          name: original_dep.name,
-          version: version,
+          name: dependency.name,
+          version: new_version,
           requirements: RequirementsUpdater.new(
-            requirements: original_dep.requirements,
-            updated_source: original_dep == dependency ? updated_source : original_source(original_dep),
-            latest_resolvable_version: version,
+            requirements: dependency.requirements,
+            updated_source: dependency == self.dependency ? updated_source : original_source(dependency),
+            latest_resolvable_version: new_version,
             update_strategy: T.must(requirements_update_strategy)
           ).updated_requirements,
-          previous_version: previous_version,
-          previous_requirements: original_dep.requirements,
-          package_manager: original_dep.package_manager,
+          previous_version: previous_version&.to_s,
+          previous_requirements: dependency.requirements,
+          package_manager: dependency.package_manager,
           removed: removed,
           metadata: metadata
         )
       end
 
-      sig { returns(T.nilable(T.any(String, Gem::Version, T.untyped))) }
+      sig { returns(T.nilable(Dependabot::Version)) }
       def latest_resolvable_transitive_security_fix_version_with_no_unlock
         versions = T.let([], T::Array[Gem::Version])
 
@@ -429,7 +430,7 @@ module Dependabot
         ).any?
         return nil unless fix_possible
 
-        latest_resolvable_version
+        T.cast(latest_resolvable_version, T.nilable(Dependabot::Version))
       end
 
       sig { returns(T.nilable(T.any(String, Dependabot::Version))) }
@@ -474,7 +475,7 @@ module Dependabot
           latest_version_finder.latest_version_from_registry
       end
 
-      sig { returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+      sig { returns(LatestVersionDetails) }
       def latest_version_details
         @latest_version_details ||=
           if git_dependency?

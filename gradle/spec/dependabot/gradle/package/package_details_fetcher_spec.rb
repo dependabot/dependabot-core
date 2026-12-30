@@ -501,6 +501,8 @@ RSpec.describe Dependabot::Gradle::Package::PackageDetailsFetcher do
         before do
           stub_request(:get, google_metadata_url)
             .to_return(status: 404, body: "")
+          stub_request(:get, magnusja_metadata_url)
+            .to_return(status: 404, body: "")
         end
 
         it { is_expected.to eq([]) }

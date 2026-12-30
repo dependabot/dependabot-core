@@ -2,7 +2,7 @@
 # frozen_string_literal: true
 
 require "json"
-require "yaml"
+require "dependabot/package/yarn_registry_config"
 require "dependabot/credential"
 require "dependabot/dependency_file"
 require "dependabot/registry_client"
@@ -17,11 +17,6 @@ module Dependabot
       # Keys for configurations
       REGISTRY_KEY = "registry"
       AUTH_KEY = "authToken"
-
-      # Yarn-specific keys
-      NPM_AUTH_TOKEN_KEY_FOR_YARN = "npmAuthToken"
-      NPM_SCOPE_KEY_FOR_YARN = "npmScopes"
-      NPM_REGISTER_KEY_FOR_YARN = "npmRegistryServer"
 
       # Environment variable keys
       COREPACK_NPM_REGISTRY_ENV = "COREPACK_NPM_REGISTRY" # For Corepack
@@ -215,12 +210,7 @@ module Dependabot
         return yarnrc_result if yarnrc_result[:registry]
 
         # Step 4: Check yarnrc.yml
-        yarnrc_yml_config = @registry_config_files[:yarnrc_yml]
-        yarnrc_yml_result = parse_npm_from_yarnrc_yml(yarnrc_yml_config)
-        return yarnrc_yml_result if yarnrc_yml_result[:registry]
-
-        # Default values if no registry is found
-        {}
+        Dependabot::Package::YarnRegistryConfig.registry_and_token(@registry_config_files[:yarnrc_yml])
       end
 
       sig { returns(T::Hash[Symbol, T.nilable(String)]) }
@@ -309,43 +299,6 @@ module Dependabot
         registry = global_registry || scoped_registry
 
         { registry: registry, auth_token: auth_token }
-      end
-
-      # rubocop:disable Metrics/PerceivedComplexity
-      sig { params(file: T.nilable(Dependabot::DependencyFile)).returns(T::Hash[Symbol, T.nilable(String)]) }
-      def parse_npm_from_yarnrc_yml(file)
-        content = file&.content
-        return { registry: nil, auth_token: nil } unless content
-
-        result = {}
-        yaml_data = safe_load_yaml(content)
-
-        # Step 1: Extract global registry and auth token
-        result[:registry] = yaml_data[NPM_REGISTER_KEY_FOR_YARN] if yaml_data.key?(NPM_REGISTER_KEY_FOR_YARN)
-        result[:auth_token] = yaml_data[NPM_AUTH_TOKEN_KEY_FOR_YARN] if yaml_data.key?(NPM_AUTH_TOKEN_KEY_FOR_YARN)
-
-        # Step 2: Fallback to any scoped registry and auth token if global is missing
-        if result[:registry].nil? && yaml_data.key?(NPM_SCOPE_KEY_FOR_YARN)
-          yaml_data[NPM_SCOPE_KEY_FOR_YARN].each do |_current_scope, config|
-            next unless config.is_a?(Hash)
-
-            result[:registry] ||= config[NPM_REGISTER_KEY_FOR_YARN]
-            result[:auth_token] ||= config[NPM_AUTH_TOKEN_KEY_FOR_YARN]
-          end
-        end
-
-        result
-      end
-      # rubocop:enable Metrics/PerceivedComplexity
-
-      # Safely loads the YAML content and logs any parsing errors
-      sig { params(content: String).returns(T::Hash[String, T.untyped]) }
-      def safe_load_yaml(content)
-        YAML.safe_load(content, permitted_classes: [Symbol, String]) || {}
-      rescue Psych::SyntaxError => e
-        # Log the error instead of raising it
-        Dependabot.logger.error("YAML parsing error: #{e.message}")
-        {}
       end
     end
   end

@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 
 require "dependabot/dependency_file"
+require "dependabot/bundler/helpers"
 require "dependabot/bundler/update_checker"
 require "dependabot/bundler/cached_lockfile_parser"
 require "dependabot/bundler/file_updater/gemspec_sanitizer"
@@ -120,7 +121,8 @@ module Dependabot
             ruby_version_file,
             tool_versions_file,
             *imported_ruby_files,
-            *specification_files
+            *specification_files,
+            *Helpers.yaml_support_files(dependency_files)
           ].compact
         end
         # rubocop:enable Metrics/AbcSize

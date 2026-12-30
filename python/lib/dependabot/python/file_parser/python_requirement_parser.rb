@@ -7,6 +7,7 @@ require "dependabot/errors"
 require "dependabot/shared_helpers"
 require "dependabot/python/file_parser"
 require "dependabot/python/file_parser/pipfile_document"
+require "dependabot/python/interpreter_requirements"
 require "dependabot/python/pip_compile_file_matcher"
 require "dependabot/python/requirement"
 
@@ -15,8 +16,9 @@ module Dependabot
     class FileParser
       class PythonRequirementParser
         extend T::Sig
+        include InterpreterRequirements
 
-        sig { returns(T::Array[Dependabot::DependencyFile]) }
+        sig { override.returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :dependency_files
 
         sig { params(dependency_files: T::Array[Dependabot::DependencyFile]).void }
@@ -24,29 +26,20 @@ module Dependabot
           @dependency_files = dependency_files
         end
 
-        sig { returns(T::Array[String]) }
+        sig { override.returns(T::Array[String]) }
         def user_specified_requirements
+          python_version = python_version_file_version
+          numeric_python_version = python_version if python_version&.match?(/\A\d+(?:\.\d+)*\z/)
+
           [
             pipfile_python_requirement,
+            numeric_python_version,
             pyproject_python_requirement,
             pip_compile_python_requirement,
-            python_version_file_version,
             runtime_file_python_version,
-            setup_file_requirement
+            setup_file_requirement,
+            (python_version unless numeric_python_version)
           ].compact
-        end
-
-        # TODO: Add better Python version detection using dependency versions
-        # (e.g., Django 2.x implies Python 3)
-        sig { returns(T::Array[String]) }
-        def imputed_requirements
-          requirement_files.flat_map do |file|
-            T.must(file.content).lines
-             .select { |l| l.include?(";") && l.include?("python") }
-             .filter_map { |l| l.match(/python_version(?<req>.*?["'].*?['"])/) }
-             .map { |re| T.must(re.named_captures.fetch("req")).gsub(/['"]/, "") }
-             .select { |r| valid_requirement?(r) }
-          end
         end
 
         private
@@ -113,8 +106,8 @@ module Dependabot
           end.reject(&:empty?)
 
           file_version = content_lines.first
-          return if file_version && file_version.empty?
-          return unless T.must(pyenv_versions).include?("#{file_version}\n")
+          return if file_version.nil? || file_version.empty?
+          return unless python_version_available?(file_version)
 
           file_version
         end
@@ -125,8 +118,8 @@ module Dependabot
 
           file_version = T.must(T.must(runtime_file).content)
                           .match(/(?<=python-).*/)&.to_s&.strip
-          return if file_version && file_version.empty?
-          return unless T.must(pyenv_versions).include?("#{file_version}\n")
+          return if file_version.nil? || file_version.empty?
+          return unless python_version_available?(file_version)
 
           file_version
         end
@@ -150,6 +143,21 @@ module Dependabot
           @pyenv_versions = T.let(run_command("pyenv install --list"), T.nilable(String))
         end
 
+        sig { params(version: String).returns(T::Boolean) }
+        def python_version_available?(version)
+          return true if supported_python_minor_version?(version)
+
+          T.must(pyenv_versions).include?("#{version}\n")
+        end
+
+        sig { params(version: String).returns(T::Boolean) }
+        def supported_python_minor_version?(version)
+          return false unless version.match?(/\A\d+\.\d+(?:\.\d+)?\z/)
+
+          major_minor = version.split(".").first(2).join(".")
+          Language::SUPPORTED_VERSIONS.any? { |supported_version| supported_version.to_s == major_minor }
+        end
+
         sig { params(command: String, env: T::Hash[String, String]).returns(String) }
         def run_command(command, env: {})
           SharedHelpers.run_shell_command(command, env: env, stderr_to_stdout: true)
@@ -166,14 +174,6 @@ module Dependabot
         sig { returns(T.class_of(Dependabot::Python::Requirement)) }
         def requirement_class
           Dependabot::Python::Requirement
-        end
-
-        sig { params(req_string: String).returns(T::Boolean) }
-        def valid_requirement?(req_string)
-          requirement_class.new(req_string)
-          true
-        rescue Gem::Requirement::BadRequirementError
-          false
         end
 
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
@@ -204,11 +204,6 @@ module Dependabot
         sig { returns(T.nilable(Dependabot::DependencyFile)) }
         def runtime_file
           dependency_files.find { |f| f.name.end_with?("runtime.txt") }
-        end
-
-        sig { returns(T::Array[Dependabot::DependencyFile]) }
-        def requirement_files
-          dependency_files.select { |f| f.name.end_with?(".txt") }
         end
 
         sig { returns(T::Array[DependencyFile]) }

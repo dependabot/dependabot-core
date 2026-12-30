@@ -931,9 +931,10 @@ module Dependabot
           retries = 0
           begin
             SharedHelpers.run_shell_command(
-              <<~CMD
+              <<~CMD,
                 git clone #{clone_options.string} #{source.url} #{path}
               CMD
+              fingerprint: "git clone <options> <url> <path>"
             )
 
             @submodules = find_submodules(path)

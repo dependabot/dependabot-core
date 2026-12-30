@@ -116,7 +116,7 @@ module Dependabot
 
             File.write(module_file.name, updated_module_content)
 
-            run_bazel_mod_tidy_command
+            run_bazel_mod_deps_command
 
             File.read("MODULE.bazel.lock")
           end
@@ -160,12 +160,12 @@ module Dependabot
         end
 
         sig { void }
-        def run_bazel_mod_tidy_command
+        def run_bazel_mod_deps_command
           bazel_command = bazelisk_available? ? "bazelisk" : "bazel"
 
           SharedHelpers.run_shell_command(
-            "#{bazel_command} mod tidy --lockfile_mode=update",
-            fingerprint: "#{bazel_command} mod tidy --lockfile_mode=update"
+            "#{bazel_command} mod deps --lockfile_mode=update",
+            fingerprint: "#{bazel_command} mod deps --lockfile_mode=update"
           )
 
           return if File.exist?("MODULE.bazel.lock")

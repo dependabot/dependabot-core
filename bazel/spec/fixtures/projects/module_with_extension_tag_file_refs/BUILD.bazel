@@ -1,0 +1,3 @@
+load("//root_tools:defs.bzl", "root_helper")
+
+exports_files(["Cargo.lock", "Cargo.toml"])

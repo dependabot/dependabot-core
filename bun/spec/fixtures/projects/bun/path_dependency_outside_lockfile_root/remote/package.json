@@ -1,0 +1,7 @@
+{
+  "name": "remote",
+  "version": "0.0.1",
+  "dependencies": {
+    "etag": "^1.0.0"
+  }
+}

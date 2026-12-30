@@ -25,7 +25,7 @@ module Dependabot
 
         abstract!
 
-        sig { abstract.returns(T::Hash[Symbol, T.untyped]) }
+        sig { abstract.returns(T::Hash[Symbol, T.anything]) }
         def options; end
 
         sig { abstract.returns(T::Array[Dependabot::DependencyFile]) }
@@ -257,10 +257,10 @@ module Dependabot
           private_registry_credentials.filter_map { |cred| cred["host"] }.first
         end
 
-        sig { returns(T::Array[T::Hash[String, T.untyped]]) }
+        sig { returns(T::Array[T::Hash[String, String]]) }
         def inaccessible_git_dependencies
           in_a_native_bundler_context(error_handling: false) do |tmp_dir|
-            git_specs = NativeHelpers.run_bundler_subprocess(
+            result = NativeHelpers.run_bundler_subprocess(
               bundler_version: bundler_version,
               function: "git_specs",
               options: options,
@@ -270,16 +270,22 @@ module Dependabot
                 credentials: credentials
               }
             )
-            git_specs.reject do |spec|
-              uri = URI.parse(spec.fetch("auth_uri"))
-              next false unless uri.scheme&.match?(/https?/o)
+            specs_with_uris = HelperRecords.git_specs(result).map do |spec|
+              [spec, URI.parse(spec.fetch("auth_uri"))]
+            rescue URI::InvalidURIError
+              raise URI::InvalidURIError.new("Invalid git_specs auth_uri"), cause: nil
+            end
 
-              Dependabot::RegistryClient.get(
+            specs_with_uris.filter_map do |spec, uri|
+              next spec unless uri.scheme&.match?(/https?/o)
+
+              response = Dependabot::RegistryClient.get(
                 url: uri.to_s,
                 headers: { "Accept-Encoding" => "gzip" }
-              ).status == 200
+              )
+              spec unless response.status == 200
             rescue Excon::Error::Socket, Excon::Error::Timeout
-              false
+              spec
             end
           end
         end

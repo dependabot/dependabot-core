@@ -93,6 +93,24 @@ module Dependabot
       extend T::Sig
       include Dependabot::HasSentryContext
 
+      # Values that change between runs of the same failing command. Replacing them keeps
+      # identical failures in one Sentry issue when no explicit fingerprint is given.
+      FINGERPRINT_NORMALIZERS = T.let(
+        [
+          [%r{\b[a-z][a-z0-9+.-]*://[^\s"']+}i, "<url>"],
+          [%r{(?:/home/dependabot|/tmp|/private/var/folders|/var/folders)(?:/[^\s"']*)?(?![^\s"'])}, "<path>"],
+          [%r{(?<=[\w/])@v?\d+(?:\.[\w+-]+)*}, "@<version>"]
+        ].freeze,
+        T::Array[[Regexp, String]]
+      )
+
+      sig { params(command: String).returns(String) }
+      def self.normalize_fingerprint(command)
+        FINGERPRINT_NORMALIZERS.reduce(command.strip) do |fingerprint, (pattern, placeholder)|
+          fingerprint.gsub(pattern, placeholder)
+        end
+      end
+
       sig { returns(String) }
       attr_reader :error_class
 
@@ -114,14 +132,24 @@ module Dependabot
         super(message)
         @error_class = T.let(error_class || "HelperSubprocessFailed", String)
         @error_context = error_context
-        fingerprint = error_context[:fingerprint] || error_context[:command]
-        @fingerprint = T.let(fingerprint.is_a?(String) ? fingerprint : nil, T.nilable(String))
+        @fingerprint = T.let(fingerprint_for(error_context), T.nilable(String))
         @trace = trace
       end
 
       sig { override.returns(ErrorContext) }
       def sentry_context
         { fingerprint: [@fingerprint], extra: @error_context.except(:stderr_output, :fingerprint) }
+      end
+
+      private
+
+      sig { params(error_context: ErrorContext).returns(T.nilable(String)) }
+      def fingerprint_for(error_context)
+        fingerprint = error_context[:fingerprint]
+        return fingerprint if fingerprint.is_a?(String)
+
+        command = error_context[:command]
+        command.is_a?(String) ? self.class.normalize_fingerprint(command) : nil
       end
     end
 

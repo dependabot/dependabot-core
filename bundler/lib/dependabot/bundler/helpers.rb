@@ -25,6 +25,13 @@ module Dependabot
       BUNDLER_GEM_NAME = "bundler"
       LANGUAGE = "ruby"
 
+      sig do
+        params(files: T::Array[Dependabot::DependencyFile]).returns(T::Array[Dependabot::DependencyFile])
+      end
+      def self.yaml_support_files(files)
+        files.select { |file| file.support_file? && file.name.end_with?(".yml", ".yaml") }
+      end
+
       sig { params(lockfile: T.nilable(Dependabot::DependencyFile)).returns(String) }
       def self.bundler_version(lockfile)
         return DEFAULT unless lockfile

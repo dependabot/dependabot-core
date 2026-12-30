@@ -1,9 +1,10 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "dependabot/update_checkers"
 require "dependabot/update_checkers/base"
 require "dependabot/julia/registry_client"
+require "dependabot/julia/registry_options"
 require "dependabot/julia/requirement"
 
 module Dependabot
@@ -15,38 +16,6 @@ module Dependabot
     class UpdateChecker < Dependabot::UpdateCheckers::Base
       extend T::Sig
 
-      sig do
-        params(
-          dependency: Dependabot::Dependency,
-          dependency_files: T::Array[Dependabot::DependencyFile],
-          credentials: T::Array[Dependabot::Credential],
-          repo_contents_path: T.nilable(String),
-          ignored_versions: T::Array[String],
-          raise_on_ignored: T::Boolean,
-          security_advisories: T::Array[Dependabot::SecurityAdvisory],
-          requirements_update_strategy: T.nilable(Dependabot::RequirementsUpdateStrategy),
-          dependency_group: T.nilable(Dependabot::DependencyGroup),
-          update_cooldown: T.nilable(Dependabot::Package::ReleaseCooldownOptions),
-          options: T::Hash[Symbol, T.untyped]
-        ).void
-      end
-      def initialize(
-        dependency:,
-        dependency_files:,
-        credentials:,
-        repo_contents_path: nil,
-        ignored_versions: [],
-        raise_on_ignored: false,
-        security_advisories: [],
-        requirements_update_strategy: nil,
-        dependency_group: nil,
-        update_cooldown: nil,
-        options: {}
-      )
-        super
-        @custom_registries = T.let(nil, T.nilable(T::Array[T::Hash[Symbol, T.untyped]]))
-      end
-
       sig { override.returns(T.nilable(Gem::Version)) }
       def latest_version
         # A standard library has no registry target: Julia pins the version,
@@ -56,20 +25,12 @@ module Dependabot
         @latest_version ||= T.let(latest_version_finder.latest_version, T.nilable(Gem::Version))
       end
 
-      sig { returns(T::Array[T::Hash[Symbol, T.untyped]]) }
+      sig { returns(T::Array[T::Hash[Symbol, String]]) }
       def custom_registries
-        return @custom_registries if @custom_registries
-
-        registries_config = T.cast(options[:registries], T.nilable(T::Hash[Symbol, T.anything]))
-        registries = T.cast(registries_config&.dig(:julia), T.nilable(T::Array[T.untyped])) || []
-        # Convert string keys to symbols if needed
-        @custom_registries = registries.map do |registry|
-          if registry.is_a?(Hash)
-            registry.transform_keys(&:to_sym)
-          else
-            T.cast(registry, T::Hash[Symbol, T.untyped])
-          end
-        end
+        @custom_registries ||= T.let(
+          RegistryOptions.parse(options[:registries]),
+          T.nilable(T::Array[T::Hash[Symbol, String]])
+        )
       end
 
       sig { override.returns(T.nilable(Gem::Version)) }
@@ -173,7 +134,7 @@ module Dependabot
         )
       end
 
-      sig { returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+      sig { returns(T.nilable(T::Hash[Symbol, Object])) }
       def cooldown_config
         return nil unless update_cooldown
 

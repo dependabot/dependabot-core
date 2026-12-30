@@ -4,6 +4,7 @@
 require "toml-rb"
 require "sorbet-runtime"
 require "dependabot/dependency_file"
+require "dependabot/python/file_parser/pyproject_document"
 require "dependabot/uv/file_fetcher"
 
 module Dependabot
@@ -11,6 +12,8 @@ module Dependabot
     class FileFetcher < Dependabot::Python::SharedFileFetcher
       class WorkspaceFetcher
         extend T::Sig
+
+        PyprojectDocument = Dependabot::Python::FileParser::PyprojectDocument
 
         README_FILENAMES = %w(README.md README.rst README.txt README).freeze
 
@@ -23,7 +26,7 @@ module Dependabot
         def initialize(file_fetcher, pyproject)
           @file_fetcher = file_fetcher
           @pyproject = pyproject
-          @parsed_pyproject = T.let(nil, T.nilable(T::Hash[String, T.untyped]))
+          @parsed_pyproject = T.let(nil, T.nilable(PyprojectDocument))
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -68,17 +71,7 @@ module Dependabot
         def uv_sources_workspace_dependencies
           return [] unless @pyproject
 
-          uv_sources = parsed_pyproject.dig("tool", "uv", "sources")
-          return [] unless uv_sources
-
-          uv_sources.filter_map do |name, source_config|
-            if source_config.is_a?(Hash) && source_config["workspace"] == true
-              {
-                name: T.cast(name, String),
-                file: @pyproject.name
-              }
-            end
-          end
+          parsed_pyproject.uv_workspace_source_names.map { |name| { name: name, file: @pyproject.name } }
         end
 
         private
@@ -250,10 +243,7 @@ module Dependabot
         def workspace_member_paths
           return [] unless @pyproject
 
-          members = parsed_pyproject.dig("tool", "uv", "workspace", "members")
-          return [] unless members.is_a?(Array)
-
-          members.grep(String).flat_map { |pattern| expand_workspace_pattern(pattern) }
+          parsed_pyproject.workspace_members_for_discovery.flat_map { |pattern| expand_workspace_pattern(pattern) }
         end
 
         sig { params(pattern: String).returns(T::Array[String]) }
@@ -287,13 +277,9 @@ module Dependabot
           paths.select { |path| File.fnmatch?(pattern_without_dot_slash, path, File::FNM_PATHNAME) }
         end
 
-        sig { returns(T::Hash[String, T.untyped]) }
+        sig { returns(PyprojectDocument) }
         def parsed_pyproject
-          cached = @parsed_pyproject
-          return cached if cached
-          return {} unless @pyproject
-
-          @parsed_pyproject = TomlRB.parse(@pyproject.content)
+          @parsed_pyproject ||= PyprojectDocument.from_content(T.must(@pyproject&.content))
         end
 
         # Delegate methods to file_fetcher

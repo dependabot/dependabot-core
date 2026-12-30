@@ -143,6 +143,7 @@ module Dependabot
           write_gemspecs(path_gemspecs)
           write_specification_files
           write_imported_ruby_files
+          write_yaml_support_files
 
           evaled_gemfiles.each do |file|
             path = file.name
@@ -194,6 +195,14 @@ module Dependabot
             path = file.name
             FileUtils.mkdir_p(Pathname.new(path).dirname)
             File.write(path, file.content)
+          end
+        end
+
+        sig { void }
+        def write_yaml_support_files
+          Helpers.yaml_support_files(dependency_files).each do |file|
+            FileUtils.mkdir_p(Pathname.new(file.name).dirname)
+            File.write(file.name, file.content)
           end
         end
 

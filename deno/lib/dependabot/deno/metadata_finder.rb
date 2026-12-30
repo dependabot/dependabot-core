@@ -1,9 +1,10 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "json"
 require "dependabot/metadata_finders"
 require "dependabot/metadata_finders/base"
+require "dependabot/package/npm_registry_metadata"
 require "dependabot/registry_client"
 
 module Dependabot
@@ -12,6 +13,11 @@ module Dependabot
       extend T::Sig
 
       private
+
+      sig { override.returns(T::Boolean) }
+      def source_from_package_metadata?
+        true
+      end
 
       sig { override.returns(T.nilable(Dependabot::Source)) }
       def look_up_source
@@ -30,9 +36,7 @@ module Dependabot
         response = Dependabot::RegistryClient.get(
           url: "https://registry.npmjs.org/#{dependency.name}"
         )
-        data = JSON.parse(response.body)
-
-        repo = data.dig("repository", "url")
+        repo = Dependabot::Package::NpmRegistryMetadata.from_json(response.body).repository_url
         return nil unless repo
 
         Source.from_url(repo)

@@ -39,7 +39,7 @@ module Dependabot
         fetched_files += referenced_files_from_modules
         fetched_files += downloader_config_files
 
-        return fetched_files if fetched_files.any?
+        return fetched_files.uniq(&:name) if fetched_files.any?
 
         raise Dependabot::DependencyFileNotFound.new(nil, self.class.required_files_message)
       end
@@ -135,15 +135,21 @@ module Dependabot
         included_module_files = fetch_included_module_files(directories_with_files)
         files += included_module_files
         all_module_files = module_files + included_module_files
+        local_repo_names = root_module_repo_names(all_module_files)
+        traversal_state = BzlFileFetcher::TraversalState.new
 
         all_module_files.each do |module_file|
-          module_refs = fetch_module_referenced_files(module_file, directories_with_files)
+          module_refs = fetch_module_referenced_files(
+            module_file,
+            directories_with_files,
+            local_repo_names,
+            traversal_state
+          )
           files += T.cast(module_refs[:files], T::Array[DependencyFile])
           T.cast(module_refs[:local_override_dirs], T::Array[String]).each { |dir| local_override_directories.add(dir) }
         end
 
-        tree_fetcher = DirectoryTreeFetcher.new(fetcher: self)
-        files += tree_fetcher.fetch_build_files_for_directories(directories_with_files)
+        files += fetch_build_files_with_loads(directories_with_files, local_repo_names, traversal_state)
         files += fetch_local_override_directory_trees(local_override_directories)
 
         files
@@ -153,30 +159,83 @@ module Dependabot
       sig do
         params(
           module_file: DependencyFile,
-          directories_with_files: T::Set[String]
+          directories_with_files: T::Set[String],
+          local_repo_names: T::Array[String],
+          traversal_state: BzlFileFetcher::TraversalState
         ).returns(T::Hash[Symbol, T.anything])
       end
-      def fetch_module_referenced_files(module_file, directories_with_files)
+      def fetch_module_referenced_files(module_file, directories_with_files, local_repo_names, traversal_state)
         files = T.let([], T::Array[DependencyFile])
         local_override_dirs = T.let([], T::Array[String])
 
-        extractor = ModulePathExtractor.new(module_file: module_file)
-        file_paths, directory_paths = extractor.extract_paths
+        extractor = ModulePathExtractor.new(module_file: module_file, local_repo_names: local_repo_names)
+        file_paths, directory_paths, package_paths = extractor.extract_paths
 
-        bzl_fetcher = BzlFileFetcher.new(module_file: module_file, fetcher: self)
+        bzl_fetcher = BzlFileFetcher.new(
+          source_file: module_file,
+          fetcher: self,
+          local_repo_names: local_repo_names,
+          traversal_state: traversal_state
+        )
         bzl_files = bzl_fetcher.fetch_bzl_files
 
-        bzl_files.each do |file|
-          dir = File.dirname(file.name)
-          directories_with_files.add(dir) unless dir == "."
-        end
+        directories_with_files.merge(bzl_fetcher.package_directories)
 
         files += bzl_files
+        package_paths.each { |path| directories_with_files.add(path) }
         files += fetch_paths_and_track_directories(file_paths, directories_with_files)
 
         directory_paths.each { |dir| local_override_dirs << dir unless dir == "." }
 
         { files: files, local_override_dirs: local_override_dirs }
+      end
+
+      sig do
+        params(
+          directories: T::Set[String],
+          local_repo_names: T::Array[String],
+          traversal_state: BzlFileFetcher::TraversalState
+        ).returns(T::Array[DependencyFile])
+      end
+      def fetch_build_files_with_loads(directories, local_repo_names, traversal_state)
+        files = T.let([], T::Array[DependencyFile])
+        pending = directories.dup
+        visited = T.let(Set.new, T::Set[String])
+        tree_fetcher = DirectoryTreeFetcher.new(fetcher: self)
+
+        until pending.empty?
+          visited.merge(pending)
+          build_files = tree_fetcher.fetch_build_files_for_directories(pending)
+          pending = Set.new
+
+          build_files.each do |build_file|
+            files << build_file
+            bzl_fetcher = BzlFileFetcher.new(
+              source_file: build_file,
+              fetcher: self,
+              local_repo_names: local_repo_names,
+              traversal_state: traversal_state
+            )
+            files.concat(bzl_fetcher.fetch_bzl_files)
+            pending.merge(bzl_fetcher.package_directories - visited)
+          end
+        end
+
+        files.uniq(&:name)
+      end
+
+      sig { params(module_files: T::Array[DependencyFile]).returns(T::Array[String]) }
+      def root_module_repo_names(module_files)
+        root_module = module_files.find { |file| file.name == MODULE_FILE }
+        return [] unless root_module
+
+        parser = FileParser::StarlarkParser.new(T.must(root_module.content), resolve_variables: true)
+        module_call = parser.parse_function_calls.find { |function_call| function_call.name == "module" }
+        return [] unless module_call
+
+        repo_name = module_call.arguments["repo_name"]
+        repo_name = module_call.arguments["name"] unless repo_name.is_a?(String)
+        repo_name.is_a?(String) && !repo_name.empty? ? [repo_name] : []
       end
 
       # Fetches all files included via include() statements from module files.
@@ -215,6 +274,8 @@ module Dependabot
       def fetch_paths_and_track_directories(paths, directories)
         files = T.let([], T::Array[DependencyFile])
         paths.each do |path|
+          next if repo_contents_path && File.directory?(File.join(clone_repo_contents, directory, path))
+
           # Track the directory regardless of whether the file exists
           dir = File.dirname(path)
           directories.add(dir) unless dir == "."

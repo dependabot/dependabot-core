@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require "dependabot/clients/github_with_retries"
 require "dependabot/source"
 require "dependabot/credential"
 
@@ -54,7 +55,7 @@ module Dependabot
         @changelog_finder ||= T.let(
           ChangelogFinder.new(
             dependency: dependency,
-            source: source,
+            source: content_source,
             credentials: credentials,
             suggested_changelog_url: suggested_changelog_url
           ),
@@ -68,7 +69,7 @@ module Dependabot
         @changelog_finder ||= T.let(
           ChangelogFinder.new(
             dependency: dependency,
-            source: source,
+            source: content_source,
             credentials: credentials,
             suggested_changelog_url: suggested_changelog_url
           ),
@@ -82,7 +83,7 @@ module Dependabot
         @changelog_finder ||= T.let(
           ChangelogFinder.new(
             dependency: dependency,
-            source: source,
+            source: content_source,
             credentials: credentials,
             suggested_changelog_url: suggested_changelog_url
           ),
@@ -96,7 +97,7 @@ module Dependabot
         @changelog_finder ||= T.let(
           ChangelogFinder.new(
             dependency: dependency,
-            source: source,
+            source: content_source,
             credentials: credentials,
             suggested_changelog_url: suggested_changelog_url
           ),
@@ -110,7 +111,7 @@ module Dependabot
         @release_finder ||= T.let(
           ReleaseFinder.new(
             dependency: dependency,
-            source: source,
+            source: content_source,
             credentials: credentials
           ),
           T.nilable(ReleaseFinder)
@@ -123,7 +124,7 @@ module Dependabot
         @release_finder ||= T.let(
           ReleaseFinder.new(
             dependency: dependency,
-            source: source,
+            source: content_source,
             credentials: credentials
           ),
           T.nilable(ReleaseFinder)
@@ -136,7 +137,7 @@ module Dependabot
         @commits_finder ||= T.let(
           CommitsFinder.new(
             dependency: dependency,
-            source: source,
+            source: content_source,
             credentials: credentials
           ),
           T.nilable(CommitsFinder)
@@ -149,7 +150,7 @@ module Dependabot
         @commits_finder ||= T.let(
           CommitsFinder.new(
             dependency: dependency,
-            source: source,
+            source: content_source,
             credentials: credentials
           ),
           T.nilable(CommitsFinder)
@@ -189,6 +190,57 @@ module Dependabot
       sig { overridable.returns(T.nilable(Dependabot::Source)) }
       def look_up_source
         raise NotImplementedError
+      end
+
+      # Whether the source was chosen by package metadata (e.g. a registry's
+      # repository field), which the package publisher controls rather than
+      # the repository being updated.
+      sig { overridable.returns(T::Boolean) }
+      def source_from_package_metadata?
+        false
+      end
+
+      # The source to read changelogs, release notes and commits from. Package
+      # metadata can name a private repository that this job's credentials can
+      # read, so its content is only used when the repository is public on
+      # github.com. Other hosts can't be shown to be publicly readable.
+      sig { returns(T.nilable(Dependabot::Source)) }
+      def content_source
+        return @content_source if defined?(@content_source)
+
+        candidate = source
+        @content_source = T.let(
+          candidate && content_readable?(candidate) ? candidate : nil,
+          T.nilable(Dependabot::Source)
+        )
+      end
+
+      sig { params(candidate: Dependabot::Source).returns(T::Boolean) }
+      def content_readable?(candidate)
+        return true unless source_from_package_metadata?
+
+        safe_directory?(candidate.directory) && public_repository?(candidate)
+      end
+
+      # The directory is interpolated into GitHub API paths, so a segment like
+      # `..` could point the request at a different repository.
+      sig { params(directory: T.nilable(String)).returns(T::Boolean) }
+      def safe_directory?(directory)
+        return true if directory.nil?
+        return false if directory.match?(/[%\\]/)
+
+        directory.split("/").none?("..")
+      end
+
+      sig { params(candidate: Dependabot::Source).returns(T::Boolean) }
+      def public_repository?(candidate)
+        return false unless candidate.provider == "github" && candidate.hostname == "github.com"
+
+        Dependabot::Clients::GithubWithRetries
+          .for_source(source: candidate, credentials: credentials)
+          .public_repository?(candidate.repo)
+      rescue Octokit::Error, Faraday::Error, JSON::ParserError
+        false
       end
 
       sig { returns(T::Boolean) }

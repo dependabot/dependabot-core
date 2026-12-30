@@ -1,7 +1,6 @@
 # typed: strict
 # frozen_string_literal: true
 
-require "toml-rb"
 require "sorbet-runtime"
 
 require "dependabot/file_fetchers"
@@ -9,6 +8,7 @@ require "dependabot/file_fetchers/base"
 require "dependabot/python/language_version_manager"
 require "dependabot/python/requirement_parser"
 require "dependabot/python/requirement_references"
+require "dependabot/python/file_parser/pyproject_document"
 require "dependabot/python/file_parser/pyproject_files_parser"
 require "dependabot/python/file_parser/python_requirement_parser"
 require "dependabot/errors"
@@ -40,7 +40,7 @@ module Dependabot
         false
       end
 
-      sig { override.returns(T.nilable(T::Hash[Symbol, T.untyped])) }
+      sig { override.returns({ languages: { python: T::Hash[String, String] } }) }
       def ecosystem_versions
         python_requirement_parser = FileParser::PythonRequirementParser.new(dependency_files: files)
         language_version_manager = LanguageVersionManager.new(python_requirement_parser: python_requirement_parser)
@@ -48,7 +48,7 @@ module Dependabot
         {
           languages: {
             python: {
-              "raw" => language_version_manager.user_specified_python_version || "unknown",
+              "raw" => python_requirement_parser.user_specified_requirements.first || "unknown",
               "max" => language_version_manager.python_major_minor
             }
           }
@@ -150,16 +150,14 @@ module Dependabot
           child_requirement_in_files
       end
 
-      sig { returns(T::Hash[String, T.untyped]) }
+      sig { returns(FileParser::PyprojectDocument) }
       def parsed_pyproject
         raise "No pyproject.toml" unless pyproject
 
         @parsed_pyproject ||= T.let(
-          TomlRB.parse(T.must(pyproject).content),
-          T.nilable(T::Hash[String, T.untyped])
+          FileParser::PyprojectDocument.from_file(T.must(pyproject)),
+          T.nilable(FileParser::PyprojectDocument)
         )
-      rescue TomlRB::ParseError, TomlRB::ValueOverwriteError
-        raise Dependabot::DependencyFileNotParseable, T.must(pyproject).path
       end
 
       sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -186,7 +184,7 @@ module Dependabot
         )
       end
 
-      sig { params(requirements_dir: T.untyped).returns(T::Array[Dependabot::DependencyFile]) }
+      sig { params(requirements_dir: Dependabot::FileFetchers::RepositoryContent).returns(T::Array[DependencyFile]) }
       def req_files_for_dir(requirements_dir)
         dir = directory.gsub(%r{(^/|/$)}, "")
         relative_reqs_dir =

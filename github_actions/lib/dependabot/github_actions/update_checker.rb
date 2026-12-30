@@ -260,8 +260,7 @@ module Dependabot
         params(
           source: T.nilable(Dependabot::DependencyRequirement::ObjectHash),
           onboarded: T::Boolean
-        )
-          .returns(T.nilable(String))
+        ).returns(T.nilable(String))
       end
       def updated_ref(source, onboarded: false)
         # TODO: Support Docker sources
@@ -270,18 +269,14 @@ module Dependabot
         git_source = git_source_for(source)
         current_ref = git_source&.fetch(:ref, nil)
         finder = onboarded ? latest_version_finder_for(git_source) : T.must(latest_version_finder)
-
         if vulnerable? && (new_tag = finder.lowest_security_fix_release)
           return ref_for_release(new_tag.details, current_ref: current_ref)
         end
 
         source_git_commit_checker = git_helper.git_commit_checker_for(git_source)
 
-        # Return the git tag if updating a pinned version
-        if source_git_commit_checker.pinned_ref_looks_like_version? &&
-           (new_tag = finder.latest_version_tag_respecting_cooldown)
-          return ref_for_release(new_tag, current_ref: current_ref)
-        end
+        release_ref = version_ref_for_update(source_git_commit_checker, finder, current_ref)
+        return release_ref if release_ref
 
         # Return the pinned git commit if one is available
         if source_git_commit_checker.pinned_ref_looks_like_commit_sha? &&
@@ -291,6 +286,56 @@ module Dependabot
 
         # Otherwise we can't update the ref
         nil
+      end
+
+      sig do
+        params(
+          source_checker: Dependabot::GitCommitChecker,
+          finder: LatestVersionFinder,
+          current_ref: T.nilable(String)
+        ).returns(T.nilable(String))
+      end
+      def version_ref_for_update(source_checker, finder, current_ref)
+        return unless source_checker.pinned_ref_looks_like_version?
+
+        latest_tag = finder.latest_version_tag_respecting_cooldown
+        return unless latest_tag
+        return current_ref if release_downgrades_ref?(source_checker, current_ref, latest_tag)
+
+        ref_for_release(latest_tag, current_ref: current_ref)
+      end
+
+      sig do
+        params(
+          source_checker: Dependabot::GitCommitChecker,
+          current_ref: T.nilable(String),
+          release: Dependabot::GitTagDetails
+        ).returns(T::Boolean)
+      end
+      def release_downgrades_ref?(source_checker, current_ref, release)
+        return false unless source_checker.pinned_ref_looks_like_version?
+        return false unless current_ref && release.version && version_class.correct?(current_ref)
+
+        version_class.new(current_ref) > concrete_release_version(release)
+      end
+
+      # Floating tags like `v3` are compared as `3.0.0`, so resolve them to the most
+      # specific version tag pointing at the same commit before comparing.
+      sig { params(release: Dependabot::GitTagDetails).returns(Dependabot::Version) }
+      def concrete_release_version(release)
+        version = version_class.new(T.must(release.version).to_s)
+        commit_sha = release.commit_sha
+        return version unless commit_sha
+
+        major = version.segments.first
+        matching_versions = git_metadata_fetcher.refs_for_upload_pack.filter_map do |ref|
+          next unless ref.ref_type == Dependabot::RefType::Tag
+          next unless ref.commit_sha == commit_sha && version_class.correct?(ref.name)
+
+          tag_version = version_class.new(ref.name)
+          tag_version if tag_version.segments.first == major
+        end
+        T.must([version, *matching_versions].max)
       end
 
       sig { returns(T::Boolean) }
