@@ -15,8 +15,13 @@ RUN apt-get update \
   && NODE_MAJOR=22 \
   && echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_$NODE_MAJOR.x nodistro main" | tee /etc/apt/sources.list.d/nodesource.list
 
+# Pinned: Node 22.24.0 breaks the devcontainer CLI's proxied registry requests
+# with "socket hang up" (https://github.com/nodejs/node/issues/68144).
+# Unpin once fixed upstream.
+ARG NODE_VERSION=22.23.5-1nodesource1
+
 RUN apt-get update -y \
-  && apt-get install -y --no-install-recommends nodejs \
+  && apt-get install -y --no-install-recommends nodejs=$NODE_VERSION \
   && rm -rf /var/lib/apt/lists/* \
   && npm install -g @devcontainers/cli \
   && rm -rf ~/.npm
