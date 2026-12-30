@@ -38457,6 +38457,9 @@ dummy-cache 1.0.0 3be0deb0714450a2b4d02bc8315f89fb
 dummy-git-dependency 1.1.0,1.0.0 f18d17f515555f720145c27d244fbe72
 dummy-pkg-a 1.0.0,1.0.1,1.1.0,2.0.0,2.1.0.rc1 3c5834b0450820da13956ca11e668e7a
 dummy-pkg-b 1.0.0,1.1.0,1.2.0 3a55f5f8a99bf9a76a61f34e5a1226fc
+dummy-pkg-c 1.0.0,1.1.0 3b1ae40da857f0695e91558c7e43ae97
+dummy-pkg-d 1.0.0,1.1.0 ba05cea8976cc4efdd70616c481e2799
+dummy-pkg-e 1.0.0,1.1.0 706c94be6dd80e1dfae85b83f7bf862f
 dummy-serializer 0.0.2 bdb282fa4234c13b980d3b6bf20f32ce
 dummy_data 0.9,0.9.1,0.9.2,0.9.3,0.9.4,0.9.5,0.9.6 e5951cf38583c04ec7eeecbdba35d01d
 dummy_dropbox 0.0.1,0.0.2,0.0.7,0.0.9,0.0.11 7bfa9f93971424772df3d36843f0ed8e
