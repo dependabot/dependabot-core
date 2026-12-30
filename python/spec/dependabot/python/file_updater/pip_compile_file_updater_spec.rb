@@ -86,6 +86,25 @@ RSpec.describe Dependabot::Python::FileUpdater::PipCompileFileUpdater do
       expect(updated_files.first.content).not_to include("--hash=sha")
     end
 
+    context "when the dependency files are in a subdirectory" do
+      let(:manifest_file) do
+        Dependabot::DependencyFile.new(
+          name: "requirements/test.in",
+          content: fixture("pip_compile_files", manifest_fixture_name),
+          directory: "/pkgs/models/a/versions/v1"
+        )
+      end
+
+      it "compiles in a temporary copy of that directory" do
+        expect(Dependabot::SharedHelpers)
+          .to receive(:in_a_temporary_directory)
+          .with("/pkgs/models/a/versions/v1")
+          .and_return([])
+
+        expect(updater.send(:compile_new_requirement_files)).to eq([])
+      end
+    end
+
     context "with a mismatch in filename" do
       let(:generated_fixture_name) { "pip_compile_unpinned_renamed.txt" }
       let(:generated_file) do

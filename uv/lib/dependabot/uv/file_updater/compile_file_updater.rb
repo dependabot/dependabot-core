@@ -92,9 +92,14 @@ module Dependabot
           ]
         end
 
+        sig { returns(String) }
+        def directory
+          dependency_files.first&.directory || "/"
+        end
+
         sig { returns(T::Array[Dependabot::DependencyFile]) }
         def compile_new_requirement_files
-          SharedHelpers.in_a_temporary_directory do
+          SharedHelpers.in_a_temporary_directory(directory) do
             write_updated_dependency_files
             language_version_manager.install_required_python
 
