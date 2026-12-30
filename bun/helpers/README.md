@@ -7,4 +7,6 @@ from stdout.
 
 The only function exposed is `npm:vulnerabilityAuditor`
 (`lib/npm/vulnerability-auditor.js`), used by
-`Dependabot::Bun::UpdateChecker::VulnerabilityAuditor`.
+`Dependabot::Bun::UpdateChecker::VulnerabilityAuditor`. It requires an npm
+lockfile (`package-lock.json` or `npm-shrinkwrap.json`) and cannot audit
+`bun.lock`.
