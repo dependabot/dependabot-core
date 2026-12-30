@@ -65,6 +65,7 @@ module Dependabot
             /installfailed cloning repository/i => Dependabot::DependencyNotFound,
             /file:.* failed to resolve/i => Dependabot::DependencyNotFound,
             /no version matching/i => Dependabot::DependencyFileNotResolvable,
+            /was published within minimum release age/i => Dependabot::DependencyFileNotResolvable,
             /failed to resolve/i => Dependabot::DependencyFileNotResolvable
           }.freeze,
           T::Hash[Regexp, Dependabot::DependabotError]

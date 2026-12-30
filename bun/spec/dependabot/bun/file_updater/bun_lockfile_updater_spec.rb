@@ -109,5 +109,22 @@ RSpec.describe Dependabot::Bun::FileUpdater::BunLockfileUpdater do
           .to raise_error(Dependabot::DependencyFileNotResolvable, %r{matches "./../packages/remote"})
       end
     end
+
+    context "when bun blocks a version published within the minimum release age" do
+      let(:root_package_json_content) { '{"name":"app","dependencies":{"etag":"^1.0.0"}}' }
+      let(:bun_lock_name) { "../bun.lock" }
+
+      before do
+        message = "error: Version \"pkg@1.0.0\" was published within minimum release age of 259200 seconds\n"
+        allow(Dependabot::Bun::Helpers).to receive(:run_bun_command).and_raise(
+          Dependabot::SharedHelpers::HelperSubprocessFailed.new(message: message, error_context: {})
+        )
+      end
+
+      it "raises DependencyFileNotResolvable" do
+        expect { updater.updated_bun_lock_content(bun_lock) }
+          .to raise_error(Dependabot::DependencyFileNotResolvable, /minimum release age/)
+      end
+    end
   end
 end
