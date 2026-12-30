@@ -11,9 +11,12 @@ module Dependabot
   class Updater
     # Applies a dependency group's "update-types" rules to a single dependency.
     #
-    # These rules can only be evaluated once an update checker has resolved the latest version, because
+    # These rules can only be evaluated once an update checker has resolved the target version, because
     # they compare the semver level of the update that is actually available against the levels the group
     # accepts. Every other group rule is applied earlier, while the group is being assembled.
+    #
+    # Lockfile-only updates cannot move past the manifest's requirements, so their level comes from the
+    # highest version those requirements allow rather than from the latest version.
     #
     # The caller supplies the "requirements to unlock" calculation as a block so it is only performed for
     # the ecosystems that need it, since it is an expensive operation.
@@ -25,11 +28,6 @@ module Dependabot
         @job = job
       end
 
-      # This method applies "SemVer Grouping" rules: if the latest update is greater than the update-types,
-      # then it should not be in the group, but be an individual PR, or in another group that fits it.
-      # SemVer Grouping rules have to be applied after we have a checker, because we need to know the latest version.
-      # Other rules are applied earlier in the process.
-      # rubocop:disable Metrics/AbcSize
       sig do
         params(
           group: Dependabot::DependencyGroup,
@@ -44,20 +42,50 @@ module Dependabot
         # There are no group rules defined, so this dependency can be included in the group.
         return true unless update_types
 
-        if job.package_manager == "cargo"
-          return cargo_allow_grouping?(group, dependency, checker, requirements_to_unlock)
+        if job.package_manager == "cargo" && dependency.metadata[:all_versions].is_a?(Array)
+          return cargo_locked_line_updates_allowed?(group, dependency, checker, requirements_to_unlock)
         end
 
         version_class = Dependabot::Utils.version_class_for_package_manager(job.package_manager)
-        unless version_class.correct?(dependency.version.to_s) && version_class.correct?(checker.latest_version)
-          return false
-        end
+        return false unless version_class.correct?(dependency.version.to_s)
 
         version = version_class.new(dependency.version.to_s)
-        latest_version = version_class.new(checker.latest_version)
+        target_version = target_version_for(checker, version)
+        return false unless target_version
+        return cargo_update_type_allowed?(group, version, target_version) if job.package_manager == "cargo"
 
+        semver_update_type_allowed?(update_types, version, target_version)
+      end
+
+      private
+
+      sig { returns(Dependabot::Job) }
+      attr_reader :job
+
+      sig do
+        params(checker: Dependabot::UpdateCheckers::Base, current_version: Dependabot::Version)
+          .returns(T.nilable(Dependabot::Version))
+      end
+      def target_version_for(checker, current_version)
+        version_class = current_version.class
+        if job.requirements_update_strategy&.lockfile_only? && !checker.requirements_unlocked_or_can_be?
+          resolved = checker.latest_resolvable_version_with_no_unlock
+          if resolved && version_class.correct?(resolved)
+            target = version_class.new(resolved)
+            return target if target > current_version
+          end
+        end
+
+        latest = checker.latest_version
+        version_class.new(latest) if version_class.correct?(latest)
+      end
+
+      sig do
+        params(update_types: T::Array[String], version: Gem::Version, target_version: Gem::Version).returns(T::Boolean)
+      end
+      def semver_update_type_allowed?(update_types, version, target_version)
         # Not every version class implements .major, .minor, .patch so we calculate it here from the segments
-        latest = semver_segments(latest_version)
+        latest = semver_segments(target_version)
         current = semver_segments(version)
         # Ensure that semver components are of the same type and can be compared with each other.
         return false unless %i(major minor patch).all? { |k| current[k].instance_of?(latest[k].class) }
@@ -68,37 +96,6 @@ module Dependabot
 
         # some ecosystems don't do semver exactly, so anything lower gets individual for now
         false
-      end
-      # rubocop:enable Metrics/AbcSize
-
-      private
-
-      sig { returns(Dependabot::Job) }
-      attr_reader :job
-
-      sig do
-        params(
-          group: Dependabot::DependencyGroup,
-          dependency: Dependabot::Dependency,
-          checker: Dependabot::UpdateCheckers::Base,
-          requirements_to_unlock: T.proc.returns(Symbol)
-        ).returns(T::Boolean)
-      end
-      def cargo_allow_grouping?(group, dependency, checker, requirements_to_unlock)
-        case dependency.metadata[:all_versions]
-        when Array
-          return cargo_locked_line_updates_allowed?(group, dependency, checker, requirements_to_unlock)
-        end
-
-        version_class = Dependabot::Utils.version_class_for_package_manager("cargo")
-        latest_version = checker.latest_version
-        return false unless version_class.correct?(dependency.version.to_s) && version_class.correct?(latest_version)
-
-        cargo_update_type_allowed?(
-          group,
-          version_class.new(dependency.version.to_s),
-          version_class.new(latest_version)
-        )
       end
 
       sig do
