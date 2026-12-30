@@ -50,8 +50,14 @@ module Dependabot
         return false unless version_class.correct?(dependency.version.to_s)
 
         version = version_class.new(dependency.version.to_s)
-        target_version = target_version_for(checker, version)
-        return false unless target_version
+        target_version = lockfile_target_for(checker, version) if job.requirements_update_strategy&.lockfile_only?
+        unless target_version
+          latest = checker.latest_version
+          return false unless version_class.correct?(latest)
+
+          target_version = version_class.new(latest)
+        end
+
         return cargo_update_type_allowed?(group, version, target_version) if job.package_manager == "cargo"
 
         semver_update_type_allowed?(update_types, version, target_version)
@@ -66,18 +72,22 @@ module Dependabot
         params(checker: Dependabot::UpdateCheckers::Base, current_version: Dependabot::Version)
           .returns(T.nilable(Dependabot::Version))
       end
-      def target_version_for(checker, current_version)
-        version_class = current_version.class
-        if job.requirements_update_strategy&.lockfile_only? && !checker.requirements_unlocked_or_can_be?
-          resolved = checker.latest_resolvable_version_with_no_unlock
-          if resolved && version_class.correct?(resolved)
-            target = version_class.new(resolved)
-            return target if target > current_version
-          end
-        end
+      def lockfile_target_for(checker, current_version)
+        return if checker.requirements_unlocked_or_can_be? || checker.up_to_date?
 
-        latest = checker.latest_version
-        version_class.new(latest) if version_class.correct?(latest)
+        version_class = current_version.class
+        resolved = checker.latest_resolvable_version_with_no_unlock
+        return unless resolved && version_class.correct?(resolved)
+
+        target = version_class.new(resolved)
+        return unless target > current_version
+        return target unless job.security_updates_only?
+
+        # Do not move an update into a security group unless it fixes at least one active advisory.
+        fixes_advisory = checker.security_advisories.any? do |advisory|
+          advisory.vulnerable?(current_version) && !advisory.vulnerable?(target)
+        end
+        target if fixes_advisory
       end
 
       sig do
@@ -85,14 +95,14 @@ module Dependabot
       end
       def semver_update_type_allowed?(update_types, version, target_version)
         # Not every version class implements .major, .minor, .patch so we calculate it here from the segments
-        latest = semver_segments(target_version)
+        target = semver_segments(target_version)
         current = semver_segments(version)
         # Ensure that semver components are of the same type and can be compared with each other.
-        return false unless %i(major minor patch).all? { |k| current[k].instance_of?(latest[k].class) }
+        return false unless %i(major minor patch).all? { |k| current[k].instance_of?(target[k].class) }
 
-        return update_types.include?("major") if T.must(latest[:major]) > T.must(current[:major])
-        return update_types.include?("minor") if T.must(latest[:minor]) > T.must(current[:minor])
-        return update_types.include?("patch") if T.must(latest[:patch]) > T.must(current[:patch])
+        return update_types.include?("major") if T.must(target[:major]) > T.must(current[:major])
+        return update_types.include?("minor") if T.must(target[:minor]) > T.must(current[:minor])
+        return update_types.include?("patch") if T.must(target[:patch]) > T.must(current[:patch])
 
         # some ecosystems don't do semver exactly, so anything lower gets individual for now
         false
