@@ -1,0 +1,10 @@
+{
+  "name": "peer",
+  "version": "1.0.0",
+  "devDependencies": {
+    "etag": "1.8.0"
+  },
+  "peerDependencies": {
+    "etag": "^1.8.0"
+  }
+}

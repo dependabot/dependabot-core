@@ -351,6 +351,140 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::NpmLockfileUpdater do
     end
   end
 
+  context "when updating a dependency of a workspace member" do
+    let(:files) { project_dependency_files("npm8/workspace_member_save_prefix") }
+    let(:dependency_name) { "ms" }
+    let(:version) { "2.1.3" }
+    let(:previous_version) { "2.1.1" }
+    let(:requirements) do
+      [{ file: "packages/tilde/package.json", requirement: "~2.1.3", groups: ["dependencies"], source: nil }]
+    end
+    let(:previous_requirements) do
+      [{ file: "packages/tilde/package.json", requirement: "~2.1.1", groups: ["dependencies"], source: nil }]
+    end
+    let(:updated_packages) { JSON.parse(updated_npm_lock_content)["packages"] }
+
+    it "writes the tilde requirement of the member manifest to the lockfile entry of the member" do
+      expect(updated_packages["node_modules/ms"]["version"]).to eq("2.1.3")
+      expect(updated_packages.dig("packages/tilde", "dependencies", "ms")).to eq("~2.1.3")
+    end
+
+    context "when the .npmrc sets save-exact" do
+      let(:files) do
+        project_dependency_files("npm8/workspace_member_save_prefix") +
+          [Dependabot::DependencyFile.new(name: ".npmrc", content: "save-exact=true\n")]
+      end
+
+      it "writes the tilde requirement of the member manifest to the lockfile entry of the member" do
+        expect(updated_packages.dig("packages/tilde", "dependencies", "ms")).to eq("~2.1.3")
+      end
+    end
+
+    context "with exact requirements, one next to a peer range" do
+      let(:dependency_name) { "etag" }
+      let(:version) { "1.8.1" }
+      let(:previous_version) { "1.8.0" }
+      let(:requirements) do
+        [
+          { file: "packages/exact/package.json", requirement: "1.8.1", groups: ["dependencies"], source: nil },
+          { file: "packages/peer/package.json", requirement: "1.8.1", groups: ["devDependencies"], source: nil }
+        ]
+      end
+      let(:previous_requirements) do
+        [
+          { file: "packages/exact/package.json", requirement: "1.8.0", groups: ["dependencies"], source: nil },
+          { file: "packages/peer/package.json", requirement: "1.8.0", groups: ["devDependencies"], source: nil }
+        ]
+      end
+
+      it "writes the exact requirements of the member manifests to the lockfile entries of the members" do
+        expect(updated_packages["node_modules/etag"]["version"]).to eq("1.8.1")
+        expect(updated_packages.dig("packages/exact", "dependencies", "etag")).to eq("1.8.1")
+        expect(updated_packages.dig("packages/peer", "devDependencies", "etag")).to eq("1.8.1")
+        expect(updated_packages.dig("packages/peer", "peerDependencies", "etag")).to eq("^1.8.0")
+      end
+
+      context "when npm can overwrite the peer range" do
+        let(:npm_commands) { [] }
+
+        before do
+          allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_npm_command) do |command, **|
+            npm_commands << command
+            ""
+          end
+        end
+
+        context "with a peer range that does not include the new version" do
+          let(:files) do
+            project_dependency_files("npm8/workspace_member_save_prefix").map do |file|
+              next file unless file.name == "packages/peer/package.json"
+
+              Dependabot::DependencyFile.new(name: file.name, content: file.content.sub("^1.8.0", "^1.9.0"))
+            end
+          end
+
+          it "does not change the save prefix of npm" do
+            updater.updated_lockfile
+
+            expect(npm_commands).to contain_exactly(a_string_including("--workspace=packages/peer"))
+            expect(npm_commands.first).not_to include("--save-exact", "--save-prefix")
+          end
+        end
+
+        context "with a prerelease version" do
+          let(:version) { "1.9.0-beta.1" }
+          let(:requirements) { super().map { |requirement| requirement.merge(requirement: "1.9.0-beta.1") } }
+
+          it "does not change the save prefix of npm" do
+            updater.updated_lockfile
+
+            expect(npm_commands).to contain_exactly(a_string_including("--workspace=packages/peer"))
+            expect(npm_commands.first).not_to include("--save-exact", "--save-prefix")
+          end
+        end
+      end
+    end
+
+    context "when the members have different prefixes for the dependency" do
+      let(:files) { project_dependency_files("npm8/workspaces") }
+      let(:dependency_name) { "etag" }
+      let(:version) { "1.8.1" }
+      let(:previous_version) { "1.8.0" }
+      let(:requirements) do
+        [
+          { file: "packages/package1/package.json", requirement: "~1.8.1", groups: ["devDependencies"], source: nil },
+          { file: "other_package/package.json", requirement: "^1.8.1", groups: ["devDependencies"], source: nil }
+        ]
+      end
+      let(:previous_requirements) do
+        [
+          { file: "packages/package1/package.json", requirement: "^1.1.0", groups: ["devDependencies"], source: nil },
+          { file: "other_package/package.json", requirement: "^1.0.0", groups: ["devDependencies"], source: nil }
+        ]
+      end
+      let(:npm_commands) { [] }
+      let(:package1_manifests) { [] }
+
+      before do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_npm_command) do |command, **|
+          npm_commands << command
+          package1_manifests << File.read("packages/package1/package.json")
+          ""
+        end
+      end
+
+      it "does not change the save prefix of npm" do
+        updater.updated_lockfile
+
+        expect(package1_manifests).to contain_exactly(include('"etag": "~1.8.1"'))
+        expect(npm_commands).to contain_exactly(
+          a_string_including("--workspace=packages/package1", "--workspace=other_package")
+        )
+        expect(npm_commands.first).not_to include("--save-exact", "--save-prefix")
+      end
+    end
+  end
+
   context "with a registry that times out" do
     let(:registry_source) { "https://registry.npm.com" }
     let(:files) { project_dependency_files("npm/simple_with_registry_that_times_out") }
