@@ -160,7 +160,9 @@ module Dependabot
         def normalize_provider_source(source_address, name)
           if source_address
             parts = source_address.split("/")
-            if parts.length == 2
+            if parts.length == 1
+              "#{DEFAULT_REGISTRY}/#{DEFAULT_NAMESPACE}/#{source_address}".downcase
+            elsif parts.length == 2
               "#{DEFAULT_REGISTRY}/#{source_address}".downcase
             else
               source_address.downcase
