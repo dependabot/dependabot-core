@@ -229,6 +229,51 @@ RSpec.describe Dependabot::Updater::UpdateTypeHelper do
       end
     end
 
+    context "when it is an update from a pre-release to its final release" do
+      let(:previous_version) { "1.2.0-beta.0" }
+      let(:current_version) { "1.2.0" }
+
+      it "returns 'patch'" do
+        expect(helper.update_type_for_dependency(dependency)).to eq("patch")
+      end
+    end
+
+    context "when it is an update from a pre-release to a later pre-release of the same version" do
+      let(:previous_version) { "1.2.0-beta.0" }
+      let(:current_version) { "1.2.0-beta.1" }
+
+      it "returns 'patch'" do
+        expect(helper.update_type_for_dependency(dependency)).to eq("patch")
+      end
+    end
+
+    context "when a stable version keeps the same major, minor and patch numbers" do
+      let(:previous_version) { "1.2.0" }
+      let(:current_version) { "1.2.0.1" }
+
+      it "returns nil" do
+        expect(helper.update_type_for_dependency(dependency)).to be_nil
+      end
+    end
+
+    context "when it is an update from a pre-release to another major version" do
+      let(:previous_version) { "1.2.0-beta.0" }
+      let(:current_version) { "2.0.0" }
+
+      it "returns 'major'" do
+        expect(helper.update_type_for_dependency(dependency)).to eq("major")
+      end
+    end
+
+    context "when it is a downgrade from a pre-release to an earlier pre-release" do
+      let(:previous_version) { "1.2.0-beta.1" }
+      let(:current_version) { "1.2.0-beta.0" }
+
+      it "returns nil" do
+        expect(helper.update_type_for_dependency(dependency)).to be_nil
+      end
+    end
+
     context "when previous_version is nil" do
       let(:previous_version) { nil }
       let(:current_version) { "1.0.0" }

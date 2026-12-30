@@ -75,15 +75,29 @@ module Dependabot
 
         return SEMVER_MAJOR if curr_parts.major > prev_parts.major
         return SEMVER_MINOR if curr_parts.major == prev_parts.major && curr_parts.minor > prev_parts.minor
-        return SEMVER_PATCH if curr_parts.major == prev_parts.major &&
-                               curr_parts.minor == prev_parts.minor &&
-                               curr_parts.patch > prev_parts.patch
+        return SEMVER_PATCH if patch_update?(prev, curr, prev_parts, curr_parts)
 
         Dependabot.logger.info(
           "Could not classify semver update: #{prev_parts.major}.#{prev_parts.minor}.#{prev_parts.patch} -> " \
           "#{curr_parts.major}.#{curr_parts.minor}.#{curr_parts.patch}"
         )
         nil
+      end
+
+      sig do
+        params(
+          prev: Dependabot::Version,
+          curr: Dependabot::Version,
+          prev_parts: SemverParts,
+          curr_parts: SemverParts
+        ).returns(T::Boolean)
+      end
+      def patch_update?(prev, curr, prev_parts, curr_parts)
+        return false unless curr_parts.major == prev_parts.major && curr_parts.minor == prev_parts.minor
+        return true if curr_parts.patch > prev_parts.patch
+
+        # An update from a pre-release can keep all three components, e.g. 1.2.3-beta.0 to 1.2.3
+        prev.prerelease? && curr_parts.patch == prev_parts.patch && curr > prev
       end
 
       sig { params(version: Gem::Version).returns(T.nilable(SemverParts)) }
