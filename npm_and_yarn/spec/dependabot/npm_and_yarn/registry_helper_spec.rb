@@ -124,6 +124,13 @@ RSpec.describe Dependabot::NpmAndYarn::RegistryHelper do
       expect(a_request(:any, /artifactory|registry\.npmjs\.org/)).not_to have_been_made
     end
 
+    it "ignores invalid UTF-8 bytes in the npmrc" do
+      content = "registry=https://custom-registry.com/\n# caf\xE9\n".dup.force_encoding("UTF-8")
+      file = Dependabot::DependencyFile.new(name: ".npmrc", content: content)
+
+      expect(described_class.new({ npmrc: file }, []).registry_url).to eq("https://custom-registry.com")
+    end
+
     it "falls back to the public npm registry" do
       expect(described_class.new({ npmrc: empty_npmrc_file }, []).registry_url).to eq("https://registry.npmjs.org")
     end
