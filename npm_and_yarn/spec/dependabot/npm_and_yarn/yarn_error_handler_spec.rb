@@ -970,6 +970,34 @@ RSpec.describe Dependabot::NpmAndYarn::YarnErrorHandler do
       end
     end
 
+    context "when the error message contains ENOENT from a syscall other than stat" do
+      let(:error_message) do
+        "Internal Error: ENOENT: no such file or directory, scandir '/home/dependabot/dependabot-updater/repo/.yarn/" \
+          "plugins'"
+      end
+
+      it "raises the corresponding error class with the file name" do
+        expect { error_handler.handle_group_patterns(error, usage_error_message, { yarn_lock: yarn_lock }) }
+          .to raise_error(
+            Dependabot::DependencyFileNotResolvable,
+            "Internal error while resolving dependency." \
+            "File not found \"plugins\""
+          )
+      end
+    end
+
+    context "when the ENOENT error message has no quoted path" do
+      let(:error_message) { "Internal Error: ENOENT: no such file or directory" }
+
+      it "raises DependencyFileNotResolvable instead of crashing" do
+        expect { error_handler.handle_group_patterns(error, usage_error_message, { yarn_lock: yarn_lock }) }
+          .to raise_error(
+            Dependabot::DependencyFileNotResolvable,
+            "Internal error while resolving dependency."
+          )
+      end
+    end
+
     context "when the error message contains socket hang up" do
       let(:error_message) do
         "https://registry.npm.taobao.org/vue-template-compiler: socket hang up"
