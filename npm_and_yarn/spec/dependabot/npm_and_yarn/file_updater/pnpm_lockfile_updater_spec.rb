@@ -2982,6 +2982,22 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
           end
         end
 
+        context "when Corepack rejects the packageManager specification" do
+          before do
+            allow(Dependabot::NpmAndYarn::Helpers).to receive(:pnpm_version!).and_raise(
+              Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+                message: "Unsupported package manager specification (bun@1.4.2)",
+                error_context: {}
+              )
+            )
+          end
+
+          it "raises MisconfiguredTooling naming the packageManager value" do
+            expect { updater.send(:run_pnpm_update_packages) }
+              .to raise_error(Dependabot::MisconfiguredTooling, /packageManager.*bun@1\.4\.2/)
+          end
+        end
+
         context "when the probe fails with a registry error" do
           let(:registry_error) do
             Dependabot::RegistryError.new(404, "The remote server failed to provide the requested resource")
