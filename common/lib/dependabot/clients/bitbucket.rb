@@ -279,7 +279,9 @@ module Dependabot
         response = get(base_url)
         root = parse_json_object(response.body, "current user")
         string_field(root, "uuid", "current user")
-      rescue Unauthorized
+      # Repository and project access tokens can't have the account scope that
+      # this endpoint requires, so Bitbucket answers 403 for them.
+      rescue Unauthorized, Forbidden
         nil
       end
 
