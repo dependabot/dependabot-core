@@ -39,6 +39,7 @@ module Dependabot
           # instead of ".../feature:1") carry no pinned requirement to bump, so leave
           # them unchanged rather than dereferencing a nil pin.
           next requirement if original_requirement.nil?
+          next requirement unless version_class.correct?(original_requirement)
 
           required_version = T.cast(version_class.new(original_requirement), Dependabot::Devcontainers::Version)
           versions = T.cast(release_versions, T::Array[Dependabot::Devcontainers::Version])
@@ -60,6 +61,14 @@ module Dependabot
       end
 
       private
+
+      sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
+      def version_from_requirements
+        requirements = dependency.requirements.filter_map(&:requirement_string)
+        return if requirements.any? { |requirement| !version_class.correct?(requirement) }
+
+        super
+      end
 
       sig { returns(T.nilable(Dependabot::Devcontainers::UpdateChecker::LatestVersionFinder)) }
       def latest_version_finder
