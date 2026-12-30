@@ -14,6 +14,7 @@ module Dependabot
 
       require_relative "update_checker/requirements_updater"
       require_relative "update_checker/version_finder"
+      require_relative "update_checker/multi_dependency_updater"
 
       sig { override.returns(T.nilable(Dependabot::Version)) }
       def latest_version
@@ -73,13 +74,25 @@ module Dependabot
       def latest_version_resolvable_with_full_unlock?
         return false unless version_comes_from_multi_dependency_property?
 
-        # Full unlock via property updates can be added later
-        false
+        multi_dependency_updater.update_possible?
       end
 
       sig { override.returns(T::Array[Dependabot::Dependency]) }
       def updated_dependencies_after_full_unlock
-        []
+        multi_dependency_updater.updated_dependencies
+      end
+
+      sig { returns(MultiDependencyUpdater) }
+      def multi_dependency_updater
+        @multi_dependency_updater ||= T.let(
+          MultiDependencyUpdater.new(
+            dependency: dependency,
+            dependency_files: dependency_files,
+            credentials: credentials,
+            target_version_details: preferred_version_details
+          ),
+          T.nilable(MultiDependencyUpdater)
+        )
       end
 
       sig { override.returns(T::Boolean) }
