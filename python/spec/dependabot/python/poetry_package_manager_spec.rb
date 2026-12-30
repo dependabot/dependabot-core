@@ -140,8 +140,21 @@ RSpec.describe Dependabot::Python::PoetryPackageManager do
       it "raises ToolVersionNotSupported" do
         expect { package_manager.raise_if_unsupported! }.to raise_error(Dependabot::ToolVersionNotSupported) do |error|
           expect(error.tool_name).to eq("poetry")
-          expect(error.detected_version).to eq("2.2.1")
-          expect(error.supported_versions).to eq(">= 3.0")
+          expect(error.detected_version).to eq(">= 3.0")
+          expect(error.supported_versions).to eq("2.2.1")
+        end
+      end
+    end
+
+    context "when the installed version does not satisfy an exact requirement" do
+      let(:requirement) { Dependabot::Python::Requirement.new("== 2.1.1") }
+      let(:package_manager) { described_class.new("2.2.1", requirement) }
+
+      it "reports the project requirement and installed version correctly" do
+        expect { package_manager.raise_if_unsupported! }.to raise_error(Dependabot::ToolVersionNotSupported) do |error|
+          expect(error.tool_name).to eq("poetry")
+          expect(error.detected_version).to eq("= 2.1.1")
+          expect(error.supported_versions).to eq("2.2.1")
         end
       end
     end

@@ -100,8 +100,8 @@ module Dependabot
 
         raise Dependabot::ToolVersionNotSupported.new(
           NAME,
-          version.to_s,
-          requirement.to_s
+          requirement.to_s,
+          version.to_s
         )
       end
     end
