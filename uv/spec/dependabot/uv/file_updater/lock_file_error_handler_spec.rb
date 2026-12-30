@@ -340,6 +340,22 @@ RSpec.describe Dependabot::Uv::FileUpdater::LockFileErrorHandler do
       end
     end
 
+    context "when a workspace member is missing its pyproject.toml" do
+      let(:error) do
+        Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+          message: "error: Workspace member `/tmp/project/client` is missing a `pyproject.toml` " \
+                   "(matches: `client`)",
+          error_context: {}
+        )
+      end
+
+      it "raises DependencyFileNotResolvable" do
+        expect { handle_uv_error }.to raise_error(Dependabot::DependencyFileNotResolvable) do |raised_error|
+          expect(raised_error.message).to include("is missing a `pyproject.toml`")
+        end
+      end
+    end
+
     context "when error contains a path dependency error" do
       let(:error) do
         Dependabot::SharedHelpers::HelperSubprocessFailed.new(
