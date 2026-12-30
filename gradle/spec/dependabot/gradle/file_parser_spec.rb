@@ -99,6 +99,18 @@ RSpec.describe Dependabot::Gradle::FileParser do
       end
     end
 
+    describe "include declarations" do
+      let(:buildfile_fixture_name) { "build_with_include.gradle" }
+
+      its(:length) { is_expected.to eq(19) }
+
+      it "has the right details" do
+        expect(described_class.find_include_names(buildfile)).to(
+          contain_exactly("a.gradle")
+        )
+      end
+    end
+
     context "when the build file is specified in a short form" do
       let(:buildfile_fixture_name) { "shortform_build.gradle" }
 
