@@ -92,11 +92,13 @@ module Dependabot
           source: String,
           default_registry: String,
           archive_extensions: T::Array[String],
-          proxy_url: T.nilable(String)
+          proxy_url: T.nilable(String),
+          force_registry: T::Boolean
         ).returns(T.nilable(T.any(Variant, Interpolation)))
       end
-      def self.parse(source, default_registry:, archive_extensions:, proxy_url:)
+      def self.parse(source, default_registry:, archive_extensions:, proxy_url:, force_registry: false)
         return Interpolation.new if interpolation?(source)
+        return registry_from(source, default_registry, proxy_url) if force_registry
         return if source.start_with?(".")
         return git_from(source, proxy_url) if source.start_with?("github.com/", "bitbucket.org/", "git::", "git@")
 

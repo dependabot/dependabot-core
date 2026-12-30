@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "sorbet-runtime"
+require "uri"
 
 require "dependabot/file_updaters"
 require "dependabot/file_updaters/base"
@@ -12,6 +13,8 @@ require "dependabot/shared_helpers"
 
 module Dependabot
   module Terraform
+    # Keep Terragrunt registry version changes in the existing Terraform file-update flow.
+    # rubocop:disable Metrics/ClassLength
     class FileUpdater < Dependabot::FileUpdaters::Base
       extend T::Sig
 
@@ -142,6 +145,9 @@ module Dependabot
           .void
       end
       def update_registry_declaration(new_req, old_req, updated_content)
+        return update_terragrunt_registry_declaration(new_req, old_req, updated_content) if
+          new_req.source_string("type") == "registry" && terragrunt_file?(T.must(new_req.file))
+
         regex = if new_req.source_string("type") == "provider"
                   provider_declaration_regex(updated_content)
                 else
@@ -160,6 +166,431 @@ module Dependabot
           regex_match.sub(version_regex) do |req_line_match|
             req_line_match.sub!(old_requirement, new_requirement)
           end
+        end
+      end
+
+      sig do
+        params(
+          new_req: Dependabot::DependencyRequirement,
+          old_req: T.nilable(Dependabot::DependencyRequirement),
+          updated_content: String
+        ).void
+      end
+      def update_terragrunt_registry_declaration(new_req, old_req, updated_content)
+        old_req = T.must(old_req)
+        old_requirement = T.must(old_req.requirement_string)
+        new_requirement = T.must(new_req.requirement_string)
+        hostname = T.must(old_req.source_string("registry_hostname"))
+        encoded_new_requirement = URI.encode_www_form_component(new_requirement)
+        module_identifier = T.must(old_req.source_string("module_identifier"))
+        source_pattern = terragrunt_registry_source_pattern(hostname, module_identifier)
+        code_content, structural_content = hcl_code_contents(updated_content)
+        source_block = terragrunt_registry_source_block(code_content, structural_content, source_pattern)
+        return unless source_block
+
+        block_range, source_match = source_block
+
+        update_terragrunt_source_matches(
+          updated_content,
+          source_match,
+          block_range.begin,
+          old_requirement,
+          encoded_new_requirement
+        )
+      end
+
+      sig do
+        params(code_content: String, structural_content: String, source_pattern: Regexp)
+          .returns(T.nilable([T::Range[Integer], MatchData]))
+      end
+      def terragrunt_registry_source_block(code_content, structural_content, source_pattern)
+        terragrunt_terraform_block_ranges(structural_content).each do |range|
+          code_block = T.must(code_content[range])
+          structural_block = T.must(structural_content[range])
+          source_match = regexp_matches(code_block, source_pattern).find do |match|
+            direct_terraform_attribute?(structural_block, match.begin(:source))
+          end
+          return [range, source_match] if source_match
+        end
+
+        nil
+      end
+
+      sig { params(structural_block: String, source_offset: Integer).returns(T::Boolean) }
+      def direct_terraform_attribute?(structural_block, source_offset)
+        return false unless T.must(structural_block[source_offset]) == "s"
+
+        preceding_content = T.must(structural_block[0...source_offset])
+        preceding_content.count("{") - preceding_content.count("}") == 1
+      end
+
+      sig do
+        params(
+          updated_content: String,
+          source_match: MatchData,
+          block_offset: Integer,
+          old_requirement: String,
+          encoded_new_requirement: String
+        ).void
+      end
+      def update_terragrunt_source_matches(
+        updated_content,
+        source_match,
+        block_offset,
+        old_requirement,
+        encoded_new_requirement
+      )
+        query_offset = block_offset + source_match.begin(:query)
+
+        updated_query, changed = update_terragrunt_query(
+          T.must(source_match[:query]),
+          old_requirement,
+          encoded_new_requirement
+        )
+        return unless changed
+
+        range = query_offset...(block_offset + source_match.end(:query))
+        updated_content[range] = updated_query
+      end
+
+      sig { params(content: String).returns([String, String]) }
+      def hcl_code_contents(content)
+        characters = content.chars
+        code_characters = characters.dup
+        structural_characters = characters.dup
+        index = 0
+
+        while index < characters.length
+          if line_comment_start?(characters, index)
+            end_index = line_comment_end(characters, index)
+            mask_hcl_range(code_characters, index, end_index)
+            mask_hcl_range(structural_characters, index, end_index)
+            index = end_index
+          elsif block_comment_start?(characters, index)
+            end_index = block_comment_end(characters, index)
+            mask_hcl_range(code_characters, index, end_index)
+            mask_hcl_range(structural_characters, index, end_index)
+            index = end_index
+          elsif (heredoc_end = heredoc_end_index(characters, index))
+            mask_hcl_range(code_characters, index, heredoc_end)
+            mask_hcl_range(structural_characters, index, heredoc_end)
+            index = heredoc_end
+          elsif quote_character?(T.must(characters[index]))
+            end_index = quoted_string_end(characters, index)
+            mask_hcl_range(structural_characters, index, end_index)
+            index = end_index
+          else
+            index += 1
+          end
+        end
+
+        [code_characters.join, structural_characters.join]
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def line_comment_start?(characters, index)
+        T.must(characters[index]) == "#" ||
+          (index + 1 < characters.length &&
+            T.must(characters[index]) == "/" && T.must(characters[index + 1]) == "/")
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(Integer) }
+      def line_comment_end(characters, index)
+        index += T.must(characters[index]) == "#" ? 1 : 2
+        index += 1 while index < characters.length && T.must(characters[index]) != "\n"
+        index
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def block_comment_start?(characters, index)
+        index + 1 < characters.length &&
+          T.must(characters[index]) == "/" && T.must(characters[index + 1]) == "*"
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(Integer) }
+      def block_comment_end(characters, index)
+        index += 2
+        index += 1 while index < characters.length - 1 && !block_comment_end?(characters, index)
+        index < characters.length - 1 ? index + 2 : characters.length
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def block_comment_end?(characters, index)
+        T.must(characters[index]) == "*" && T.must(characters[index + 1]) == "/"
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T.nilable(Integer)) }
+      def heredoc_end_index(characters, index)
+        return unless heredoc_start?(characters, index)
+
+        header = heredoc_header(characters, index)
+        return unless header
+
+        terminator, line_start, indentation = header
+        heredoc_terminator_index(characters, line_start, terminator, indentation)
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def heredoc_start?(characters, index)
+        characters[index] == "<" && characters[index + 1] == "<"
+      end
+
+      sig do
+        params(characters: T::Array[String], index: Integer)
+          .returns(T.nilable([String, Integer, String]))
+      end
+      def heredoc_header(characters, index)
+        heredoc = T.must(characters[index..]).join.match(/\A<<-?([A-Za-z_][A-Za-z0-9_-]*)/)
+        return unless heredoc
+
+        header_end = index + T.must(heredoc[0]).length
+        header_end += 1 while header_end < characters.length && T.must(characters[header_end]) != "\n"
+        return if header_end == characters.length
+
+        indentation = T.must(heredoc[0]).start_with?("<<-") ? "[ \t]*" : ""
+        [T.must(heredoc[1]), header_end + 1, indentation]
+      end
+
+      sig do
+        params(
+          characters: T::Array[String],
+          line_start: Integer,
+          terminator: String,
+          indentation: String
+        ).returns(Integer)
+      end
+      def heredoc_terminator_index(characters, line_start, terminator, indentation)
+        while line_start < characters.length
+          line_end = line_start
+          line_end += 1 while line_end < characters.length && T.must(characters[line_end]) != "\n"
+          line = T.must(characters[line_start...line_end]).join
+          return line_end + (line_end < characters.length ? 1 : 0) if
+            line.match?(/\A#{indentation}#{Regexp.escape(terminator)}[ \t]*\r?\z/)
+
+          line_start = line_end + 1
+        end
+
+        characters.length
+      end
+
+      sig { params(character: String).returns(T::Boolean) }
+      def quote_character?(character)
+        character == "\"" || character == "'"
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(Integer) }
+      def quoted_string_end(characters, index)
+        quote = T.must(characters[index])
+        index += 1
+        while index < characters.length
+          if T.must(characters[index]) == "\\"
+            index += 2
+          elsif escaped_template_marker?(characters, index)
+            index += 3
+          elsif template_interpolation_start?(characters, index)
+            index = template_interpolation_end(characters, index + 2)
+          elsif T.must(characters[index]) == quote
+            return index + 1
+          else
+            index += 1
+          end
+        end
+
+        characters.length
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def escaped_template_marker?(characters, index)
+        index + 2 < characters.length &&
+          T.must(characters[index]) == T.must(characters[index + 1]) &&
+          (T.must(characters[index]) == "$" || T.must(characters[index]) == "%") &&
+          T.must(characters[index + 2]) == "{"
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(T::Boolean) }
+      def template_interpolation_start?(characters, index)
+        index + 1 < characters.length &&
+          (T.must(characters[index]) == "$" || T.must(characters[index]) == "%") &&
+          T.must(characters[index + 1]) == "{"
+      end
+
+      sig { params(characters: T::Array[String], index: Integer).returns(Integer) }
+      def template_interpolation_end(characters, index)
+        depth = 1
+        while index < characters.length
+          character = T.must(characters[index])
+          if quote_character?(character)
+            index = quoted_string_end(characters, index)
+            next
+          elsif character == "{"
+            depth += 1
+          elsif character == "}"
+            depth -= 1
+            return index + 1 if depth.zero?
+          end
+          index += 1
+        end
+
+        characters.length
+      end
+
+      sig do
+        params(
+          characters: T::Array[String],
+          start_index: Integer,
+          end_index: Integer
+        ).void
+      end
+      def mask_hcl_range(characters, start_index, end_index)
+        (start_index...end_index).each do |index|
+          character = T.must(characters[index])
+          characters[index] = " " unless character == "\n" || character == "\r"
+        end
+      end
+
+      sig { params(content: String).returns(T::Array[T::Range[Integer]]) }
+      def terragrunt_terraform_block_ranges(content)
+        ranges = T.let([], T::Array[T::Range[Integer]])
+        depth = 0
+        index = 0
+
+        while index < content.length
+          block_end = terraform_block_end(content, index) if depth.zero?
+          if block_end
+            ranges << (index...block_end)
+            index = block_end
+            next
+          end
+
+          depth += 1 if content[index] == "{"
+          depth -= 1 if content[index] == "}"
+          index += 1
+        end
+
+        ranges
+      end
+
+      sig { params(content: String, index: Integer).returns(T.nilable(Integer)) }
+      def terraform_block_end(content, index)
+        return unless content[index] == "t"
+        return unless index.zero? || !T.must(content[index - 1]).match?(/[[:alnum:]_-]/)
+
+        block_start = /\Aterraform\b\s*\{/.match(content[index..])
+        return unless block_start
+
+        opening_brace = index + T.must(T.must(block_start[0]).rindex("{"))
+        closing_brace = matching_hcl_brace(content, opening_brace)
+        closing_brace && (closing_brace + 1)
+      end
+
+      sig { params(content: String, opening_brace: Integer).returns(T.nilable(Integer)) }
+      def matching_hcl_brace(content, opening_brace)
+        depth = 0
+        index = opening_brace
+
+        while index < content.length
+          depth += 1 if content[index] == "{"
+          if content[index] == "}"
+            depth -= 1
+            return index if depth.zero?
+          end
+          index += 1
+        end
+
+        nil
+      end
+
+      sig { params(content: String, pattern: Regexp).returns(T::Array[MatchData]) }
+      def regexp_matches(content, pattern)
+        T.let(content.to_enum(:scan, pattern).map { T.cast(Regexp.last_match, MatchData) }, T::Array[MatchData])
+      end
+
+      sig { params(hostname: String, module_identifier: String).returns(Regexp) }
+      def terragrunt_registry_source_pattern(hostname, module_identifier)
+        hostname_pattern =
+          if hostname == "registry.terraform.io"
+            "(?:#{Regexp.escape(hostname)})?"
+          else
+            Regexp.escape(hostname)
+          end
+
+        %r{
+            (?:^[ \t]*|\{[ \t]*)(?<source>source)[\t\r\n ]*=[\t\r\n ]*
+          (?<quote>["'])
+          (?<address>tfr://#{hostname_pattern}/#{Regexp.escape(module_identifier)}
+            (?://[^?"']*)?)
+          \?(?<query>(?:\\.|(?!\k<quote>)[^\\\r\n])*)
+          \k<quote>
+        }ix
+      end
+
+      sig do
+        params(query: String, old_requirement: String, encoded_new_requirement: String)
+          .returns([String, T::Boolean])
+      end
+      def update_terragrunt_query(query, old_requirement, encoded_new_requirement)
+        changed = T.let(false, T::Boolean)
+        decoded_query, raw_offsets = decode_terragrunt_query(query)
+        updated_query = query.dup
+
+        regexp_matches(decoded_query, /(?:\A|&)(?<key>[^=&]*)=(?<value>[^&]*)/).reverse_each do |match|
+          begin
+            next unless URI.decode_www_form_component(T.must(match[:key])) == "version"
+          rescue ArgumentError
+            next
+          end
+
+          begin
+            next unless URI.decode_www_form_component(T.must(match[:value])) == old_requirement
+
+            changed = true
+            value_start = T.must(raw_offsets[match.begin(:value)])
+            value_end = T.must(raw_offsets[match.end(:value)])
+            updated_query[value_start...value_end] = encoded_new_requirement
+          rescue ArgumentError
+            next
+          end
+        end
+
+        [updated_query, changed]
+      end
+
+      sig { params(query: String).returns([String, T::Array[Integer]]) }
+      def decode_terragrunt_query(query)
+        decoded_query = +""
+        raw_offsets = T.let([], T::Array[Integer])
+        index = 0
+
+        while index < query.length
+          escape_match = T.must(query[index..]).match(/\A\\(u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|["\\ntr])/)
+          if escape_match
+            decoded_escape = decode_terragrunt_hcl_escape(T.must(escape_match[1]))
+            decoded_escape.each_char do |character|
+              decoded_query << character
+              raw_offsets << index
+            end
+            index += T.must(escape_match[0]).length
+          else
+            decoded_query << T.must(query[index])
+            raw_offsets << index
+            index += 1
+          end
+        end
+
+        raw_offsets << query.length
+        [decoded_query, raw_offsets]
+      end
+
+      sig { params(escape: String).returns(String) }
+      def decode_terragrunt_hcl_escape(escape)
+        case escape
+        when "n" then "\n"
+        when "r" then "\r"
+        when "t" then "\t"
+        when '"' then '"'
+        when "\\" then "\\"
+        else
+          escape.delete_prefix("u").delete_prefix("U").to_i(16).chr(Encoding::UTF_8)
         end
       end
 
@@ -477,6 +908,7 @@ module Dependabot
       end
     end
 
+    # rubocop:enable Metrics/ClassLength
     class FileUpdaterErrorHandler
       extend T::Sig
 
