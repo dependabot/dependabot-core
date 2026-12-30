@@ -1652,6 +1652,25 @@ RSpec.describe Dependabot::NpmAndYarn::UpdateChecker::VersionResolver do
           end
         end
 
+        context "when the trust downgrade message has no error code" do
+          before do
+            allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command) do |command, **_kwargs|
+              if command.include?("@1.3.0")
+                raise Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+                  message: "Failed to resolve dependency: High-risk trust downgrade for " \
+                           "\"left-pad@1.3.0\" (possible package takeover)",
+                  error_context: {}
+                )
+              end
+              ""
+            end
+          end
+
+          it "falls back to the highest version without trust downgrade" do
+            expect(resolver.latest_resolvable_version).to eq(Gem::Version.new("1.2.0"))
+          end
+        end
+
         context "when an older version passes the trust check" do
           before do
             # Only the latest version (1.3.0) fails trust downgrade;

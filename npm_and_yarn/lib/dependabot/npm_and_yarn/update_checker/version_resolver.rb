@@ -286,7 +286,7 @@ module Dependabot
 
         sig { params(error: SharedHelpers::HelperSubprocessFailed).returns(T::Boolean) }
         def trust_downgrade_error?(error)
-          PnpmErrorMessage.normalize(error.message).include?("ERR_PNPM_TRUST_DOWNGRADE")
+          PnpmErrorMessage.normalize(error.message).match?(/ERR_PNPM_TRUST_DOWNGRADE|High-risk trust downgrade for/)
         end
 
         # A release-age block means this version needs a release pnpm's window excludes, so the next eligible

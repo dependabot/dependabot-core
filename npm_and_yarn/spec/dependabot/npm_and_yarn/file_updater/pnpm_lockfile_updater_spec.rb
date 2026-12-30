@@ -808,6 +808,29 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::PnpmLockfileUpdater do
       end
     end
 
+    context "when pnpm reports a trust downgrade without an error code" do
+      let(:project_name) { "pnpm/simple" }
+
+      before do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_pnpm_command)
+          .and_raise(
+            Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+              message: "Failed to resolve dependency: High-risk trust downgrade for " \
+                       "\"fetch-factory@0.0.2\" (possible package takeover)",
+              error_context: {}
+            )
+          )
+      end
+
+      it "raises an InconsistentRegistryResponse error" do
+        expect { updated_pnpm_lock_content }
+          .to raise_error(
+            Dependabot::InconsistentRegistryResponse,
+            /pnpm trust downgrade detected for "fetch-factory@0.0.2"/
+          )
+      end
+    end
+
     context "when pnpm returns ERR_PNPM_INVALID_DEPENDENCY_NAME" do
       let(:project_name) { "pnpm/simple" }
 
