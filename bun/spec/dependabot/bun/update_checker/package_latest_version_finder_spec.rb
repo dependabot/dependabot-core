@@ -1040,6 +1040,66 @@ RSpec.describe Dependabot::Bun::UpdateChecker::PackageLatestVersionFinder do
 
       it { is_expected.to be_nil }
     end
+
+    context "when the latest version is in the cooldown period" do
+      let(:cooldown_options) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 3) }
+      let(:supported_versions) { [] }
+      let(:registry_response) do
+        details = JSON.parse(fixture("npm_responses", "etag_deprecated.json"))
+        details["time"]["1.7.0"] = (Time.now - (24 * 60 * 60)).iso8601
+        supported_versions.each { |version| details["versions"][version].delete("deprecated") }
+        details.to_json
+      end
+
+      before do
+        stub_request(:head, %r{\A#{registry_base}/etag/-/etag-[\d.]+\.tgz\z}).to_return(status: 200)
+      end
+
+      it "picks the highest upgrade below latest when latest and all upgrades are deprecated" do
+        expect(latest_version_from_registry).to eq(Gem::Version.new("1.6.0"))
+      end
+
+      context "when an upgrade outside the cooldown is not deprecated" do
+        let(:supported_versions) { ["1.3.1"] }
+
+        it { is_expected.to eq(Gem::Version.new("1.3.1")) }
+      end
+
+      context "when only the current version is not deprecated" do
+        let(:supported_versions) { ["1.0.0"] }
+
+        it { is_expected.to eq(Gem::Version.new("1.6.0")) }
+      end
+
+      context "when the latest version is not deprecated" do
+        let(:dependency_version) { "1.5.1" }
+        let(:supported_versions) { ["1.5.1", "1.7.0"] }
+
+        it "waits for the latest version instead of picking a deprecated upgrade" do
+          expect(latest_version_from_registry).to eq(Gem::Version.new("1.5.1"))
+        end
+      end
+
+      context "when the highest upgrade outside the cooldown is ignored" do
+        let(:ignored_versions) { ["1.6.0"] }
+
+        it { is_expected.to eq(Gem::Version.new("1.5.1")) }
+      end
+
+      context "when the latest version is ignored" do
+        let(:ignored_versions) { [">= 1.7.0, < 2"] }
+
+        it { is_expected.to be_nil }
+      end
+
+      context "when the highest upgrade outside the cooldown is yanked" do
+        before do
+          stub_request(:head, "#{registry_base}/etag/-/etag-1.6.0.tgz").to_return(status: 404)
+        end
+
+        it { is_expected.to eq(Gem::Version.new("1.5.1")) }
+      end
+    end
   end
 
   describe "#latest_version_with_no_unlock" do

@@ -100,8 +100,10 @@ module Dependabot
 
             return if specified_dist_tag_requirement?
 
-            filtered_releases = filter_by_cooldown(possible_releases)
-            filtered_releases.find { |r| !yanked_version?(r.version) }&.version
+            release = filter_by_cooldown(possible_releases).find { |r| !yanked_version?(r.version) }
+            return release.version if release && upgrade?(release.version)
+
+            (deprecated_upgrade_outside_cooldown || release)&.version
           end
         end
 
@@ -240,6 +242,42 @@ module Dependabot
         end
 
         private
+
+        # Without a cooldown, Dependabot moves to `latest` even if it is deprecated. Apply the same rule when the
+        # cooldown blocks a deprecated `latest` and each upgrade outside the cooldown is deprecated.
+        sig { returns(T.nilable(Dependabot::Package::PackageRelease)) }
+        def deprecated_upgrade_outside_cooldown
+          latest = deprecated_latest_release_in_cooldown
+          return unless latest
+
+          release = filter_by_cooldown(possible_previous_releases).find do |r|
+            r.version < latest.version && upgrade?(r.version) &&
+              ignore_requirements.none? { |req| req.satisfied_by?(r.version) } && !yanked_version?(r.version)
+          end
+          return unless release
+
+          Dependabot.logger.info(
+            "Using deprecated version #{release.version} of #{dependency.name}: the deprecated latest version " \
+            "#{latest.version} is in the cooldown period and no other upgrade is available"
+          )
+          release
+        end
+
+        sig { returns(T.nilable(Dependabot::Package::PackageRelease)) }
+        def deprecated_latest_release_in_cooldown
+          latest = find_dist_tag_release("latest", possible_previous_releases)
+          return unless latest && latest.details["deprecated"] && in_cooldown_period?(latest)
+
+          latest if wants_latest_dist_tag?(latest.version)
+        end
+
+        sig { params(version: Dependabot::Version).returns(T::Boolean) }
+        def upgrade?(version)
+          current_version = dependency.numeric_version
+          return version > current_version if current_version
+
+          !current_requirement_greater_than?(version)
+        end
 
         sig { params(_block: T.proc.returns(T.nilable(Dependabot::Version))).returns(T.nilable(Dependabot::Version)) }
         def with_custom_registry_rescue(&_block)
