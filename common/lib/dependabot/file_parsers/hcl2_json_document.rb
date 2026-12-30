@@ -154,8 +154,11 @@ module Dependabot
         merged = base.dup
         overrides.each do |name, entries|
           existing = merged[name]
+          fields = entries.first
+          # Without a source, the block only modifies a module declared in another file.
+          next if existing.nil? && fields && !fields.key?("source")
+
           merged[name] = if existing
-                           fields = entries.first
                            invalid!("module.#{name} override must contain a block") unless fields
 
                            existing.map { |entry| entry.merge(fields) }
