@@ -13,7 +13,9 @@ ENV PATH=/opt/go/bin:$PATH
 ENV DEPENDABOT_NATIVE_HELPERS_PATH="/opt"
 
 COPY go_modules/helpers /opt/go_modules/helpers
-RUN bash /opt/go_modules/helpers/build
+RUN --mount=type=secret,id=host_ca \
+    if [ -f /run/secrets/host_ca ]; then export SSL_CERT_FILE=/run/secrets/host_ca; fi && \
+    bash /opt/go_modules/helpers/build
 
 USER dependabot
 COPY --chown=dependabot:dependabot --parents go_modules common $DEPENDABOT_HOME/
