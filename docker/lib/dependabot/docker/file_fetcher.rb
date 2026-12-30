@@ -18,7 +18,7 @@ module Dependabot
 
       sig { override.returns(String) }
       def self.required_files_message
-        "Repo must contain a Dockerfile, Containerfile, or Kubernetes YAML files."
+        "Repo must contain a Dockerfile, Containerfile, Kubernetes YAML files, or a Kamal deploy.yml."
       end
 
       sig { override.params(filenames: T::Array[String]).returns(T::Boolean) }

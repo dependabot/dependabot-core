@@ -1,0 +1,27 @@
+service: my-app
+image: my-user/my-app
+
+servers:
+  web:
+    - 192.168.0.1
+  job:
+    hosts:
+      - 192.168.0.1
+    cmd: bin/jobs
+
+registry:
+  username: my-user
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+builder:
+  arch: amd64
+
+accessories:
+  db:
+    image: postgres:17.2
+    host: 192.168.0.2
+    port: 5432
+  redis:
+    image: ghcr.io/valkey-io/valkey:8.0.1
+    host: 192.168.0.2
