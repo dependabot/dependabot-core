@@ -193,6 +193,12 @@ def parse_requirements(directory):
                 if install_req.link is not None and install_req.link.is_file:
                     continue
 
+                # Ignore bare wheel URLs: pip derives `name==version` from the
+                # filename, but that declaration isn't in the file to update
+                if (install_req.link is not None and install_req.link.is_wheel
+                        and install_req.specifier):
+                    continue
+
                 pattern = r"-[cr] (.*) \(line \d+\)"
                 abs_path = re.search(pattern, install_req.comes_from).group(1)
 

@@ -118,3 +118,17 @@ class TestParseRequirementsTxt:
     def test_parses_only_the_given_root_files(self):
         deps = parse_roots("requirements", ["requirements-dev.txt"])
         assert {d["file"] for d in deps} == {"requirements-dev.txt"}
+
+
+class TestParseRequirementsWheelUrls:
+    def test_ignores_bare_wheel_urls(self, tmp_path):
+        (tmp_path / "requirements.txt").write_text(
+            "https://example.com/whl/"
+            "torch-1.8.1%2Bcpu-cp37-cp37m-linux_x86_64.whl\n"
+            "attrs @ https://example.com/attrs-23.1.0-py3-none-any.whl\n"
+            "requests==2.31.0\n"
+        )
+
+        deps = json.loads(parse_requirements(str(tmp_path)))["result"]
+
+        assert [d["name"] for d in deps] == ["attrs", "requests"]

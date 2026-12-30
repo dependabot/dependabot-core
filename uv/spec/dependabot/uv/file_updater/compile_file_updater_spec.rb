@@ -86,6 +86,44 @@ RSpec.describe Dependabot::Uv::FileUpdater::CompileFileUpdater do
       expect(updated_files.first.content).not_to include("--hash=sha")
     end
 
+    context "with a Poetry-style declaration in pyproject.toml" do
+      let(:dependency_files) { [pyproject] }
+      let(:pyproject) do
+        Dependabot::DependencyFile.new(
+          name: "pyproject.toml",
+          content: <<~TOML
+            [tool.poetry.group.dev.dependencies]
+            pytest = "^8.0.0"
+          TOML
+        )
+      end
+      let(:dependency_name) { "pytest" }
+      let(:dependency_version) { "9.0.3" }
+      let(:dependency_previous_version) { nil }
+      let(:dependency_requirements) do
+        [{ file: "pyproject.toml", requirement: "^9.0.3", groups: ["dev"], source: nil }]
+      end
+      let(:dependency_previous_requirements) do
+        [{ file: "pyproject.toml", requirement: "^8.0.0", groups: ["dev"], source: nil }]
+      end
+      let(:language_version_manager) do
+        instance_double(
+          Dependabot::Uv::LanguageVersionManager,
+          install_required_python: nil,
+          python_major_minor: "3.13"
+        )
+      end
+
+      before do
+        allow(Dependabot::Uv::LanguageVersionManager).to receive(:new).and_return(language_version_manager)
+      end
+
+      it "raises a DependencyFileNotSupported error" do
+        expect { updated_files }
+          .to raise_error(Dependabot::DependencyFileNotSupported, /Use the pip package ecosystem/)
+      end
+    end
+
     context "with a mismatch in filename" do
       let(:generated_fixture_name) { "uv_pip_compile_unpinned_renamed.txt" }
       let(:generated_file) do
