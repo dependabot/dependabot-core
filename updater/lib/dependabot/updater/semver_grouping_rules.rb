@@ -64,7 +64,7 @@ module Dependabot
 
         return update_types.include?("major") if T.must(latest[:major]) > T.must(current[:major])
         return update_types.include?("minor") if T.must(latest[:minor]) > T.must(current[:minor])
-        return update_types.include?("patch") if T.must(latest[:patch]) > T.must(current[:patch])
+        return update_types.include?("patch") if patch_update?(version, latest_version, current, latest)
 
         # some ecosystems don't do semver exactly, so anything lower gets individual for now
         false
@@ -130,6 +130,21 @@ module Dependabot
             version_class.new(version)
           )
         end
+      end
+
+      sig do
+        params(
+          version: Gem::Version,
+          latest_version: Gem::Version,
+          current: T::Hash[Symbol, Integer],
+          latest: T::Hash[Symbol, Integer]
+        ).returns(T::Boolean)
+      end
+      def patch_update?(version, latest_version, current, latest)
+        return true if T.must(latest[:patch]) > T.must(current[:patch])
+
+        # An update from a pre-release can keep all three components, e.g. 1.2.3-beta.0 to 1.2.3
+        version.prerelease? && latest == current && latest_version > version
       end
 
       sig { params(version: Gem::Version).returns(T::Hash[Symbol, Integer]) }
