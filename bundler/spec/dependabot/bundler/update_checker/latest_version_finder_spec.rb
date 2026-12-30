@@ -78,11 +78,11 @@ RSpec.describe Dependabot::Bundler::UpdateChecker::LatestVersionFinder do
 
       its(:version) { is_expected.to eq(Dependabot::Bundler::Version.new("1.5.0")) }
 
-      it "hits Rubygems twice" do
+      it "fetches the RubyGems version list once" do
         finder.latest_version_details
         finder.latest_version_details
         expect(WebMock)
-          .to have_requested(:get, rubygems_url + "versions/business.json").twice
+          .to have_requested(:get, rubygems_url + "versions/business.json").once
       end
 
       context "when the gem isn't on Rubygems" do
@@ -279,7 +279,6 @@ RSpec.describe Dependabot::Bundler::UpdateChecker::LatestVersionFinder do
         rubygems_response = fixture("ruby", "rubygems_response_versions.json")
         stub_request(:get, rubygems_url + "versions/business.json")
           .to_return(status: 200, body: rubygems_response)
-          .to_return(status: 200, body: rubygems_response)
 
         allow(Dependabot::Bundler::NativeHelpers).to receive(:run_bundler_subprocess).and_return("rubygems")
 
@@ -292,7 +291,7 @@ RSpec.describe Dependabot::Bundler::UpdateChecker::LatestVersionFinder do
         it "fetches the latest version details" do
           expect(result).to be_a(Dependabot::Bundler::UpdateChecker::VersionDetails)
           expect(result.version).to eq(Dependabot::Bundler::Version.new("1.4.0"))
-          expect(a_request(:get, rubygems_url + "versions/business.json")).to have_been_made.twice
+          expect(a_request(:get, rubygems_url + "versions/business.json")).to have_been_made.once
         end
       end
 
@@ -323,7 +322,11 @@ RSpec.describe Dependabot::Bundler::UpdateChecker::LatestVersionFinder do
           Dependabot::Package::PackageDetails.new(dependency: dependency, releases: [release])
         end
         let(:package_details_fetcher) do
-          instance_double(Dependabot::Bundler::Package::PackageDetailsFetcher, fetch: package_details)
+          instance_double(
+            Dependabot::Bundler::Package::PackageDetailsFetcher,
+            fetch: package_details,
+            versions_api_registry: "https://rubygems.org"
+          )
         end
 
         before do

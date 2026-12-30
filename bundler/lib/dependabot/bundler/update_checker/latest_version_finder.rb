@@ -43,6 +43,12 @@ module Dependabot
           options: {}
         )
           @package_details = T.let(nil, T.nilable(Dependabot::Package::PackageDetails))
+          fetcher = Package::PackageDetailsFetcher.new(
+            dependency: dependency,
+            dependency_files: dependency_files,
+            credentials: credentials
+          )
+          @package_details_fetcher = T.let(fetcher, Package::PackageDetailsFetcher)
           @latest_version_details = T.let(nil, T.nilable(VersionDetails))
           @releases_from_dependency_source = T.let(nil, T.nilable(T::Array[Dependabot::Package::PackageRelease]))
           super
@@ -50,11 +56,7 @@ module Dependabot
 
         sig { override.returns(T.nilable(Dependabot::Package::PackageDetails)) }
         def package_details
-          @package_details ||= Package::PackageDetailsFetcher.new(
-            dependency: dependency,
-            dependency_files: dependency_files,
-            credentials: credentials
-          ).fetch
+          @package_details ||= @package_details_fetcher.fetch
         end
 
         sig { returns(T.nilable(VersionDetails)) }
@@ -78,6 +80,8 @@ module Dependabot
         def available_versions
           releases = package_details&.releases
           return nil if releases.nil?
+          return releases if @package_details_fetcher.versions_api_registry == "https://rubygems.org" &&
+                             dependency_source.public_rubygems?
 
           source_versions = releases_from_dependency_source
           return [] if source_versions.empty?
