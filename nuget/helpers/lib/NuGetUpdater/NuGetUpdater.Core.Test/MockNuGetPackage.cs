@@ -96,8 +96,10 @@ namespace NuGetUpdater.Core.Test
         /// Creates a mock NuGet package with a single assembly in the appropriate `lib/` directory.  The assembly will
         /// contain the appropriate `AssemblyVersion` attribute and nothing else.
         /// </summary>
-        public static MockNuGetPackage CreatePackageWithAssembly(string id, string version, string targetFramework, string assemblyVersion, ImmutableArray<byte>? assemblyPublicKey = null, (string? TargetFramework, (string Id, string Version)[] Packages)[]? dependencyGroups = null)
+        public static MockNuGetPackage CreatePackageWithAssembly(string id, string version, string? targetFramework, string assemblyVersion, ImmutableArray<byte>? assemblyPublicKey = null, (string? TargetFramework, (string Id, string Version)[] Packages)[]? dependencyGroups = null)
         {
+            // a null target framework places the assembly directly in `lib/`, as some older packages do
+            var assemblyPath = targetFramework is null ? $"lib/{id}.dll" : $"lib/{targetFramework}/{id}.dll";
             return new(
                 id,
                 version,
@@ -105,7 +107,7 @@ namespace NuGetUpdater.Core.Test
                 DependencyGroups: dependencyGroups,
                 Files:
                 [
-                    ($"lib/{targetFramework}/{id}.dll", CreateAssembly(id, assemblyVersion, assemblyPublicKey))
+                    (assemblyPath, CreateAssembly(id, assemblyVersion, assemblyPublicKey))
                 ]
             );
         }

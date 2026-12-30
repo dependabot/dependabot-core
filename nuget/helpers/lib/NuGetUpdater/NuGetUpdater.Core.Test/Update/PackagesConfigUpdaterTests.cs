@@ -121,8 +121,8 @@ public class PackagesConfigUpdaterTests : TestBase
                   </ItemGroup>
                   <ItemGroup>
                     <Reference Include="Some.Package">
-                        <HintPath>packages\Some.Package.13.0.1\lib\net45\Some.Package.dll</HintPath>
-                        <Private>True</Private>
+                      <HintPath>packages\Some.Package.13.0.1\lib\net45\Some.Package.dll</HintPath>
+                      <Private>True</Private>
                     </Reference>
                   </ItemGroup>
                   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
@@ -534,6 +534,89 @@ public class PackagesConfigUpdaterTests : TestBase
             ],
             expectedUpdateOperations: [
                 new DirectUpdate() { DependencyName = "Some.Package", NewVersion = NuGetVersion.Parse("13.0.1"), UpdatedFiles = ["/project.csproj", "/packages.config", "/app.config"] },
+            ]
+        );
+    }
+
+    [Fact]
+    public async Task BindingRedirectIsAddedForUpdatedPackageWithAssemblyDirectlyInLibDirectory()
+    {
+        // some older packages place their assemblies directly in `lib/` with no target framework directory
+        await TestAsync("Some.Package", "1.0.0", "2.0.0",
+            packages: [
+                MockNuGetPackage.CreatePackageWithAssembly("Some.Package", "1.0.0", null, "1.0.0.0"),
+                MockNuGetPackage.CreatePackageWithAssembly("Some.Package", "2.0.0", null, "2.0.0.0"),
+            ],
+            projectContents: """
+                <Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+                  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+                  <PropertyGroup>
+                    <TargetFrameworkVersion>v4.5</TargetFrameworkVersion>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <None Include="packages.config" />
+                  </ItemGroup>
+                  <ItemGroup>
+                    <None Include="app.config" />
+                  </ItemGroup>
+                  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+                </Project>
+                """,
+            packagesConfigContents: """
+                <packages>
+                  <package id="Some.Package" version="1.0.0" targetFramework="net45" />
+                </packages>
+                """,
+            additionalFiles: [
+                ("app.config", """
+                    <configuration>
+                      <runtime />
+                    </configuration>
+                    """)
+            ],
+            expectedProjectContents: """
+                <Project ToolsVersion="15.0" DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+                  <Import Project="$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props" Condition="Exists('$(MSBuildExtensionsPath)\$(MSBuildToolsVersion)\Microsoft.Common.props')" />
+                  <PropertyGroup>
+                    <TargetFrameworkVersion>v4.5</TargetFrameworkVersion>
+                  </PropertyGroup>
+                  <ItemGroup>
+                    <None Include="packages.config" />
+                  </ItemGroup>
+                  <ItemGroup>
+                    <None Include="app.config" />
+                  </ItemGroup>
+                  <ItemGroup>
+                    <Reference Include="Some.Package, Version=2.0.0.0, Culture=neutral, PublicKeyToken=null">
+                      <HintPath>..\packages\Some.Package.2.0.0\lib\Some.Package.dll</HintPath>
+                      <Private>True</Private>
+                    </Reference>
+                  </ItemGroup>
+                  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+                </Project>
+                """,
+            expectedPackagesConfigContents: """
+                <?xml version="1.0" encoding="utf-8"?>
+                <packages>
+                  <package id="Some.Package" version="2.0.0" targetFramework="net45" />
+                </packages>
+                """,
+            additionalFilesExpected: [
+                ("app.config", """
+                    <configuration>
+                      <runtime>
+                        <assemblyBinding xmlns="urn:schemas-microsoft-com:asm.v1">
+                          <dependentAssembly>
+                            <assemblyIdentity name="Some.Package" publicKeyToken="null" culture="neutral" />
+                            <bindingRedirect oldVersion="0.0.0.0-2.0.0.0" newVersion="2.0.0.0" />
+                          </dependentAssembly>
+                        </assemblyBinding>
+                      </runtime>
+                    </configuration>
+                    """)
+            ],
+            expectedUpdateOperations: [
+                new DirectUpdate() { DependencyName = "Some.Package", NewVersion = NuGetVersion.Parse("2.0.0"), UpdatedFiles = ["/project.csproj", "/packages.config", "/app.config"] },
             ]
         );
     }
@@ -1890,6 +1973,30 @@ public class PackagesConfigUpdaterTests : TestBase
 
     public static IEnumerable<object?[]> PackagesDirectoryPathTestData()
     {
+        // assembly directly in `lib/` with no target framework directory
+        yield return
+        [
+            // project contents
+            """
+            <Project>
+              <ItemGroup>
+                <Reference Include="Some.Package, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null">
+                  <HintPath>..\packages\Some.Package.1.0.0\lib\Some.Package.dll</HintPath>
+                  <Private>True</Private>
+                </Reference>
+              </ItemGroup>
+            </Project>
+            """,
+            // packages.config contents
+            null,
+            // dependency name
+            "Some.Package",
+            // dependency version
+            "1.0.0",
+            // expected packages directory path
+            "../packages"
+        ];
+
         // project with namespace
         yield return
         [
@@ -2135,7 +2242,11 @@ public class PackagesConfigUpdaterTests : TestBase
         var actualFiles = await tempDir.ReadFileContentsAsync(expectedFilePaths);
         foreach (var expectedFilePath in expectedFilePaths)
         {
-            var expectedFileContent = await File.ReadAllTextAsync(Path.Join(tempDir.DirectoryPath, expectedFilePath));
+            var expectedFileContent = expectedFilePath == projectPath
+                ? expectedProjectContents
+                : expectedFilePath == packagesConfigPath
+                    ? expectedPackagesConfigContents
+                    : additionalFilesExpected!.First(f => f.Path.Equals(expectedFilePath, StringComparison.OrdinalIgnoreCase)).Content;
             var actualFile = actualFiles.FirstOrDefault(f => f.Path.Equals(expectedFilePath, StringComparison.OrdinalIgnoreCase));
             if (actualFile != default)
             {
