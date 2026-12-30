@@ -482,6 +482,7 @@ module Dependabot
       def recent_bitbucket_commits
         @recent_bitbucket_commits ||= bitbucket_client_for_source
                                       .commits(source.repo)
+                                      .take(100)
                                       .map { |commit| parse_bitbucket_commit(commit) }
       end
 
