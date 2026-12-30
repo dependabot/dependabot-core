@@ -647,10 +647,7 @@ module Dependabot
         true
       end
 
-      # This method applies "SemVer Grouping" rules: if the latest update is greater than the update-types,
-      # then it should not be in the group, but be an individual PR, or in another group that fits it.
-      # SemVer Grouping rules have to be applied after we have a checker, because we need to know the latest version.
-      # Other rules are applied earlier in the process.
+      # A group can reject the available update even if the dependency matches its other rules.
       sig do
         params(
           group: Dependabot::DependencyGroup,
@@ -1078,9 +1075,8 @@ module Dependabot
 
         semver_rejected_dependency_names << dependency.name.downcase
         Dependabot.logger.info(
-          "Security update for #{dependency.name} #{dependency.version} not grouped: latest version " \
-          "#{checker.latest_version} is outside the update-types #{group.update_types.inspect} " \
-          "of group '#{group.name}'; leaving it to an individual update"
+          "Security update for #{dependency.name} #{dependency.version} not grouped: the update is outside " \
+          "the update-types #{group.update_types.inspect} of group '#{group.name}'; leaving it to an individual update"
         )
       end
 

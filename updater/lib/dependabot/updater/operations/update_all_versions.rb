@@ -323,7 +323,7 @@ module Dependabot
 
         # A dependency reaches this operation while a group still has a claim on it when that group was
         # skipped without resolving any versions, e.g. because it already has an open pull request. Now
-        # that the latest version is known we can apply the group's update-types rules: if they accept
+        # that the new version is known we can apply the group's update-types rules: if they accept
         # this update the group's own job will raise it, so no individual pull request is opened. If they
         # reject it the group will never include it, and this is the only chance it has to be updated.
         sig do

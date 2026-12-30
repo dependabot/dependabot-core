@@ -1183,7 +1183,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
-  describe "#compile_updates_for with multiple locked Cargo versions" do
+  describe "#compile_updates_for with locked Cargo versions" do
     let(:dependency) do
       Dependabot::Dependency.new(
         name: "getrandom",
@@ -1264,6 +1264,142 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     it "classifies the actionable locked line instead of the collapsed dependency" do
       expect(test_instance.compile_updates_for(dependency, dependency_files, group))
         .to eq([updated_dependency])
+    end
+
+    context "with one locked version and a lockfile-only strategy" do
+      let(:dependency) { locked_versions.first }
+      let(:updated_dependency) { instance_double(Dependabot::Dependency, name: "getrandom", version: "0.2.20") }
+
+      before do
+        allow(job).to receive_messages(
+          requirements_update_strategy: Dependabot::RequirementsUpdateStrategy::LockfileOnly,
+          security_updates_only?: false
+        )
+        allow(test_instance).to receive(:requirements_to_unlock).and_return(:none)
+        allow(checker).to receive_messages(
+          latest_version: "0.4.3",
+          latest_resolvable_version_with_no_unlock: "0.2.20",
+          requirements_unlocked_or_can_be?: false
+        )
+      end
+
+      it "groups the patch on the current Cargo release line" do
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([updated_dependency])
+      end
+    end
+  end
+
+  describe "#compile_updates_for update-types with a lockfile-only strategy" do
+    let(:dependency) { dependencies.first }
+    let(:updated_dependency) { instance_double(Dependabot::Dependency, name: "dep1", version: in_range_version) }
+    let(:strategy) { Dependabot::RequirementsUpdateStrategy::LockfileOnly }
+    let(:update_types) { %w(minor patch) }
+    let(:in_range_version) { "1.0.3" }
+    let(:security_update) { false }
+    let(:requirements_unlockable) { false }
+    let(:group) do
+      Dependabot::DependencyGroup.new(
+        name: "semver-group",
+        applies_to: security_update ? "security-updates" : "version-updates",
+        rules: { "patterns" => ["*"], "update-types" => update_types }
+      )
+    end
+
+    before do
+      allow(job).to receive_messages(
+        package_manager: "dummy",
+        requirements_update_strategy: strategy,
+        security_updates_only?: security_update
+      )
+      allow(test_instance).to receive_messages(
+        update_checker_for: checker,
+        raise_on_ignored?: false,
+        log_checking_for_update: nil
+      )
+      allow(checker).to receive_messages(
+        latest_version: "2.1.0",
+        latest_resolvable_version_with_no_unlock: in_range_version,
+        requirements_unlocked_or_can_be?: requirements_unlockable,
+        can_update?: true
+      )
+      allow(checker).to receive(:updated_dependencies)
+        .with(requirements_to_unlock: :none).and_return([updated_dependency])
+    end
+
+    it "groups an in-range patch update when the latest version is a new major" do
+      expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([updated_dependency])
+    end
+
+    it "skips lockfile resolution for an up-to-date dependency" do
+      allow(checker).to receive_messages(latest_version: dependency.version, up_to_date?: true)
+
+      test_instance.compile_updates_for(dependency, dependency_files, group)
+      expect(checker).not_to have_received(:latest_resolvable_version_with_no_unlock)
+    end
+
+    context "when the group applies to security updates" do
+      let(:security_update) { true }
+      let(:security_advisories) { [security_advisory] }
+
+      before do
+        allow(checker).to receive_messages(
+          security_advisories: security_advisories,
+          lowest_security_fix_version: "1.0.2"
+        )
+      end
+
+      it "groups the in-range security fix instead of deferring it to an individual update" do
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([updated_dependency])
+        expect(dependency_snapshot).to have_received(:add_handled_dependencies).with(dependency.name)
+      end
+
+      it "leaves an update that fixes no advisory to the individual security check" do
+        advisory = Dependabot::SecurityAdvisory.new(
+          dependency_name: dependency.name, package_manager: "dummy", vulnerable_versions: ["< 2.0"]
+        )
+        allow(checker).to receive_messages(security_advisories: [advisory], lowest_security_fix_version: "2.0.0")
+
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([])
+        expect(dependency_snapshot).not_to have_received(:add_handled_dependencies)
+      end
+    end
+
+    context "when the in-range update is outside the group's update-types" do
+      let(:update_types) { %w(major patch) }
+      let(:in_range_version) { "1.1.0" }
+
+      it "leaves the dependency to an individual update" do
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([])
+        expect(dependency_snapshot).not_to have_received(:add_handled_dependencies)
+      end
+    end
+
+    context "when the requirements allow no update" do
+      let(:in_range_version) { "1.0.0" }
+      let(:update_types) { ["major"] }
+
+      before { allow(checker).to receive(:can_update?).and_return(false) }
+
+      it "keeps the dependency in the group for the latest version" do
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([])
+        expect(dependency_snapshot).to have_received(:add_handled_dependencies).with(dependency.name)
+      end
+    end
+
+    context "when the ecosystem unlocks requirements regardless of the strategy" do
+      let(:requirements_unlockable) { true }
+
+      it "uses the latest version" do
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([])
+      end
+    end
+
+    context "when the strategy is not lockfile-only" do
+      let(:strategy) { Dependabot::RequirementsUpdateStrategy::BumpVersions }
+
+      it "uses the latest version" do
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([])
+      end
     end
   end
 
