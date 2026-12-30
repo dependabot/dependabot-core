@@ -527,6 +527,22 @@ RSpec.describe Dependabot::GoModules::UpdateChecker::LatestVersionFinder do
         .with(middle_query, fingerprint: timestamp_fingerprint).once
     end
 
+    context "when an untagged module falls back to its current pseudo-version" do
+      let(:dependency_name) { "example.com/untagged" }
+      let(:dependency_version) { "0.0.0-20240614000000-0123456789ab" }
+      let(:newest_query) { "go list -m -json #{dependency_name}@v#{dependency_version}" }
+
+      before do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+          .with(version_query, fingerprint: version_fingerprint).and_return("{}")
+      end
+
+      it "looks up the release date with the Go version prefix" do
+        expect(finder.latest_version).to eq(Dependabot::GoModules::Version.new(dependency_version))
+        expect(finder.available_versions.first.released_at).to eq(Time.utc(2024, 6, 14))
+      end
+    end
+
     context "without cooldown" do
       let(:cooldown_options) { nil }
 

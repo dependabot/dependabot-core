@@ -203,7 +203,7 @@ module Dependabot
           begin
             dependency_name = AzureDevopsPathNormalizer.normalize(dependency.name)
             release_info = SharedHelpers.run_shell_command(
-              "go list -m -json #{dependency_name}@#{release.details.[]('version_string')}",
+              "go list -m -json #{dependency_name}@v#{release.version}",
               fingerprint: "go list -m -json <dependency_name>"
             )
           rescue Dependabot::SharedHelpers::HelperSubprocessFailed => e
