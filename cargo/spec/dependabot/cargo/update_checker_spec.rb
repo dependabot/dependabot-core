@@ -283,6 +283,17 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
       end
     end
 
+    context "when no allowable version remains" do
+      before do
+        allow(checker).to receive(:latest_version).and_return(nil)
+      end
+
+      it "does not resolve an ignored update" do
+        expect(Dependabot::Cargo::UpdateChecker::VersionResolver).not_to receive(:new)
+        expect(latest_resolvable_version).to be_nil
+      end
+    end
+
     context "with a git dependency" do
       before do
         git_url = "https://github.com/BurntSushi/utf8-ranges.git"
