@@ -55,6 +55,22 @@ RSpec.describe Dependabot::NpmAndYarn::Helpers do
       expect(env).to eq("CUSTOM_VAR" => "preserved", "PATH" => "/custom/bin")
     end
 
+    it "probes the Yarn version with the image's Node and other package managers with the selected runtime" do
+      env = { "CUSTOM_VAR" => "preserved" }
+
+      described_class.package_manager_version("yarn", env: env)
+      described_class.package_manager_version("pnpm", env: env)
+
+      expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+        .with("corepack yarn -v", fingerprint: "corepack yarn -v", env: env)
+      expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+        .with("corepack pnpm -v",
+              fingerprint: "corepack pnpm -v",
+              env: hash_including("CUSTOM_VAR" => "preserved", "DEPENDABOT_PROJECT_NODE" => kind_of(String)))
+    ensure
+      Thread.current[:npm_and_yarn_package_manager_versions] = nil
+    end
+
     it "reports the selected Node version without changing the native-helper environment" do
       inherited_path = ENV.fetch("PATH")
 

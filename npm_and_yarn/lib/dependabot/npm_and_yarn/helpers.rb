@@ -1282,7 +1282,10 @@ module Dependabot
       def self.package_manager_version(name, env: nil)
         Dependabot.logger.info("Fetching version for package manager: #{name}")
 
-        version = version_from_output(package_manager_run_command(name, "-v", env: env))
+        # This reports the Yarn that Corepack resolves, which can be the image's default rather than the project's.
+        # Keep it on the image's Node: Yarn 4 can't run on the old Node that a Yarn 1 project may pin.
+        project_node = name != YarnPackageManager::NAME
+        version = version_from_output(package_manager_run_command(name, "-v", env: env, project_node: project_node))
 
         Dependabot.logger.info("Installed version of #{name}: #{version}")
 
@@ -1299,7 +1302,8 @@ module Dependabot
           command: String,
           fingerprint: T.nilable(String),
           output_observer: CommandHelpers::OutputObserver,
-          env: T.nilable(T::Hash[String, String])
+          env: T.nilable(T::Hash[String, String]),
+          project_node: T::Boolean
         ).returns(String)
       end
       def self.package_manager_run_command(
@@ -1307,14 +1311,16 @@ module Dependabot
         command,
         fingerprint: nil,
         output_observer: nil,
-        env: nil
+        env: nil,
+        project_node: true
       )
         with_subprocess_error_context(name, command, env) do
           run_corepack_command(
             "corepack #{name} #{command}",
             fingerprint: "corepack #{name} #{fingerprint || command}",
             output_observer: output_observer,
-            env: env
+            env: env,
+            project_node: project_node
           )
         end
       end
@@ -1330,15 +1336,17 @@ module Dependabot
           full_command: String,
           fingerprint: String,
           output_observer: CommandHelpers::OutputObserver,
-          env: T.nilable(T::Hash[String, String])
+          env: T.nilable(T::Hash[String, String]),
+          project_node: T::Boolean
         ).returns(String)
       end
-      def self.run_corepack_command(full_command, fingerprint:, output_observer: nil, env: nil)
+      def self.run_corepack_command(full_command, fingerprint:, output_observer: nil, env: nil, project_node: true)
         run_corepack_shell_command(
           full_command,
           fingerprint: fingerprint,
           output_observer: output_observer,
-          env: env
+          env: env,
+          project_node: project_node
         )
       rescue StandardError => e
         Dependabot.logger.error("Error running package manager command: #{full_command}, Error: #{e.message}")
@@ -1356,7 +1364,8 @@ module Dependabot
             full_command,
             fingerprint: fingerprint,
             output_observer: output_observer,
-            env: retry_env
+            env: retry_env,
+            project_node: project_node
           )
         end
 
@@ -1450,23 +1459,26 @@ module Dependabot
           full_command: String,
           fingerprint: String,
           output_observer: CommandHelpers::OutputObserver,
-          env: T.nilable(T::Hash[String, String])
+          env: T.nilable(T::Hash[String, String]),
+          project_node: T::Boolean
         ).returns(String)
       end
-      def self.run_corepack_shell_command(full_command, fingerprint:, output_observer:, env: nil)
+      def self.run_corepack_shell_command(full_command, fingerprint:, output_observer:, env: nil, project_node: true)
+        env = node_env(env) if project_node
+
         if output_observer
           return Dependabot::SharedHelpers.run_shell_command(
             full_command,
             fingerprint: fingerprint,
             output_observer: output_observer,
-            env: node_env(env)
+            env: env
           ).strip
         end
 
         Dependabot::SharedHelpers.run_shell_command(
           full_command,
           fingerprint: fingerprint,
-          env: node_env(env)
+          env: env
         ).strip
       end
 
