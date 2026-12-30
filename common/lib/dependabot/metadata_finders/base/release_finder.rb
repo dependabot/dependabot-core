@@ -336,6 +336,9 @@ module Dependabot
             T.nilable(T::Array[Sawyer::Resource])
           )
           releases = (resources || []).filter_map do |release|
+            # Draft releases are unpublished and only visible with push access
+            next if T.cast(release[:draft], Object) == true
+
             Dependabot::Clients::GithubRelease.from_resource(release)
           end
           releases

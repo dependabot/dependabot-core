@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "json"
@@ -8,6 +8,8 @@ require "sorbet-runtime"
 require "dependabot/registry_client"
 require "dependabot/package/package_release"
 require "dependabot/package/package_details"
+require "dependabot/composer/document_value_parser"
+require "dependabot/composer/manifest_document"
 require "dependabot/composer/package/registry_package"
 
 # Stores metadata for a package, including all its available versions
@@ -52,10 +54,10 @@ module Dependabot
         sig { returns(Dependabot::Dependency) }
         attr_reader :dependency
 
-        sig { returns(T::Array[T.untyped]) }
+        sig { returns(T::Array[Dependabot::DependencyFile]) }
         attr_reader :dependency_files
 
-        sig { returns(T::Array[T.untyped]) }
+        sig { returns(T::Array[Dependabot::Credential]) }
         attr_reader :credentials
 
         sig { returns(T::Array[String]) }
@@ -81,18 +83,11 @@ module Dependabot
         def registry_version_details
           return @registry_version_details unless @registry_version_details.nil?
 
-          repositories =
-            JSON.parse(T.must(composer_file.content))
-                .fetch("repositories", []).grep(Hash)
+          configuration = ManifestDocument.from_file(composer_file).registry_configuration
 
-          urls = repositories
-                 .select { |h| h["type"] == PackageManager::NAME }
-                 .filter_map { |h| h["url"] }
-                 .map { |url| url.gsub(%r{\/$}, "") + "/packages.json" }
+          urls = configuration.urls.map { |url| url.gsub(%r{\/$}, "") + "/packages.json" }
 
-          unless repositories.any? { |rep| rep["packagist.org"] == false }
-            urls << "https://repo.packagist.org/p2/#{dependency.name.downcase}.json"
-          end
+          urls << "https://repo.packagist.org/p2/#{dependency.name.downcase}.json" if configuration.packagist_enabled
 
           releases = T.let([], T::Array[RegistryPackage::Release])
           urls.each do |url|
@@ -192,13 +187,17 @@ module Dependabot
           json = auth_json
           return [] unless json
 
-          parsed_auth_json = JSON.parse(T.must(json.content))
-          parsed_auth_json.fetch("http-basic", {}).map do |reg, details|
+          parsed_auth_json = DocumentValueParser.object_hash(
+            T.cast(JSON.parse(T.must(json.content)), Object), json.path
+          )
+          context = "#{json.path} http-basic"
+          DocumentValueParser.object_hash(parsed_auth_json.fetch("http-basic", {}), context).map do |reg, value|
+            details = DocumentValueParser.object_hash(value, "#{context} entry")
             Dependabot::Credential.new(
               {
                 "registry" => reg,
-                "username" => details["username"],
-                "password" => details["password"]
+                "username" => DocumentValueParser.optional_string(details["username"], "#{context} username"),
+                "password" => DocumentValueParser.optional_string(details["password"], "#{context} password")
               }
             )
           end
