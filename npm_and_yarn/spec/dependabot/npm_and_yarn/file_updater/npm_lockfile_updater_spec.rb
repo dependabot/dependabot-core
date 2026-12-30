@@ -730,6 +730,50 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::NpmLockfileUpdater do
         end
       end
     end
+
+    context "when the output also contains a peer dependency warning" do
+      let(:npm_output) do
+        fixture("npm_errors", "npm12", "eresolve_override_warning.txt") +
+          fixture("npm_errors", "npm12", "#{scenario}.txt")
+      end
+
+      {
+        "etarget" => /\AError whilst updating fetch-factory in .*No matching version found for etag@\^99\.0\.0/m,
+        "e404" => /\AError whilst updating fetch-factory in .*this-pkg-does-not-exist-xyz-123/m,
+        "eresolve" => /\AError while updating peer dependency\.\z/
+      }.each do |scenario_name, message|
+        context "with #{scenario_name}" do
+          let(:scenario) { scenario_name }
+
+          it "reports the failure and not the warning" do
+            expect { updated_npm_lock }.to raise_error(Dependabot::DependencyFileNotResolvable, message)
+          end
+        end
+      end
+
+      context "with no error code" do
+        let(:npm_output) { fixture("npm_errors", "npm12", "eresolve_override_warning.txt") }
+
+        it "reports the peer dependency failure" do
+          expect { updated_npm_lock }
+            .to raise_error(Dependabot::DependencyFileNotResolvable, /\AError while updating peer dependency\.\z/)
+        end
+      end
+
+      context "when only the warning names the updated dependency and the project resolved before the update" do
+        let(:scenario) { "etarget" }
+        let(:dependency_name) { "react" }
+
+        before { allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_npm_command).and_return("") }
+
+        it "does not treat the missing version as a registry inconsistency for that dependency" do
+          expect { updated_npm_lock }.to raise_error(Exception) do |error|
+            expect(error).not_to be_a(Dependabot::InconsistentRegistryResponse)
+            expect(error.message).to eq(npm_output)
+          end
+        end
+      end
+    end
   end
 
   context "with a private registry that is inaccessible due to missing or invalid auth" do
@@ -824,6 +868,20 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::NpmLockfileUpdater do
               "any provided details were invalid or lacked the required permissions): a0us.jfrog.io"
             )
         end
+      end
+    end
+
+    context "with a peer dependency warning before an E403 error" do
+      let(:response) do
+        "npm WARN ERESOLVE overriding peer dependency
+      npm WARN While resolving: react-dom@17.0.2
+      npm WARN Found: react@16.14.0
+      npm ERR! code E403
+      npm ERR! 403 403 Forbidden - GET https://a0us.jfrog.io/a0us/api/npm/npm/execa"
+      end
+
+      it "reports the registry and not the warning" do
+        expect { updated_npm_lock }.to raise_error(Dependabot::PrivateSourceAuthenticationFailure, /a0us\.jfrog\.io/)
       end
     end
 
@@ -1194,7 +1252,7 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::NpmLockfileUpdater do
     end
   end
 
-  context "with a peer dependency that is unresolved" do
+  context "with a peer dependency conflict and a package that cannot be fetched" do
     let(:files) { project_dependency_files("npm/simple_with_peer_deps") }
     let(:dependency_name) { "eslint" }
     let(:version) { "9.8.0" }
@@ -1209,13 +1267,9 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::NpmLockfileUpdater do
     end
     let(:previous_requirements) { requirements }
 
-    it "raises a helpful error" do
-      expect { updated_npm_lock_content }.to raise_error(Dependabot::DependencyFileNotResolvable) do |error|
-        expect(error.message)
-          .to include(
-            "Error while updating peer dependency."
-          )
-      end
+    # npm overrides the eslint peer conflict because of --force, then fails to fetch @nbm/api-toolkit
+    it "raises a private source authentication failure instead of the peer dependency error" do
+      expect { updated_npm_lock_content }.to raise_error(Dependabot::PrivateSourceAuthenticationFailure)
     end
   end
 

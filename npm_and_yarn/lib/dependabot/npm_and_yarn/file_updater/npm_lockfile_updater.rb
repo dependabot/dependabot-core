@@ -109,11 +109,11 @@ module Dependabot
         NPM_PACKAGE_REGISTRY = "https://npm.pkg.github.com"
         EOVERRIDE = /EOVERRIDE\n *.* Override for (?<deps>.*) conflicts with direct dependency/
         NESTED_ALIAS = /nested aliases not supported/
-        PEER_DEPS_PATTERNS = T.let(
-          [/Cannot read properties of null/,
-           /ERESOLVE overriding peer dependency/].freeze,
-          T::Array[Regexp]
-        )
+        NULL_PROPERTIES_ERROR = /Cannot read properties of null/
+        PEER_DEPS_OVERRIDE_WARNING = /ERESOLVE overriding peer dependency/
+        NPM_ERROR_CODE = /^\s*npm (?:error|ERR!) code (?<code>\S+)/
+        PEER_DEPS_ERROR_CODE = "ERESOLVE"
+        NPM_WARNING_LINE = /^\s*npm warn\b/i
         PREMATURE_CLOSE = /premature close/
         EMPTY_OBJECT_ERROR = /Object for dependency "(?<package>.*)" is empty/
         ERROR_E401 = /code E401/
@@ -594,8 +594,7 @@ module Dependabot
           # message groups which are related to peer dependency resolution failure. Peer deps can be updated
           # with --legacy-peer-deps flag, but it is not recommended as the flag can mess up dependency resolution
           # and introduce breaking changes. So we let the update fail.
-          peerdep_group = Regexp.union(PEER_DEPS_PATTERNS)
-          if error_message.match(peerdep_group)
+          if peer_dependency_failure?(error_message)
             raise Dependabot::DependencyFileNotResolvable,
                   "Error while updating peer dependency."
           end
@@ -824,6 +823,17 @@ module Dependabot
         # rubocop:enable Metrics/PerceivedComplexity
         # rubocop:enable Metrics/MethodLength
 
+        # npm prints the override warning whenever `--force` gets it past a peer conflict, so the warning is
+        # not the cause of the failure when npm exits with an unrelated error code.
+        sig { params(error_message: String).returns(T::Boolean) }
+        def peer_dependency_failure?(error_message)
+          return true if error_message.match?(NULL_PROPERTIES_ERROR)
+          return false unless error_message.match?(PEER_DEPS_OVERRIDE_WARNING)
+
+          error_code = error_message[NPM_ERROR_CODE, :code]
+          error_code.nil? || error_code == PEER_DEPS_ERROR_CODE
+        end
+
         sig { params(error_message: String).returns(T.noreturn) }
         def raise_resolvability_error(error_message)
           dependency_names = dependencies.map(&:name).join(", ")
@@ -888,10 +898,12 @@ module Dependabot
         sig { params(error_message: String).returns(T::Boolean) }
         def dependencies_in_error_message?(error_message)
           names = dependencies.map { |dep| dep.name.split("/").first }
+          # Peer dependency warnings also list packages, but those did not cause the error
+          error_lines = error_message.lines.grep_v(NPM_WARNING_LINE).join
           # Example format: No matching version found for
           # @dependabot/dummy-pkg-b@^1.3.0
           names.any? do |name|
-            error_message.match?(%r{#{Regexp.quote(T.must(name))}[\/@]})
+            error_lines.match?(%r{#{Regexp.quote(T.must(name))}[\/@]})
           end
         end
 
