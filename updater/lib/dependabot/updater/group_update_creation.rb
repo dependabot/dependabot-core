@@ -189,9 +189,7 @@ module Dependabot
           end
           next unless updated_dependencies.any?
 
-          lead_dependency = updated_dependencies.find do |dep|
-            dep.name.casecmp(dependency.name)&.zero?
-          end
+          lead_dependency = updated_dependencies.find { |dep| dep.name.casecmp(dependency.name)&.zero? }
 
           next unless lead_dependency
 

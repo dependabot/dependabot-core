@@ -842,7 +842,7 @@ module Dependabot
           return false unless locked && version_class.correct?(locked)
 
           locked_version = version_class.new(locked)
-          index = (0..2).find { |i| (new_version.segments[i] || 0) != (locked_version.segments[i] || 0) }
+          index = (0..2).find { |i| new_version.segments.fetch(i, 0) != locked_version.segments.fetch(i, 0) }
           !index.nil? && update_types.include?(%w(major minor patch).fetch(index))
         end
 
