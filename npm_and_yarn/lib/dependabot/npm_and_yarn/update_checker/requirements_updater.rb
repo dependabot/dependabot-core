@@ -27,7 +27,8 @@ module Dependabot
             RequirementsUpdateStrategy::LockfileOnly,
             RequirementsUpdateStrategy::WidenRanges,
             RequirementsUpdateStrategy::BumpVersions,
-            RequirementsUpdateStrategy::BumpVersionsIfNecessary
+            RequirementsUpdateStrategy::BumpVersionsIfNecessary,
+            RequirementsUpdateStrategy::BumpVersionsMinorFloor
           ].freeze,
           T::Array[Dependabot::RequirementsUpdateStrategy]
         )
@@ -72,7 +73,8 @@ module Dependabot
 
             case update_strategy
             when RequirementsUpdateStrategy::WidenRanges then widen_requirement(req)
-            when RequirementsUpdateStrategy::BumpVersions then update_version_requirement(req)
+            when RequirementsUpdateStrategy::BumpVersions, RequirementsUpdateStrategy::BumpVersionsMinorFloor
+              update_version_requirement(req)
             when RequirementsUpdateStrategy::BumpVersionsIfNecessary
               update_version_requirement_if_needed(req)
             else raise "Unexpected update strategy: #{update_strategy}"
@@ -231,11 +233,22 @@ module Dependabot
                 old_parts = old_version.split(".")
                 new_parts = T.must(latest_resolvable_version).to_s.split(".")
                              .first(old_parts.count)
+                new_parts[2] = "0" if keep_zero_patch?(req_string, old_parts)
                 new_parts.map.with_index do |part, i|
                   old_parts[i]&.match?(/^x\b/) ? "x" : part
                 end.join(".")
               end
             end
+        end
+
+        # With BumpVersionsMinorFloor, `~5.3.0` becomes `~6.8.0` rather than `~6.8.1`: a `~` or `^` requirement written
+        # with a `.0` patch leaves the exact patch to the lockfile.
+        sig { params(req_string: String, old_parts: T::Array[String]).returns(T::Boolean) }
+        def keep_zero_patch?(req_string, old_parts)
+          return false unless update_strategy == RequirementsUpdateStrategy::BumpVersionsMinorFloor
+          return false unless old_parts.count == 3 && old_parts[2] == "0"
+
+          req_string.sub(NpmAndYarn::Requirement::JSR_PREFIX, "").lstrip.start_with?("~", "^")
         end
 
         sig { params(old_version: String, version_to_be_permitted: NpmAndYarn::Version).returns(String) }

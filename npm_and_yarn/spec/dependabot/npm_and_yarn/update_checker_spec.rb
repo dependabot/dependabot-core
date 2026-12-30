@@ -1163,6 +1163,46 @@ RSpec.describe Dependabot::NpmAndYarn::UpdateChecker do
       end
     end
 
+    context "when bumping versions with a minor floor" do
+      let(:requirements_update_strategy) { Dependabot::RequirementsUpdateStrategy::BumpVersionsMinorFloor }
+      let(:target_version) { "1.2.1" }
+      let(:updated_requirement) { checker.updated_requirements.first.fetch(:requirement) }
+
+      before do
+        allow(checker).to receive(:latest_resolvable_version)
+          .and_return(Dependabot::NpmAndYarn::Version.new(target_version))
+      end
+
+      it "leaves the patch to the lockfile" do
+        expect(updated_requirement).to eq("^1.2.0")
+      end
+
+      context "without a lockfile" do
+        let(:dependency_version) { nil }
+
+        it "raises the floor to the new version" do
+          expect(updated_requirement).to eq("^1.2.1")
+        end
+      end
+
+      context "with a security vulnerability" do
+        let(:dependency_version) { "1.1.0" }
+        let(:security_advisories) do
+          [
+            Dependabot::SecurityAdvisory.new(
+              dependency_name: "etag",
+              package_manager: "npm_and_yarn",
+              vulnerable_versions: ["~1.1.0", "1.2.0", "1.3.0"]
+            )
+          ]
+        end
+
+        it "raises the floor to the fixed version" do
+          expect(updated_requirement).to eq("^1.2.1")
+        end
+      end
+    end
+
     context "with a library (that has a lockfile)" do
       # We've already stubbed hitting the registry for etag (since it's also
       # the dependency we're checking in this spec)
@@ -2014,6 +2054,24 @@ RSpec.describe Dependabot::NpmAndYarn::UpdateChecker do
           expect(target_dep.metadata).to eq({ information_only: true })
           expect(parent_dep.version).to eq("2.0.2")
           expect(parent_dep.previous_version).to eq("2.0.0")
+        end
+
+        context "when bumping versions with a minor floor" do
+          let(:requirements_update_strategy) { Dependabot::RequirementsUpdateStrategy::BumpVersionsMinorFloor }
+          let(:dependency_files) do
+            project_dependency_files("npm8/locked_transitive_dependency").each do |file|
+              next unless file.name == "package.json"
+
+              file.content = file.content.sub('npm-parent-dependency": "2.0.0"', 'npm-parent-dependency": "~2.0.0"')
+            end
+          end
+
+          it "raises the parent's floor to the version with the fix" do
+            result = checker.send(:updated_dependencies_after_full_unlock)
+            parent_dep = result.find { |d| d.name == "@dependabot-fixtures/npm-parent-dependency" }
+
+            expect(parent_dep.requirements.first.fetch(:requirement)).to eq("~2.0.2")
+          end
         end
       end
     end

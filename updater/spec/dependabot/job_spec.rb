@@ -188,6 +188,15 @@ RSpec.describe Dependabot::Job do
     end
   end
 
+  context "when a requirements_update_strategy is passed" do
+    let(:attributes) { super().merge(requirements_update_strategy: "bump_versions_minor_floor") }
+
+    it "uses that strategy" do
+      expect(job.requirements_update_strategy)
+        .to eq(Dependabot::RequirementsUpdateStrategy::BumpVersionsMinorFloor)
+    end
+  end
+
   describe "#allowed_update?" do
     subject(:allowed_update) { job.allowed_update?(dependency, check_previous_version: check_previous_version) }
 

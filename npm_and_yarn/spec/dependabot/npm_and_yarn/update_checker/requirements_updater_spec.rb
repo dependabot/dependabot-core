@@ -772,6 +772,85 @@ RSpec.describe Dependabot::NpmAndYarn::UpdateChecker::RequirementsUpdater do
       its([:requirement]) { is_expected.to eq("jsr:^4.0.0") }
     end
 
+    context "when bumping versions with a minor floor" do
+      let(:update_strategy) { Dependabot::RequirementsUpdateStrategy::BumpVersionsMinorFloor }
+      let(:latest_resolvable_version) { Gem::Version.new("6.8.1") }
+
+      context "with a tilde requirement" do
+        let(:package_json_req_string) { "~5.3.0" }
+
+        its([:requirement]) { is_expected.to eq("~6.8.0") }
+
+        context "when bumping versions without a minor floor" do
+          let(:update_strategy) { Dependabot::RequirementsUpdateStrategy::BumpVersions }
+
+          its([:requirement]) { is_expected.to eq("~6.8.1") }
+        end
+      end
+
+      context "with a caret requirement" do
+        let(:package_json_req_string) { "^1.4.0" }
+        let(:latest_resolvable_version) { Gem::Version.new("2.3.1") }
+
+        its([:requirement]) { is_expected.to eq("^2.3.0") }
+      end
+
+      context "when the new version is a patch release within the range" do
+        let(:package_json_req_string) { "~6.8.0" }
+
+        its([:requirement]) { is_expected.to eq("~6.8.0") }
+      end
+
+      context "with a ~> requirement" do
+        let(:package_json_req_string) { "~>5.3.0" }
+
+        its([:requirement]) { is_expected.to eq("~>6.8.0") }
+      end
+
+      context "with a v-prefix" do
+        let(:package_json_req_string) { "~v5.3.0" }
+
+        its([:requirement]) { is_expected.to eq("~v6.8.0") }
+      end
+
+      context "with a JSR requirement" do
+        let(:package_json_req_string) { "jsr:^5.3.0" }
+
+        its([:requirement]) { is_expected.to eq("jsr:^6.8.0") }
+      end
+
+      context "with a non-zero patch" do
+        let(:package_json_req_string) { "~5.3.1" }
+
+        its([:requirement]) { is_expected.to eq("~6.8.1") }
+      end
+
+      context "with an exact version" do
+        let(:package_json_req_string) { "5.3.0" }
+
+        its([:requirement]) { is_expected.to eq("6.8.1") }
+      end
+
+      context "with an x patch" do
+        let(:package_json_req_string) { "~5.3.x" }
+
+        its([:requirement]) { is_expected.to eq("~6.8.x") }
+      end
+
+      context "with a pre-release target" do
+        let(:package_json_req_string) { "~5.3.0" }
+        let(:latest_resolvable_version) { "6.8.1-beta.1" }
+
+        its([:requirement]) { is_expected.to eq("~6.8.1-beta.1") }
+      end
+
+      context "with a || separator" do
+        let(:package_json_req_string) { "^5.3.0 || ^4.0.0" }
+
+        its([:requirement]) { is_expected.to eq("^6.8.0") }
+      end
+    end
+
     context "when dealing with a requirement being left alone" do
       let(:update_strategy) { Dependabot::RequirementsUpdateStrategy::LockfileOnly }
 
