@@ -863,6 +863,44 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       end
     end
 
+    context "when the peer was checked before the update that moved it" do
+      let(:lead) { group_dependencies.last }
+      let(:group_dependencies) { super().reverse }
+
+      before do
+        handled = Set.new
+        allow(dependency_snapshot).to receive(:handled_dependencies).and_return(handled)
+        allow(test_instance).to receive(:compile_updates_for)
+          .with(having_attributes(name: "vitest"), anything, group) do
+            handled << "vitest"
+            []
+          end
+      end
+
+      it "bumps the peer's existing range" do
+        expect(vitest_range).to eq("^3.0.7")
+        expect(change.updated_dependencies).to include(vitest_update)
+      end
+
+      context "when the versioning strategy is increase-if-necessary" do
+        let(:strategy) { "bump_versions_if_necessary" }
+
+        it "still records the peer's incidental update" do
+          expect(vitest_range).to eq("^3.0.6")
+          expect(change.updated_dependencies.map(&:name)).to include("vitest")
+        end
+      end
+
+      context "when the peer is a group member in another directory" do
+        before { group_dependencies.find { |dep| dep.name == "vitest" }.directory = "/other" }
+
+        it "leaves the peer alone" do
+          expect(vitest_range).to eq("^3.0.6")
+          expect(change.updated_dependencies.map(&:name)).not_to include("vitest")
+        end
+      end
+    end
+
     context "with the default strategy for an app" do
       let(:strategy) { nil }
 

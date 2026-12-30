@@ -149,6 +149,7 @@ module Dependabot
         @compiling_directory = T.let(job.source.directory || "/", T.nilable(String))
         # Kept local until the aggregate change passes validation, since a rejected change is never submitted.
         removed_names = T.let(Set.new, T::Set[String])
+        handled_before_group = dependency_snapshot.handled_dependencies.to_a
         group.dependencies.each do |dependency|
           # We still want to update a dependency if it's been updated in another manifest files,
           # but we should skip it if it's been updated in _the same_ manifest file
@@ -206,6 +207,8 @@ module Dependabot
           group_changes.merge(dependency_change)
           store_changes(dependency)
         end
+
+        record_late_incidental_updates(group, original_dependencies, group_changes, handled_before_group)
 
         removed_names.each { |name| record_skipped_dependency(name, "not-in-dependency-files") }
         confirm_removals_in_final_files(group_changes.current_dependency_files(job), removed_names)
@@ -387,13 +390,9 @@ module Dependabot
       sig { params(dependency: Dependabot::Dependency, group: Dependabot::DependencyGroup).returns(T::Boolean) }
       def skip_dependency?(dependency, group)
         # Skip dependencies that belong to a different directory than the one currently being processed
-        if dependency.directory
-          dep_dir = Pathname.new(dependency.directory).cleanpath.to_s
-          source_dir = Pathname.new(job.source.directory || "/").cleanpath.to_s
-          if dep_dir != source_dir
-            record_skipped_dependency(dependency.name, "belongs-to-another-directory")
-            return true
-          end
+        if other_directory_dependency?(dependency)
+          record_skipped_dependency(dependency.name, "belongs-to-another-directory")
+          return true
         end
 
         # Check if dependency has already been handled
@@ -417,6 +416,14 @@ module Dependabot
       # rubocop:enable Metrics/PerceivedComplexity
       # rubocop:enable Metrics/AbcSize
       # rubocop:enable Metrics/MethodLength
+
+      sig { params(dependency: Dependabot::Dependency).returns(T::Boolean) }
+      def other_directory_dependency?(dependency)
+        return false unless dependency.directory
+
+        Pathname.new(dependency.directory).cleanpath.to_s != Pathname.new(job.source.directory || "/").cleanpath.to_s
+      end
+
       sig { params(dependency_change: Dependabot::DependencyChange).void }
       def log_missing_previous_version(dependency_change)
         deps_no_previous_version = dependency_change.updated_dependencies.reject(&:previous_version).map(&:name)
@@ -907,6 +914,33 @@ module Dependabot
       rescue StandardError => e
         Dependabot.logger.info("Could not bump requirements for incidental update to #{dependency.name}: #{e.message}")
         nil
+      end
+
+      # A group member checked before a later update in the group moved it in the lockfile is not revisited by
+      # the main loop, so record it (bumping its ranges where allowed) once all the group's updates have been made.
+      sig do
+        params(
+          group: Dependabot::DependencyGroup,
+          original_dependencies: T::Array[Dependabot::Dependency],
+          group_changes: Dependabot::Updater::DependencyGroupChangeBatch,
+          handled_before_group: T::Array[String]
+        ).void
+      end
+      def record_late_incidental_updates(group, original_dependencies, group_changes, handled_before_group)
+        return unless job.package_manager == "npm_and_yarn"
+
+        members = group.dependencies.reject { |dep| other_directory_dependency?(dep) }
+        names = members.map(&:name) - group_changes.updated_dependencies.map(&:name) - handled_before_group
+        dependency_file_parser(group_changes.current_dependency_files(job)).parse.each do |dependency|
+          next unless names.include?(dependency.name)
+
+          original_dependency = original_dependencies.find { |dep| dep.name == dependency.name }
+          updated_dependency = deduce_updated_dependency(dependency, original_dependency)
+          next unless updated_dependency
+
+          files = group_changes.current_dependency_files(job)
+          record_incidental_update(dependency, updated_dependency, files, group, group_changes)
+        end
       end
 
       sig do
