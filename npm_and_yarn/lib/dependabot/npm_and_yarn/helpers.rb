@@ -778,18 +778,27 @@ module Dependabot
         else
           Dependabot.logger.info(
             "Yarn #{version} does not support npmMinimalAgeGate (requires 4.10.0+). " \
-            "YARN_NPM_MINIMAL_AGE_GATE will not be set."
+            "npmMinimalAgeGate will not be set."
           )
         end
         supported
       rescue StandardError => e
         Dependabot.logger.warn(
           "Could not determine Yarn version to check npmMinimalAgeGate support: #{e.message}. " \
-          "Assuming unsupported (returning false). YARN_NPM_MINIMAL_AGE_GATE will not be set, so the " \
-          "security-update `=0` bypass cannot be applied — any release-age gate configured in " \
+          "Assuming unsupported (returning false). npmMinimalAgeGate will not be set, so the " \
+          "security-update `0` bypass cannot be applied — any release-age gate configured in " \
           ".yarnrc.yml (npmMinimalAgeGate) or enforced by the registry may still block security updates."
         )
         false
+      end
+
+      # Writes the release-age gate to the project's `.yarnrc.yml`.
+      sig { params(minutes: String).void }
+      def self.configure_yarn_berry_minimal_age_gate(minutes)
+        run_single_yarn_command(
+          "config set npmMinimalAgeGate #{minutes}",
+          fingerprint: "config set npmMinimalAgeGate <minutes>"
+        )
       end
 
       sig { returns(T.nilable(String)) }

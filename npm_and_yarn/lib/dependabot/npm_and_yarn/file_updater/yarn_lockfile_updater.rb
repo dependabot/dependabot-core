@@ -231,13 +231,14 @@ module Dependabot
         end
         def run_yarn_berry_top_level_updater(top_level_dependency_updates:, yarn_lock:)
           write_temporary_dependency_files(yarn_lock)
+          configure_yarn_minimal_age_gate
           # If the requirements have changed, it means we've updated the
           # package.json file(s), and we can just run yarn install to get the
           # lockfile in the right state. Otherwise we'll need to manually update
           # the lockfile.
 
           if top_level_dependency_updates.all? { |dep| requirements_changed?(dep[:name]) }
-            Helpers.run_yarn_command("install #{yarn_berry_args}".strip, env: yarn_time_gate_env)
+            Helpers.run_yarn_command("install #{yarn_berry_args}".strip)
 
             # Yarn berry resolves ranges to the latest matching version, which
             # may differ from Dependabot's target. If the lockfile resolved to a
@@ -252,8 +253,7 @@ module Dependabot
 
             Helpers.run_yarn_command(
               "up -R #{updates.join(' ')} #{yarn_berry_args}".strip,
-              fingerprint: "up -R <dependency_names> #{yarn_berry_args}".strip,
-              env: yarn_time_gate_env
+              fingerprint: "up -R <dependency_names> #{yarn_berry_args}".strip
             )
           end
           { yarn_lock.name => File.read(yarn_lock.name) }
@@ -306,8 +306,7 @@ module Dependabot
 
           Helpers.run_yarn_command(
             "up #{name}@#{version} #{yarn_berry_args}".strip,
-            fingerprint: "up <dep>@<version> #{yarn_berry_args}".strip,
-            env: yarn_time_gate_env
+            fingerprint: "up <dep>@<version> #{yarn_berry_args}".strip
           )
 
           requirements.each do |req|
@@ -320,7 +319,7 @@ module Dependabot
           # Restore package.json and re-install to normalize lockfile descriptors,
           # same as yarn classic's replaceLockfileDeclaration flow.
           restore_package_jsons(saved_package_jsons)
-          Helpers.run_yarn_command("install #{yarn_berry_args}".strip, env: yarn_time_gate_env)
+          Helpers.run_yarn_command("install #{yarn_berry_args}".strip)
         end
 
         sig { returns(T::Hash[String, String]) }
@@ -351,7 +350,8 @@ module Dependabot
           ]
 
           original_content = File.read(yarn_lock.name)
-          Helpers.run_yarn_commands(*commands, env: yarn_time_gate_env)
+          configure_yarn_minimal_age_gate
+          Helpers.run_yarn_commands(*commands)
 
           updated_content = File.read(yarn_lock.name)
           if updated_content == original_content && Dependabot::Experiments.enabled?(:enable_audit_fix_fallback)
@@ -362,12 +362,12 @@ module Dependabot
           { yarn_lock.name => updated_content }
         end
 
-        # Fallback for transitive deps where add/dedupe/remove is a no-op. Threads
-        # the release-age gate env so the audit-fix resolve honours the same cooldown
-        # (and security `=0` bypass) as the primary commands.
+        # Fallback for transitive deps where add/dedupe/remove is a no-op. The gate set by
+        # configure_yarn_minimal_age_gate still applies, so the audit-fix resolve honours the
+        # same cooldown (and security `0` bypass) as the primary commands.
         sig { params(dep: Dependabot::Dependency).void }
         def run_yarn_audit_fix_fallback(dep)
-          NativeHelpers.run_yarn_audit_fix_command(env: yarn_time_gate_env)
+          NativeHelpers.run_yarn_audit_fix_command
           dep.metadata[:audit_fix_used] = true
         rescue SharedHelpers::HelperSubprocessFailed
           Dependabot.logger.info(
@@ -380,7 +380,7 @@ module Dependabot
           @security_updates_only
         end
 
-        # Returns an env hash that sets Yarn Berry's YARN_NPM_MINIMAL_AGE_GATE.
+        # Sets `npmMinimalAgeGate` in the temporary project's `.yarnrc.yml`.
         # Security updates set it to 0 so a release-age gate never blocks a fix
         # (this intentionally overrides any `.yarnrc.yml` gate). Regular updates set
         # it to the dependabot.yml cooldown floor (in minutes) so yarn holds
@@ -388,36 +388,31 @@ module Dependabot
         # updates an equal-or-longer `npmMinimalAgeGate` in .yarnrc.yml takes
         # precedence, so it is left untouched.
         #
-        # npmMinimalAgeGate was introduced in Yarn 4.10.0. Setting the env var on
-        # older Yarn Berry releases (or Yarn classic) raises "Unrecognized or legacy
-        # configuration settings found: npmMinimalAgeGate" and aborts the install,
-        # so we gate on a version check.
+        # npmMinimalAgeGate was introduced in Yarn 4.10.0. Older Yarn Berry releases
+        # abort with "Unrecognized or legacy configuration settings found:
+        # npmMinimalAgeGate", so we gate on a version check.
         #
-        # Memoized (including a nil result): the value is deterministic for the
-        # updater's lifetime and this is invoked from several yarn command sites,
-        # so we avoid running `yarn --version` (and emitting duplicate log lines)
-        # more than once per update.
-        sig { returns(T.nilable(T::Hash[String, String])) }
-        def yarn_time_gate_env
-          return @yarn_time_gate_env if defined?(@yarn_time_gate_env)
-
+        # This must not be passed as the YARN_NPM_MINIMAL_AGE_GATE environment variable:
+        # Yarn packs git dependencies in a temporary directory with the Yarn release they
+        # pin, and that process inherits the environment but not the project's
+        # `.yarnrc.yml`. A git dependency pinned to Yarn < 4.10.0 would then fail to pack.
+        sig { void }
+        def configure_yarn_minimal_age_gate
           gate_value = yarn_minimal_age_gate_value
-          env = if gate_value && Helpers.yarn_berry_supports_minimal_age_gate?
-                  { "YARN_NPM_MINIMAL_AGE_GATE" => gate_value }
-                end
-          @yarn_time_gate_env = T.let(env, T.nilable(T::Hash[String, String]))
+          return unless gate_value && Helpers.yarn_berry_supports_minimal_age_gate?
+
+          Helpers.configure_yarn_berry_minimal_age_gate(gate_value)
         end
 
-        # Returns the YARN_NPM_MINIMAL_AGE_GATE value (in minutes) for a regular
+        # Returns the `npmMinimalAgeGate` value (in minutes) for a regular
         # update, or nil when none applies. Security updates pass "0" so a
         # release-age gate never blocks a fix (this intentionally overrides any
         # `.yarnrc.yml` gate).
         #
         # When the repo also sets an explicit `npmMinimalAgeGate` in `.yarnrc.yml`,
-        # the longest release-age wins: the cooldown floor is only injected via the
-        # env var when it exceeds the user's configured value, otherwise the user's
-        # (equal or longer) gate is left untouched so neither policy is silently
-        # weakened.
+        # the longest release-age wins: the cooldown floor is only written when it
+        # exceeds the user's configured value, otherwise the user's (equal or longer)
+        # gate is left untouched so neither policy is silently weakened.
         sig { returns(T.nilable(String)) }
         def yarn_minimal_age_gate_value
           return "0" if security_updates_only?

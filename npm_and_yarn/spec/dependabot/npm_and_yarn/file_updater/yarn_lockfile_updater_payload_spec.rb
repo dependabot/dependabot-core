@@ -67,7 +67,7 @@ RSpec.describe Dependabot::NpmAndYarn::FileUpdater::YarnLockfileUpdater do
     content = "__metadata:\n  version: 8\n\"demo@npm:^2.0.0\":\n  version: 2.0.0\n"
     lock = Dependabot::DependencyFile.new(name: "yarn.lock", content: content)
     allow(Dependabot::NpmAndYarn::Helpers).to receive(:yarn_berry_args).and_return("")
-    allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_yarn_command).with("install", env: nil).and_return("")
+    allow(Dependabot::NpmAndYarn::Helpers).to receive(:run_yarn_command).with("install").and_return("")
 
     expect(update_lock(lock)).to eq(content)
     expect(Dependabot::NpmAndYarn::Helpers).to have_received(:run_yarn_command).once
