@@ -1,0 +1,8 @@
+version = 1
+revision = 5
+requires-python = ">=3.11, <4"
+
+[[package]]
+name = "static-build-only-check"
+version = "0.1.0"
+source = { editable = "." }

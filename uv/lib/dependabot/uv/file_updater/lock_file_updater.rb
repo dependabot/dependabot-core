@@ -97,10 +97,13 @@ module Dependabot
         def build_system_only_dependency?
           return false unless dependency
 
-          groups = T.must(dependency).requirements.flat_map { |req| req.groups || [] }.compact.uniq
-          return false if groups.empty?
+          requirements = T.must(dependency).requirements
+          return false if requirements.empty?
 
-          groups.all?("build-system")
+          requirements.all? do |req|
+            groups = req.groups || []
+            groups.any? && groups.all?("build-system")
+          end
         end
 
         sig { returns(T::Array[Dependabot::DependencyFile]) }
@@ -121,18 +124,33 @@ module Dependabot
             updated
           end
 
-          if lockfile && !build_system_only_dependency?
-            # Use updated_lockfile_content which might raise if the lockfile doesn't change
-            new_content = updated_lockfile_content
-
-            if T.must(lockfile).content == new_content
-              raise DependencyFileContentNotChanged, "Expected lockfile to change!"
-            end
-
-            updated_files << updated_file(file: T.must(lockfile), content: new_content)
-          end
+          build_system_only = build_system_only_dependency?
+          lockfile_update = updated_lockfile(build_system_only)
+          updated_files << lockfile_update if lockfile_update
 
           updated_files
+        end
+
+        sig { params(build_system_only: T::Boolean).returns(T.nilable(Dependabot::DependencyFile)) }
+        def updated_lockfile(build_system_only)
+          return unless lockfile
+          if build_system_only &&
+             !locked_registry_package_names.include?(normalise(T.must(dependency).name))
+            return
+          end
+
+          new_content = updated_lockfile_content
+          if T.must(lockfile).content == new_content
+            return if build_system_only
+
+            raise DependencyFileContentNotChanged, "Expected lockfile to change!"
+          end
+
+          updated_file(file: T.must(lockfile), content: new_content)
+        rescue DependencyFileNotResolvable, UpdateNotPossible
+          raise unless build_system_only
+
+          nil
         end
 
         sig { returns(T.nilable(String)) }
@@ -872,6 +890,21 @@ module Dependabot
           return [] unless packages.is_a?(Array)
 
           packages.filter_map { |package| normalise(package["name"]) if package.is_a?(Hash) && package["name"] }
+        rescue TomlRB::ParseError
+          []
+        end
+
+        sig { returns(T::Array[String]) }
+        def locked_registry_package_names
+          packages = TomlRB.parse(T.must(lockfile).content)["package"]
+          return [] unless packages.is_a?(Array)
+
+          packages.filter_map do |package|
+            next unless package.is_a?(Hash) && package["source"].is_a?(Hash)
+            next unless package["source"].key?("registry") && package["name"]
+
+            normalise(package["name"])
+          end
         rescue TomlRB::ParseError
           []
         end
