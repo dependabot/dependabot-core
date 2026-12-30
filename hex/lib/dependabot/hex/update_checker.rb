@@ -216,9 +216,24 @@ module Dependabot
             VersionResolver.new(
               dependency: dependency,
               prepared_dependency_files: prepared_dependency_files,
-              credentials: credentials
+              credentials: credentials,
+              transitive_requirement: transitive_requirement
             )
           end
+      end
+
+      # Transitive dependencies don't have a requirement in a mixfile for the
+      # FilePreparer to update, so the allowed versions are passed separately
+      sig { returns(T.nilable(String)) }
+      def transitive_requirement
+        return if dependency.requirements.any?
+        return unless version_class.correct?(dependency.version)
+
+        lower_bound = ">= #{dependency.version}"
+        latest_allowable_version = latest_release_from_hex_registry
+        return lower_bound unless latest_allowable_version
+
+        "#{lower_bound} and <= #{latest_allowable_version}"
       end
 
       sig do

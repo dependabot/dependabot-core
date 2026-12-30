@@ -499,6 +499,59 @@ RSpec.describe Dependabot::Hex::UpdateChecker do
       it { is_expected.to be >= Gem::Version.new("1.3.0") }
     end
 
+    context "when the dependency is a transitive dependency" do
+      let(:dependency_name) { "plug" }
+      let(:version) { "1.10.4" }
+      let(:dependency_requirements) { [] }
+
+      let(:mixfile_body) { fixture("mixfiles", "deep_upgrade") }
+      let(:lockfile_body) { fixture("lockfiles", "deep_upgrade") }
+      let(:hex_response) do
+        {
+          releases: [
+            { version: "1.11.1", inserted_at: "2020-10-18T10:00:00Z" },
+            { version: "1.11.0", inserted_at: "2020-10-10T10:00:00Z" },
+            { version: "1.10.4", inserted_at: "2020-08-07T10:00:00Z" }
+          ]
+        }.to_json
+      end
+
+      it { is_expected.to eq(Gem::Version.new("1.11.1")) }
+
+      it "doesn't update any requirements" do
+        expect(checker.updated_requirements).to eq([])
+      end
+
+      context "when the user is ignoring the latest version" do
+        let(:ignored_versions) { [">= 1.11.1"] }
+
+        it { is_expected.to eq(Gem::Version.new("1.11.0")) }
+
+        it "uses the allowed version for the updated dependency" do
+          updated = checker.updated_dependencies(requirements_to_unlock: :own)
+          expect(updated.map(&:version)).to eq(["1.11.0"])
+        end
+      end
+
+      context "when the latest version is in its cooldown period" do
+        let(:update_cooldown) do
+          Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7)
+        end
+
+        before do
+          allow(Time).to receive(:now).and_return(Time.parse("2020-10-20T10:00:00Z"))
+        end
+
+        it { is_expected.to eq(Gem::Version.new("1.11.0")) }
+      end
+
+      context "when the registry doesn't list any versions" do
+        let(:hex_response) { { releases: [] }.to_json }
+
+        it { is_expected.to be > Gem::Version.new("1.10.4") }
+      end
+    end
+
     context "with a dependency with a git source" do
       let(:mixfile_body) { fixture("mixfiles", "git_source") }
       let(:lockfile_body) { fixture("lockfiles", "git_source") }
