@@ -3,6 +3,7 @@
 
 require "sorbet-runtime"
 
+require "dependabot/logger"
 require "dependabot/shared_helpers"
 
 module Dependabot
@@ -27,7 +28,11 @@ module Dependabot
         if current_branch
           current_branch.delete_prefix("HEAD -> ")
         elsif branches_including_ref.size > 1
-          raise "Multiple ambiguous branches (#{branches_including_ref.join(', ')}) include #{sha}!"
+          Dependabot.logger.warn(
+            "Multiple ambiguous branches (#{branches_including_ref.join(', ')}) include #{sha}, " \
+            "skipping branch-based update"
+          )
+          nil
         else
           branches_including_ref.first
         end
