@@ -11,8 +11,21 @@ module Dependabot
     class NativeRequirement
       extend T::Sig
 
+      # Strings, comments and nested calls can contain parentheses without ending .package(...).
+      ARGUMENT_TOKEN = %r{
+        [^()"/\r\n]
+        | "(?:[^"\\\r\n]|\\[^\r\n])*"
+        | //[^\r\n]*+
+        | /\*(?:[^*\r\n]|\*(?!/))*\*/
+        | /(?![/*])
+      }x
+      NESTED_ARGUMENT = /(?<nested_argument>\((?:#{ARGUMENT_TOKEN}|\g<nested_argument>)*\))/
+
       # TODO: Support pinning to specific revisions
-      REGEXP = /(from.*|\.upToNextMajor.*|\.upToNextMinor.*|"[^"]*"\s*\.\.[\.<]\s*"[^"]*".*|exact.*|\.exact.*)/
+      REGEXP = /
+        (?:from|exact|\.upToNext(?:Major|Minor)|\.exact|"[^"]*"\s*\.\.[.<]\s*"[^"]*")
+        (?:#{ARGUMENT_TOKEN}|#{NESTED_ARGUMENT})*
+      /x
 
       sig { returns(String) }
       attr_reader :declaration
