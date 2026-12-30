@@ -350,6 +350,16 @@ RSpec.describe Dependabot::Python::FileParser::PyprojectDocument do
       expect(parsed.dig("tool", "poetry", "dependencies", "attrs")).to eq([{ "version" => "^24.0" }])
     end
 
+    it "round-trips arrays that mix strings and inline tables" do
+      include_entries = ["a.md", { "path" => "b", "format" => %w(wheel sdist) }]
+      document = described_class.from_content(
+        "[tool.poetry]\nname = \"x\"\ninclude = [\"a.md\", { path = \"b\", format = [\"wheel\", \"sdist\"] }]\n"
+      )
+      document.set_poetry_requirement(name: "requests", requirement: "==2.32.0")
+
+      expect(TomlRB.parse(document.to_toml).dig("tool", "poetry", "include")).to eq(include_entries)
+    end
+
     it "updates PEP 621 declarations and appends scoped pins using declared group spelling" do
       expect(document.replace_pep621_requirement(name: "requests", requirement: "==2.32.0")).to eq(1)
       document.append_pep621_pins(main: nil, extras: { "TEST" => "certifi==1" }, groups: { "lint" => "attrs==2" })
