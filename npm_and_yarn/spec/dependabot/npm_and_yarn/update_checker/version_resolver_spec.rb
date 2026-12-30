@@ -262,6 +262,9 @@ RSpec.describe Dependabot::NpmAndYarn::UpdateChecker::VersionResolver do
       let(:project_name) { "yarn/peer_dependency" }
 
       before do
+        # The yarn.lock of this project resolves react from the Yarn registry
+        stub_request(:get, %r{\Ahttps://registry\.yarnpkg\.com/react(/|\z)})
+          .to_return(status: 200, body: react_registry_response)
         allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess).and_call_original
         allow(Dependabot::SharedHelpers).to receive(:run_helper_subprocess)
           .with(hash_including(function: "yarn:checkPeerDependencies")).and_return(nil)
