@@ -28,10 +28,16 @@ module Dependabot
       sig { returns(T::Array[Dependabot::DependencyFile]) }
       def files_requiring_update
         @files_requiring_update ||= T.let(
-          dependency_files.select do |file|
-            package_files_requiring_update.include?(file) ||
-              package_required_lockfile?(file) ||
-              workspaces_lockfile?(file)
+          dependency_files.filter_map do |file|
+            if package_files_requiring_update.include?(file) || package_required_lockfile?(file) ||
+               workspaces_lockfile?(file)
+              file
+            elsif parent_workspace_lockfile?(file)
+              # The fetcher treats ancestor files as context. A member's lock must ship with its manifest.
+              lockfile = file.dup
+              lockfile.support_file = false
+              lockfile
+            end
           end,
           T.nilable(T::Array[DependencyFile])
         )
@@ -82,6 +88,16 @@ module Dependabot
         package_files_requiring_update.any? do |package_file|
           File.dirname(package_file.name) == File.dirname(lockfile.name)
         end
+      end
+
+      sig { params(lockfile: DependencyFile).returns(T::Boolean) }
+      def parent_workspace_lockfile?(lockfile)
+        return false unless lockfile.name.match?(%r{\A(?:\.\./)+bun\.lock\z})
+        return false unless dependency_manifest_requirements.include?("package.json")
+
+        root = Pathname.new(lockfile.path).dirname
+        member = Pathname.new(lockfile.directory).relative_path_from(root)
+        FileParser::BunLock.new(lockfile).workspace?(member.to_s)
       end
 
       sig { params(lockfile: DependencyFile).returns(T::Boolean) }

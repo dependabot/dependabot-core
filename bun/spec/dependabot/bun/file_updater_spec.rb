@@ -296,6 +296,39 @@ RSpec.describe Dependabot::Bun::FileUpdater do
       end
     end
 
+    context "when the job directory is a member of a parent Bun workspace" do
+      let(:project) { "bun/multi_workspace_dependency_not_at_root" }
+      let(:repo_contents_path) { build_tmp_repo(project) }
+      let(:files) do
+        source = Dependabot::Source.new(provider: "github", repo: "example/project", directory: "/packages/app")
+        fetcher = Dependabot::Bun::FileFetcher.new(
+          source: source, credentials: credentials, repo_contents_path: repo_contents_path
+        )
+        allow(fetcher).to receive(:clone_repo_contents).and_return(repo_contents_path)
+        fetcher.files
+      end
+      let(:dependency_name) { "etag" }
+      let(:previous_version) { "1.0.1" }
+      let(:version) { "1.8.1" }
+      let(:previous_requirements) do
+        [{ file: "package.json", requirement: "^1.0.0", groups: ["devDependencies"], source: nil }]
+      end
+      let(:requirements) do
+        [{ file: "package.json", requirement: "^1.8.1", groups: ["devDependencies"], source: nil }]
+      end
+
+      it "includes the shared lockfile in the PR alongside the member manifest" do
+        pr_files = updated_files.reject(&:support_file?)
+        expect(pr_files.map(&:path)).to contain_exactly("/packages/app/package.json", "/bun.lock")
+        expect(JSON.parse(updated_package_json.content).dig("devDependencies", "etag")).to eq("^1.8.1")
+
+        lock = YAML.safe_load(pr_files.find { |file| file.path == "/bun.lock" }.content)
+        expect(lock.dig("workspaces", "packages/app", "devDependencies", "etag")).to eq("^1.8.1")
+        expect(lock.dig("packages", "etag").first).to eq("etag@1.8.1")
+        expect(lock.dig("packages", "is-number").first).to eq("is-number@2.0.0")
+      end
+    end
+
     context "with a dependency only declared in a path dependency outside the lockfile's root" do
       let(:project) { "bun/path_dependency_outside_lockfile_root" }
       let(:files) do

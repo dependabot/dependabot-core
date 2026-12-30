@@ -48,6 +48,12 @@ module Dependabot
         end
         private :parsed
 
+        sig { params(path: String).returns(T::Boolean) }
+        def workspace?(path)
+          workspaces = parsed["workspaces"]
+          workspaces.is_a?(Hash) && workspaces.key?(path)
+        end
+
         sig { returns(T.nilable(T::Hash[String, Record])) }
         def records
           return @records if @records
