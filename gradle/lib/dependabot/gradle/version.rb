@@ -41,8 +41,10 @@ module Dependabot
       )
       VERSION_PATTERN = "[0-9a-zA-Z]+" \
                         '(?>\.[0-9a-zA-Z]*)*' \
-                        '([_\-\+][0-9A-Za-z_-]*(\.[0-9A-Za-z_-]*)*)?'
+                        '([_\-\+][0-9A-Za-z_\-\+]*(\.[0-9A-Za-z_\-\+]*)*)?'
       ANCHORED_VERSION_PATTERN = /\A\s*(#{VERSION_PATTERN})?\s*\z/
+      # A plus at the very end marks a dynamic version (1.+), any other plus starts the build metadata (1.0.0+build.5)
+      BUILD_METADATA_SEPARATOR = /\+(?=.)/
 
       sig { override.params(version: Object).returns(T::Boolean) }
       def self.correct?(version)
@@ -109,7 +111,8 @@ module Dependabot
       def tokens
         @tokens ||= T.let(
           begin
-            version = @version_string.to_s.downcase
+            # Build metadata says nothing about the stability of a version, even if it looks like a qualifier (1.0.0+a1)
+            version = @version_string.to_s.downcase.partition(BUILD_METADATA_SEPARATOR).first
             version = fill_tokens(version)
             version = trim_version(version)
             split_into_prefixed_tokens(version).map { |t| T.must(t[1..-1]) }
@@ -129,6 +132,10 @@ module Dependabot
 
       sig { params(version: String).returns(String) }
       def fill_tokens(version)
+        # Gradle separates the parts of a version with a plus as well
+        # https://docs.gradle.org/current/userguide/dependency_versions.html#sec:version-ordering
+        version = version.gsub(BUILD_METADATA_SEPARATOR, "-")
+
         # Add separators when transitioning from digits to characters
         version = version.gsub(/(\d)([A-Za-z])/, '\1-\2')
         version = version.gsub(/([A-Za-z])(\d)/, '\1-\2')

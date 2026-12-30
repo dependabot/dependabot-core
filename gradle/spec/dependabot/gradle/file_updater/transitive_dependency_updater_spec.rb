@@ -93,10 +93,10 @@ RSpec.describe Dependabot::Gradle::FileUpdater::TransitiveDependencyUpdater do
 
     it "skips unsupported comparison formats without rejecting valid lockfiles" do
       lockfile = T.must(files.find { |file| file.name == "gradle.lockfile" })
-      lockfile.content = T.must(lockfile.content) + "org.example:unsupported:1.0.0-rc.1+build.2=runtimeClasspath\n"
+      lockfile.content = T.must(lockfile.content) + "org.example:unsupported:1.0.0~rc.1=runtimeClasspath\n"
       allow(Dependabot.logger).to receive(:warn)
       expect(parser.parse.map(&:name)).to contain_exactly("org.example:parent", "org.example:child")
-      expect(Dependabot.logger).to have_received(:warn).with(include("1.0.0-rc.1+build.2"))
+      expect(Dependabot.logger).to have_received(:warn).with(include("1.0.0~rc.1"))
     end
 
     it "retains the lowest locked version across subprojects" do
@@ -236,7 +236,7 @@ RSpec.describe Dependabot::Gradle::FileUpdater::TransitiveDependencyUpdater do
 
     it "preserves unsupported versions while updating comparable entries" do
       lockfile = T.must(files.find { |file| file.name == "gradle.lockfile" })
-      unsupported_entry = "org.example:child:1.0.0-rc.1+build.2=compileClasspath\n"
+      unsupported_entry = "org.example:child:1.0.0~rc.1=compileClasspath\n"
       lockfile.content = T.must(lockfile.content) + unsupported_entry
       updater = described_class.new(dependency: dependency, dependency_files: files, vulnerable_versions: ["1.0"])
       result = T.must(updater.updated_dependency_files(version: "1.1").first)

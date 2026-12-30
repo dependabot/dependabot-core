@@ -1340,6 +1340,27 @@ RSpec.describe Dependabot::Gradle::FileParser do
       its(:length) { is_expected.to eq(11) }
     end
 
+    describe "with a version catalog file that uses a pre-release with build metadata" do
+      let(:files) { [version_catalog] }
+      let(:version_catalog) do
+        Dependabot::DependencyFile.new(
+          name: "gradle/libs.versions.toml",
+          content: <<~TOML
+            [versions]
+            example = "1.0.0-rc.1+build.5"
+
+            [libraries]
+            example = { module = "com.example:example", version.ref = "example" }
+          TOML
+        )
+      end
+
+      it "parses the dependency" do
+        expect(dependencies.map { |dep| [dep.name, dep.version] })
+          .to eq([["com.example:example", "1.0.0-rc.1+build.5"]])
+      end
+    end
+
     describe "parse only version catalog file that contains only plugins" do
       let(:files) { [version_catalog] }
       let(:version_catalog) do

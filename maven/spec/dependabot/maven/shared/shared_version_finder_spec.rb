@@ -172,6 +172,13 @@ RSpec.describe Dependabot::Maven::Shared::SharedVersionFinder do
           it { is_expected.to be true }
         end
 
+        context "when the pre-releases have build metadata" do
+          let(:dependency_version) { "1.0.0-beta.2+build.5" }
+          let(:comparison_version) { "1.0.0-rc.1+build.7" }
+
+          it { is_expected.to be true }
+        end
+
         context "when using milestone releases" do
           context "when using short milestone notation" do
             let(:dependency_version) { "1.0.0-M1" }
@@ -258,6 +265,12 @@ RSpec.describe Dependabot::Maven::Shared::SharedVersionFinder do
           end
         end
 
+        context "when upgrading from a version with build metadata" do
+          let(:dependency_version) { "1.0.0-rc.1+build.5" }
+
+          it { is_expected.to be true }
+        end
+
         context "when upgrading from snapshot versions" do
           context "when upgrading from -SNAPSHOT to final version" do
             let(:dependency_version) { "1.0.0-SNAPSHOT" }
@@ -282,6 +295,12 @@ RSpec.describe Dependabot::Maven::Shared::SharedVersionFinder do
 
             it { is_expected.to be false }
           end
+        end
+
+        context "when upgrading to a version with build metadata" do
+          let(:comparison_version) { "1.0.1-rc.1+build.5" }
+
+          it { is_expected.to be false }
         end
 
         context "when upgrading to early-stage versions" do
@@ -1085,6 +1104,21 @@ RSpec.describe Dependabot::Maven::Shared::SharedVersionFinder do
         [{
           file: "pom.xml",
           requirement: "1.0.0-DEV.5",
+          groups: [],
+          source: nil,
+          metadata: { packaging_type: "jar" }
+        }]
+      end
+
+      it { is_expected.to be true }
+    end
+
+    context "when the requirement contains a qualifier followed by build metadata" do
+      let(:dependency_version) { nil }
+      let(:dependency_requirements) do
+        [{
+          file: "pom.xml",
+          requirement: "1.0.0-DEV.5+build.7",
           groups: [],
           source: nil,
           metadata: { packaging_type: "jar" }
