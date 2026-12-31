@@ -165,7 +165,12 @@ module Dependabot
 
             requirement = "*" if requirement == ""
             dep = build_dependency(
-              file: file, type: type, name: name, requirement: requirement
+              file: file,
+              type: type,
+              name: name,
+              requirement: requirement,
+              # Bun keys a workspace's own nested copies under its package name.
+              workspace_name: file.name == MANIFEST_FILENAME ? nil : manifest.name
             )
             dependency_set << dep if dep
           end
@@ -184,9 +189,13 @@ module Dependabot
         )
       end
 
+      # Cached so the lockfile dependency set, and the graph walk behind it, is built once per parser.
       sig { returns(Dependabot::FileParsers::Base::DependencySet) }
       def lockfile_dependencies
-        lockfile_parser.parse_set
+        @lockfile_dependencies ||= T.let(
+          lockfile_parser.parse_set,
+          T.nilable(Dependabot::FileParsers::Base::DependencySet)
+        )
       end
 
       sig { returns(Dependabot::FileParsers::Base::DependencySet) }
@@ -203,6 +212,8 @@ module Dependabot
               type: "dependencies",
               name: name,
               requirement: requirement,
+              # Catalogs are declared in the root manifest, so there is no workspace copy.
+              workspace_name: nil,
               catalog: catalog_name
             )
             dependency_set << dep if dep
@@ -213,15 +224,22 @@ module Dependabot
       end
 
       sig do
-        params(file: DependencyFile, type: String, name: String, requirement: String, catalog: T.nilable(String))
-          .returns(T.nilable(Dependency))
+        params(
+          file: DependencyFile,
+          type: String,
+          name: String,
+          requirement: String,
+          workspace_name: T.nilable(String),
+          catalog: T.nilable(String)
+        ).returns(T.nilable(Dependency))
       end
-      def build_dependency(file:, type:, name:, requirement:, catalog: nil)
-        lockfile_details = lockfile_parser.lockfile_details(
+      def build_dependency(file:, type:, name:, requirement:, workspace_name:, catalog: nil)
+        manifest_copy = lockfile_parser.manifest_copy(
           dependency_name: name,
-          requirement: requirement,
+          workspace_name: workspace_name,
           manifest_name: file.name
         )
+        lockfile_details = manifest_copy&.details
         git = GitRequirement.parse(requirement)
         version = version_for(requirement, lockfile_details, git)
         converted_version = T.let(
@@ -254,8 +272,23 @@ module Dependabot
             groups: [type],
             source: git ? git.source : registry_source_for(name, lockfile_details),
             **catalog_metadata(catalog)
-          }]
+          }],
+          metadata: production_metadata(file, manifest_copy)
         )
+      end
+
+      # A package declared only in devDependencies is still production when the copy it
+      # resolves to is installed through a production dependency. Only that copy counts.
+      # Support files are left out: their requirements are removed after the declarations
+      # are combined, but a combined flag can no longer be traced back to its file.
+      sig do
+        params(file: DependencyFile, manifest_copy: T.nilable(LockfileParser::ManifestCopy))
+          .returns(T::Hash[Symbol, T::Boolean])
+      end
+      def production_metadata(file, manifest_copy)
+        return {} if support_package_files.include?(file)
+
+        manifest_copy&.reachable_from_production ? { reachable_from_production: true } : {}
       end
 
       sig { params(catalog: T.nilable(String)).returns(T::Hash[Symbol, T::Hash[Symbol, String]]) }
