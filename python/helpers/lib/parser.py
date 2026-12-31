@@ -14,6 +14,7 @@ from pip._internal.req.constructors import (
 )
 
 from packaging.requirements import InvalidRequirement, Requirement
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
 # TODO: Replace 3p package `tomli` with 3.11's new stdlib `tomllib` once we
 #       drop support for Python 3.10.
 import tomli
@@ -226,6 +227,19 @@ def parse_requirements(directory, root_files=None):
             exit(1)
 
     return json.dumps({"result": requirement_packages})
+
+
+def parse_setup_cfg_python_requirement(content):
+    config = configparser.ConfigParser()
+    try:
+        config.read_string(content)
+        requirement = " ".join(
+            config.get("options", "python_requires", fallback="").splitlines()
+        ).strip()
+        SpecifierSet(requirement)
+    except (configparser.Error, InvalidSpecifier):
+        requirement = ""
+    return json.dumps({"result": requirement or None})
 
 
 def parse_setup(directory):

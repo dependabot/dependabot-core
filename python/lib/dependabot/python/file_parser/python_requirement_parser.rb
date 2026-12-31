@@ -139,6 +139,24 @@ module Dependabot
         end
 
         sig { returns(T.nilable(String)) }
+        def setup_cfg_python_requirement
+          content = dependency_files.find { |f| f.name == "setup.cfg" }&.content
+          return unless content
+
+          requirement = SharedHelpers.run_helper_subprocess(
+            command: "pyenv exec python3 #{NativeHelpers.python_helper_path}",
+            function: "parse_setup_cfg_python_requirement",
+            args: [content]
+          )
+          return unless requirement.is_a?(String)
+
+          requirement_class.new(requirement)
+          requirement
+        rescue Gem::Requirement::BadRequirementError
+          nil
+        end
+
+        sig { returns(T.nilable(String)) }
         def pyenv_versions
           @pyenv_versions = T.let(run_command("pyenv install --list"), T.nilable(String))
         end
