@@ -78,6 +78,126 @@ RSpec.describe Dependabot::Terraform::FileUpdater::ProviderCliConfigBuilder do
   end
 
   describe "#env" do
+    context "with legacy collection shapes" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:terraform_files) do
+        [
+          Dependabot::DependencyFile.new(name: "empty.tf", content: '{"terraform":{}}'),
+          Dependabot::DependencyFile.new(
+            name: "empty-providers.tf", content: '{"terraform":[{"required_providers":{}}]}'
+          ),
+          Dependabot::DependencyFile.new(
+            name: "direct-map.tf",
+            content: '{"terraform":[{"required_providers":{"ignored":{"source":["not-consumed"]}}}]}'
+          ),
+          Dependabot::DependencyFile.new(
+            name: "pairs.tf", content: '{"terraform":[{"required_providers":[[["random",{}]]]}]}'
+          )
+        ]
+      end
+
+      after { builder.cleanup }
+
+      it "keeps empty and direct-map skips while retaining array-pair iteration" do
+        config_content = File.read(builder.env.fetch("TF_CLI_CONFIG_FILE"))
+
+        expect(config_content).to include("registry.terraform.io/hashicorp/random")
+        expect(config_content).not_to include("ignored")
+      end
+    end
+
+    context "with a malformed consumed provider source" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:terraform_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "nested/providers.tf",
+            content: providers_json(
+              "random" => {},
+              "private" => { "source" => ["sentinel-source-value"] }
+            )
+          )
+        ]
+      end
+
+      it "reports the consumed source with file and field context" do
+        expect { builder.env }.to raise_error(
+          TypeError, %r{nested/providers\.tf.*terraform\[0\].required_providers\[0\].*provider\[1\].source.*string}
+        ) do |error|
+          expect(error.message).not_to include("sentinel-source-value")
+        end
+      end
+    end
+
+    context "with best-effort helper failures before a valid file" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:terraform_files) do
+        [
+          Dependabot::DependencyFile.new(name: "missing.tf", content: nil),
+          Dependabot::DependencyFile.new(name: "invalid-json.tf", content: "{"),
+          Dependabot::DependencyFile.new(name: "failed-process.tf", content: "failed-process"),
+          Dependabot::DependencyFile.new(name: "capture-error.tf", content: "capture-error"),
+          Dependabot::DependencyFile.new(name: "valid.tf", content: providers_json("random" => {}))
+        ]
+      end
+
+      before do
+        allow(Open3).to receive(:capture3).and_wrap_original do |original, *args|
+          if args.first&.include?("hcl2json")
+            content = File.read("tmp.tf")
+            raise IOError, "helper capture failed" if content == "capture-error"
+
+            [content, "", instance_double(Process::Status, success?: content != "failed-process")]
+          else
+            original.call(*args)
+          end
+        end
+      end
+
+      after { builder.cleanup }
+
+      it "keeps helper failures empty while collecting another valid file" do
+        config_content = File.read(builder.env.fetch("TF_CLI_CONFIG_FILE"))
+
+        expect(config_content).to include("registry.terraform.io/hashicorp/random")
+        expect(Open3).to have_received(:capture3).with(a_string_matching(/hcl2json/)).exactly(4).times
+      end
+    end
+
+    context "with a successful non-object helper response" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:terraform_files) { [Dependabot::DependencyFile.new(name: "bad-shape.tf", content: "false")] }
+
+      it "leaves consumed-shape errors outside the helper fallback" do
+        expect { builder.env }.to raise_error(TypeError, /bad-shape\.tf must be an object/)
+      end
+    end
+
+    context "with explicit empty and null source strings" do
+      sig { returns(T::Array[Dependabot::DependencyFile]) }
+      let(:terraform_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "sources.tf",
+            content: providers_json(
+              "empty" => { "source" => "" },
+              "random" => { "source" => nil },
+              "ignored" => ["unused-details"]
+            )
+          )
+        ]
+      end
+
+      after { builder.cleanup }
+
+      it "preserves the empty address and only defaults the null address" do
+        config_content = File.read(builder.env.fetch("TF_CLI_CONFIG_FILE"))
+
+        expect(config_content).to include('"" = "', "registry.terraform.io/hashicorp/random")
+        expect(config_content).not_to include("ignored")
+      end
+    end
+
     context "when the dependency is a git source (not a provider)" do
       sig { returns(Dependabot::Dependency) }
       let(:dependency) do

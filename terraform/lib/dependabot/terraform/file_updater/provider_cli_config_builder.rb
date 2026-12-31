@@ -1,4 +1,4 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "sorbet-runtime"
@@ -57,6 +57,9 @@ module Dependabot
 
         private
 
+        ObjectHash = T.type_alias { T::Hash[String, Object] }
+        private_constant :ObjectHash
+
         sig { returns(Dependabot::Dependency) }
         attr_reader :dependency
 
@@ -86,21 +89,71 @@ module Dependabot
 
         sig { returns(T::Array[String]) }
         def collect_provider_sources_from_files
-          sources = T.let([], T::Array[String])
-          terraform_files.each do |file|
-            parsed = parse_hcl_file(file)
-            parsed.fetch("terraform", []).each do |terraform_block|
-              terraform_block.fetch("required_providers", {}).each do |providers|
-                providers.each do |name, details|
-                  next unless details.is_a?(Hash)
+          terraform_files.flat_map do |file|
+            provider_sources(parse_hcl_file(file), file.path)
+          end.uniq
+        end
 
-                  source_address = details.fetch("source", nil)
-                  sources << normalize_provider_source(source_address, name)
-                end
+        sig { params(value: Object, context: String).returns(T::Array[String]) }
+        def provider_sources(value, context)
+          fields = object_hash(value, context)
+          blocks = collection_entries(fields.fetch("terraform", []), "#{context} terraform")
+          blocks.each_with_index.flat_map do |entry, block_index|
+            location = "#{context} terraform[#{block_index}]"
+            terraform_block = object_hash(entry, location)
+            provider_groups = terraform_block.fetch("required_providers", {})
+            groups = collection_entries(provider_groups, "#{location}.required_providers")
+            groups.each_with_index.flat_map do |providers, group_index|
+              group = "#{location}.required_providers[#{group_index}]"
+              collection_entries(providers, group).each_with_index.filter_map do |pair, provider_index|
+                provider_source(pair, "#{group} provider[#{provider_index}]")
               end
             end
           end
-          sources.uniq
+        end
+
+        sig { params(value: Object, context: String).returns(T.nilable(String)) }
+        def provider_source(value, context)
+          return unless value.is_a?(Array)
+
+          details = T.cast(value[1], Object)
+          return unless details.is_a?(Hash)
+
+          source = T.cast(details.fetch("source", nil), Object)
+          address = source.nil? ? nil : string_value(source, "#{context}.source")
+          name = string_value(T.cast(value[0], Object), "#{context}.name")
+          normalize_provider_source(address, name)
+        end
+
+        sig { params(value: Object, context: String).returns(T::Array[Object]) }
+        def collection_entries(value, context)
+          case value
+          when Array
+            value.map { |entry| T.cast(entry, Object) }
+          when Hash
+            value.map { |key, entry| [T.cast(key, Object), T.cast(entry, Object)] }
+          else
+            raise TypeError, "#{context} must be an array or object"
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(ObjectHash) }
+        def object_hash(value, context)
+          raise TypeError, "#{context} must be an object" unless value.is_a?(Hash)
+
+          value.to_h do |raw_key, raw_value|
+            key = T.cast(raw_key, Object)
+            raise TypeError, "#{context} keys must be strings" unless key.is_a?(String)
+
+            [key, T.cast(raw_value, Object)]
+          end
+        end
+
+        sig { params(value: Object, context: String).returns(String) }
+        def string_value(value, context)
+          return value if value.is_a?(String)
+
+          raise TypeError, "#{context} must be a string"
         end
 
         sig { params(source_address: T.nilable(String), name: String).returns(String) }
@@ -117,7 +170,7 @@ module Dependabot
           end
         end
 
-        sig { params(file: Dependabot::DependencyFile).returns(T::Hash[String, T.untyped]) }
+        sig { params(file: Dependabot::DependencyFile).returns(Object) }
         def parse_hcl_file(file)
           return {} unless file.content
 
@@ -127,7 +180,7 @@ module Dependabot
             stdout, _stderr, process = Open3.capture3(command)
             return {} unless process.success?
 
-            JSON.parse(stdout)
+            T.cast(JSON.parse(stdout), Object)
           end
         rescue StandardError
           {}

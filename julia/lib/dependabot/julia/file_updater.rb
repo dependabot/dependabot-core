@@ -8,12 +8,18 @@ require "pathname"
 require "dependabot/file_updaters"
 require "dependabot/file_updaters/base"
 require "dependabot/julia/registry_client"
+require "dependabot/julia/registry_options"
 require "dependabot/notices"
 
 module Dependabot
   module Julia
     class FileUpdater < Dependabot::FileUpdaters::Base
       extend T::Sig
+
+      class ProjectUpdate < T::ImmutableStruct
+        const :file, Dependabot::DependencyFile
+        const :content, String
+      end
 
       # Matches a [compat] table header, tolerating indentation and a trailing
       # comment ("[compat]  # pins")
@@ -39,7 +45,7 @@ module Dependabot
           dependency_files: T::Array[Dependabot::DependencyFile],
           credentials: T::Array[Dependabot::Credential],
           repo_contents_path: T.nilable(String),
-          options: T::Hash[Symbol, T.untyped]
+          options: T::Hash[Symbol, T.anything]
         ).void
       end
       def initialize(dependencies:, dependency_files:, credentials:, repo_contents_path: nil, options: {})
@@ -92,13 +98,10 @@ module Dependabot
         updated_files
       end
 
-      sig { returns(T::Array[T::Hash[Symbol, T.untyped]]) }
+      sig { returns(T::Array[ProjectUpdate]) }
       def update_all_project_files
         all_project_files.map do |proj_file|
-          {
-            file: proj_file,
-            content: updated_project_content_for_file(proj_file)
-          }
+          ProjectUpdate.new(file: proj_file, content: updated_project_content_for_file(proj_file))
         end
       end
 
@@ -125,32 +128,27 @@ module Dependabot
         dependency_files.select { |f| f.name.match?(/Project\.toml$/i) }
       end
 
-      sig { params(updated_project_files: T::Array[T::Hash[Symbol, T.untyped]]).returns(T::Array[Dependabot::DependencyFile]) }
+      sig { params(updated_project_files: T::Array[ProjectUpdate]).returns(T::Array[Dependabot::DependencyFile]) }
       def all_projects_only_update(updated_project_files)
-        updated_project_files.filter_map do |update_info|
-          file = T.cast(update_info[:file], Dependabot::DependencyFile)
-          content = T.cast(update_info[:content], String)
-          next if content == file.content
+        updated_project_files.filter_map do |update|
+          next if update.content == update.file.content
 
-          updated_file(file: file, content: content)
+          updated_file(file: update.file, content: update.content)
         end
       end
 
       sig do
         params(
-          updated_project_files: T::Array[T::Hash[Symbol, T.untyped]],
+          updated_project_files: T::Array[ProjectUpdate],
           manifests: T::Array[Dependabot::DependencyFile]
         ).void
       end
       def write_all_temporary_files(updated_project_files, manifests)
         # Write all updated project files
-        updated_project_files.each do |update_info|
-          file = T.cast(update_info[:file], Dependabot::DependencyFile)
-          content = T.cast(update_info[:content], String)
-
-          file_path = file.name
+        updated_project_files.each do |update|
+          file_path = update.file.name
           FileUtils.mkdir_p(File.dirname(file_path)) if file_path.include?("/")
-          File.write(file_path, content)
+          File.write(file_path, update.content)
         end
 
         manifests.each do |manifest|
@@ -256,11 +254,10 @@ module Dependabot
         )
       end
 
-      sig { params(requirements: T.nilable(T::Array[T::Hash[Symbol, T.untyped]])).returns(T::Boolean) }
+      sig { params(requirements: T.nilable(T::Array[Dependabot::DependencyRequirement])).returns(T::Boolean) }
       def zero_version_bound?(requirements)
         (requirements || []).any? do |req|
-          requirement = T.cast(req[:requirement], T.nilable(String)).to_s
-          requirement.split(",").any? { |part| part.strip.match?(ZERO_VERSION_BOUND_PATTERN) }
+          req.requirement_string.to_s.split(",").any? { |part| part.strip.match?(ZERO_VERSION_BOUND_PATTERN) }
         end
       end
 
@@ -301,21 +298,9 @@ module Dependabot
         @registry_client ||= T.let(
           Dependabot::Julia::RegistryClient.new(
             credentials: credentials,
-            custom_registries: custom_registries
+            custom_registries: RegistryOptions.parse(options[:registries])
           ),
           T.nilable(Dependabot::Julia::RegistryClient)
-        )
-      end
-
-      sig { returns(T::Array[T::Hash[Symbol, T.untyped]]) }
-      def custom_registries
-        @custom_registries ||= T.let(
-          begin
-            registries_config = T.cast(options[:registries], T.nilable(T::Hash[Symbol, T.anything]))
-            registries = T.cast(registries_config&.dig(:julia), T.nilable(T::Array[T::Hash[Symbol, T.anything]])) || []
-            registries.map { |registry| registry.transform_keys(&:to_sym) }
-          end,
-          T.nilable(T::Array[T::Hash[Symbol, T.untyped]])
         )
       end
 

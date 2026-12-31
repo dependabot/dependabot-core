@@ -331,6 +331,8 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
   end
 
   describe "#setup" do
+    before { allow(Dependabot::NpmAndYarn::Helpers).to receive(:node_version).and_return("24.15.0") }
+
     context "when engines specifies a major-only npm range" do
       let(:package_json) { { "engines" => { "npm" => "^10" } } }
 
@@ -581,6 +583,108 @@ RSpec.describe Dependabot::NpmAndYarn::PackageManagerHelper do
         expect(helper.setup("npm")).to eq(12)
         expect(Dependabot::NpmAndYarn::Helpers).not_to have_received(:package_manager_install)
         expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to be_nil
+      end
+    end
+
+    context "when the job's Node.js does not support the image's npm" do
+      let(:package_json) { {} }
+      let(:lockfile_name) { "package-lock.json" }
+      let(:lockfile_version) { 3 }
+      let(:node_version) { "18.17.1" }
+      let(:lockfiles) do
+        {
+          npm: instance_double(
+            Dependabot::DependencyFile,
+            name: lockfile_name,
+            content: %({"name": "unpinned-project", "lockfileVersion": #{lockfile_version}, "packages": {}})
+          )
+        }
+      end
+
+      before do
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:node_version).and_return(node_version)
+        allow(Dependabot::NpmAndYarn::Helpers).to receive(:package_manager_install)
+      end
+
+      after { Dependabot::NpmAndYarn::Helpers.npm_version_selector = nil }
+
+      it "installs and activates the newest npm that supports it" do
+        expect(helper.setup("npm")).to eq(10)
+        expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+          .with("npm", "10", env: nil)
+        expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to eq("10")
+        expect(helper.detect_version("npm")).to eq("10")
+      end
+
+      context "when only npm 9 supports it" do
+        let(:node_version) { "18.16.0" }
+
+        it "activates npm 9" do
+          expect(helper.setup("npm")).to eq(9)
+          expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to eq("9")
+        end
+      end
+
+      context "with a lockfileVersion 2 package-lock.json" do
+        let(:lockfile_version) { 2 }
+
+        it "activates npm 8 instead of the image's npm" do
+          expect(helper.setup("npm")).to eq(8)
+          expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to eq("8")
+        end
+      end
+
+      context "with an npm-shrinkwrap.json" do
+        let(:lockfile_name) { "npm-shrinkwrap.json" }
+
+        it "activates npm 10 instead of npm 11" do
+          expect(helper.setup("npm")).to eq(10)
+          expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to eq("10")
+        end
+      end
+
+      context "when engines.npm is a range whose newest npm needs a newer Node.js" do
+        let(:package_json) { { "engines" => { "npm" => ">=9.6.7" } } }
+
+        it "installs the newest npm in the range that supports it" do
+          expect(helper.setup("npm")).to eq("10")
+          expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+            .with("npm", "10", env: nil)
+          expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to eq("10")
+          expect(helper.detect_version("npm")).to eq("10")
+        end
+      end
+
+      context "when engines.npm pins an npm that needs a newer Node.js" do
+        let(:package_json) { { "engines" => { "npm" => "12.1.0" } } }
+
+        it "keeps the pinned npm" do
+          expect(helper.setup("npm")).to eq("12.1.0")
+          expect(Dependabot::NpmAndYarn::Helpers).to have_received(:package_manager_install)
+            .with("npm", "12.1.0", env: nil)
+        end
+      end
+
+      context "when the Node.js version is unknown" do
+        let(:node_version) { nil }
+
+        it "uses the image's npm" do
+          expect(helper.setup("npm")).to eq(12)
+          expect(Dependabot::NpmAndYarn::Helpers).not_to have_received(:package_manager_install)
+          expect(Dependabot::NpmAndYarn::Helpers.npm_version_selector).to be_nil
+        end
+      end
+
+      context "when selecting the job's Node.js fails" do
+        before do
+          allow(Dependabot::NpmAndYarn::Helpers).to receive(:node_version)
+            .and_raise(Dependabot::MisconfiguredTooling.new("Node.js", ".nvmrc must contain a version"))
+        end
+
+        it "raises without installing npm" do
+          expect { helper.setup("npm") }.to raise_error(Dependabot::MisconfiguredTooling)
+          expect(Dependabot::NpmAndYarn::Helpers).not_to have_received(:package_manager_install)
+        end
       end
     end
 

@@ -11,6 +11,7 @@ require "dependabot/npm_and_yarn/metadata_finder"
 require "dependabot/npm_and_yarn/requirement"
 require "dependabot/npm_and_yarn/version"
 require "dependabot/npm_and_yarn/dependency_grapher"
+require "dependabot/file_updaters/yarn_error_context"
 
 require "dependabot/pull_request_creator/labeler"
 Dependabot::PullRequestCreator::Labeler
@@ -30,7 +31,7 @@ Dependabot::Dependency.register_production_check(
 ## A type used for defining a proc that creates a new error object
 ErrorHandler = T.type_alias do
   T.proc
-   .params(message: String, error: Dependabot::DependabotError, params: T::Hash[Symbol, T.untyped])
+   .params(message: String, error: Dependabot::DependabotError, params: Dependabot::FileUpdaters::YarnErrorContext)
    .returns(Dependabot::DependabotError)
 end
 

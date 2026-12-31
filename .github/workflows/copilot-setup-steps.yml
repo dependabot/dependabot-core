@@ -36,7 +36,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Ruby
-        uses: ruby/setup-ruby@a0102e0972be65f351c307e2d64b9314a57c8073 # v1.324.0
+        uses: ruby/setup-ruby@f9c4492e86def3e644ab32a0ef185eda5b0c20d0 # v1.342.0
         with:
           bundler-cache: true
 
@@ -45,6 +45,19 @@ jobs:
           echo "Installing system dependencies..."
           sudo apt-get update
           sudo apt-get install -y build-essential curl git shellcheck
+
+      # Lets Copilot run real update jobs (`dependabot update`) against the ecosystem updater images.
+      - name: Install Dependabot CLI
+        env:
+          DEPENDABOT_CLI_VERSION: v1.99.0
+          DEPENDABOT_CLI_SHA256: 9136f0f9307ff292e0e14fdd66d0b89f4d384df6566ac2d5008e2132d07e139d
+        run: |
+          archive="dependabot-${DEPENDABOT_CLI_VERSION}-linux-amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" \
+            "https://github.com/dependabot/cli/releases/download/${DEPENDABOT_CLI_VERSION}/${archive}"
+          echo "${DEPENDABOT_CLI_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check
+          sudo tar -xzf "$RUNNER_TEMP/$archive" -C /usr/local/bin dependabot
+          dependabot --version
 
       - name: Install Ruby dependencies
         run: |

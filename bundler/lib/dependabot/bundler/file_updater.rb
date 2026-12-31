@@ -14,6 +14,7 @@ module Dependabot
     class FileUpdater < Dependabot::FileUpdaters::Base
       extend T::Sig
 
+      require_relative "file_updater/declaration_arguments"
       require_relative "file_updater/gemfile_updater"
       require_relative "file_updater/gemspec_updater"
       require_relative "file_updater/lockfile_updater"

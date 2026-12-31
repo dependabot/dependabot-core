@@ -1,6 +1,8 @@
 # typed: strong
 # frozen_string_literal: true
 
+require "json"
+
 require "dependabot/npm_and_yarn/helpers"
 require "dependabot/npm_and_yarn/package/registry_finder"
 require "dependabot/npm_and_yarn/pnpm_error_message"
@@ -1322,6 +1324,41 @@ module Dependabot
                 "Regenerate the lockfile with a pnpm version that satisfies the requirement."
         end
 
+        # pnpm 12 reports `Unsupported engine for <path>: wanted: {...} (current: {...})`. Version selection runs a
+        # pnpm that `engines.pnpm` accepts where one exists (see Helpers.engines_pnpm_version), so reaching this
+        # means no pnpm Dependabot can run satisfies the requirement.
+        sig { params(error_message: String).returns(T.nilable(T.noreturn)) }
+        def raise_unsupported_pnpm_engine_error(error_message)
+          diagnostic = error_message.each_line.find { |line| line.include?("Unsupported engine for ") }
+          return nil unless diagnostic
+
+          _, _, engines = diagnostic.strip.partition(": wanted: ")
+          wanted, _, current = engines.partition(" (current: ")
+          return nil unless current.end_with?(")")
+
+          wanted_pnpm = pnpm_engine_version(wanted)
+          current_pnpm = pnpm_engine_version(current.delete_suffix(")"))
+          return nil unless wanted_pnpm && current_pnpm
+
+          Dependabot.logger.warn(error_message)
+          raise Dependabot::ToolVersionNotSupported.new(
+            PNPMPackageManager::NAME,
+            sanitize_message(wanted_pnpm),
+            PNPMPackageManager::SUPPORTED_VERSIONS.map { |version| "#{version}.*" }.join(", ")
+          )
+        end
+
+        sig { params(json: String).returns(T.nilable(String)) }
+        def pnpm_engine_version(json)
+          engines = T.cast(JSON.parse(json), Object)
+          return nil unless engines.is_a?(Hash)
+
+          version = T.cast(engines["pnpm"], Object)
+          version if version.is_a?(String) && !version.empty?
+        rescue JSON::ParserError
+          nil
+        end
+
         sig { params(error_message: String).returns(String) }
         def unrecognized_workspace_settings_message(error_message)
           settings = error_message.match(UNRECOGNIZED_SETTINGS_LIST)&.[](:settings).to_s
@@ -1373,6 +1410,7 @@ module Dependabot
           match_version = error_message.match(VERSION_REQUIREMENT)
 
           raise_old_lockfile_engine_conflict(match_pkg_mgr, match_version, pnpm_lock)
+          raise_unsupported_pnpm_engine_error(error_message)
 
           unless match_pkg_mgr && match_version &&
                  match_pkg_mgr.named_captures && match_version.named_captures

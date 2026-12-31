@@ -1,14 +1,12 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
-require "json"
-require "time"
 require "excon"
 require "nokogiri"
 require "sorbet-runtime"
 require "dependabot/registry_client"
 require "dependabot/hex"
-require "dependabot/hex/version"
+require "dependabot/hex/package/registry_document"
 require "dependabot/package/package_release"
 require "dependabot/package/package_details"
 
@@ -45,13 +43,8 @@ module Dependabot
             response = Dependabot::RegistryClient.get(url: T.must(@dependency_url))
             return releases unless response.status == 200
 
-            package_metadata = JSON.parse(response.body)&.fetch("releases", []) || []
-            package_metadata.each do |release|
-              releases << Dependabot::Package::PackageRelease.new(
-                version: Hex::Version.new(release["version"]),
-                released_at: release["inserted_at"] ? Time.new(release["inserted_at"]) : nil,
-                url: release["url"]
-              )
+            RegistryDocument.from_json(response.body, package_name: dependency.name).each_release do |release|
+              releases << release
             end
 
             releases

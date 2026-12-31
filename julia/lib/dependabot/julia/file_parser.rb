@@ -9,6 +9,7 @@ require "dependabot/file_parsers/base"
 require "dependabot/julia/version"
 require "dependabot/julia/requirement"
 require "dependabot/julia/registry_client"
+require "dependabot/julia/registry_options"
 require "dependabot/julia/package_manager"
 require "dependabot/julia/language"
 require "dependabot/ecosystem"
@@ -25,7 +26,7 @@ module Dependabot
           repo_contents_path: T.nilable(String),
           credentials: T::Array[Dependabot::Credential],
           reject_external_code: T::Boolean,
-          options: T::Hash[Symbol, T.untyped]
+          options: T::Hash[Symbol, T.anything]
         ).void
       end
       def initialize(
@@ -38,7 +39,6 @@ module Dependabot
       )
         super
         @registry_client = T.let(nil, T.nilable(Dependabot::Julia::RegistryClient))
-        @custom_registries = T.let(nil, T.nilable(T::Array[T::Hash[Symbol, T.untyped]]))
       end
 
       sig { override.returns(T::Array[Dependabot::Dependency]) }
@@ -85,20 +85,8 @@ module Dependabot
       def registry_client
         @registry_client ||= Dependabot::Julia::RegistryClient.new(
           credentials: credentials,
-          custom_registries: custom_registries
+          custom_registries: RegistryOptions.parse(options[:registries])
         )
-      end
-
-      sig { returns(T::Array[T::Hash[Symbol, T.untyped]]) }
-      def custom_registries
-        @custom_registries ||= begin
-          registries_config = T.cast(options[:registries], T.nilable(T::Hash[Symbol, T.anything]))
-          registries = T.cast(registries_config&.dig(:julia), T.nilable(T::Array[T::Hash[Symbol, T.anything]])) || []
-          # Convert string keys to symbols if needed
-          registries.map do |registry|
-            registry.transform_keys(&:to_sym)
-          end
-        end
       end
 
       sig { returns(T::Array[Dependabot::Dependency]) }
@@ -317,8 +305,8 @@ module Dependabot
         params(
           dependency: Dependabot::Julia::RegistryClient::Result::ProjectDependency,
           file_name: String,
-          metadata: T::Hash[Symbol, T.untyped]
-        ).returns(T::Hash[Symbol, T.untyped])
+          metadata: Dependabot::Dependency::Metadata
+        ).returns(Dependabot::Dependency::Metadata)
       end
       def dependency_metadata(dependency, file_name, metadata)
         return metadata unless dependency.stdlib

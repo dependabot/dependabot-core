@@ -394,7 +394,7 @@ RSpec.describe Dependabot::NpmAndYarn::FileParser do
     let(:files) { project_dependency_files("npm6/simple") }
 
     before do
-      allow(Dependabot::NpmAndYarn::Helpers).to receive(:node_version).and_return("20.0.0")
+      allow(Dependabot::NpmAndYarn::Helpers).to receive(:node_version).and_return("24.15.0")
     end
 
     it "builds package-manager metadata from the typed manifest config" do

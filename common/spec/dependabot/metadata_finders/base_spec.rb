@@ -289,4 +289,58 @@ RSpec.describe Dependabot::MetadataFinders::Base do
       expect(finder.releases_text).to eq("Some release notes")
     end
   end
+
+  describe "reading content from a directory named by package metadata" do
+    let(:changelog_finder_source) do
+      captured = T.let(nil, T.nilable(Dependabot::Source))
+      allow(Dependabot::MetadataFinders::Base::ChangelogFinder).to receive(:new) do |**kwargs|
+        captured = kwargs[:source]
+        instance_double(Dependabot::MetadataFinders::Base::ChangelogFinder, changelog_url: nil)
+      end
+      finder.changelog_url
+      captured
+    end
+
+    before do
+      allow(finder).to receive(:source_from_package_metadata?).and_return(true)
+      stub_request(:get, "https://api.github.com/repos/gocardless/business").to_return(
+        status: 200,
+        body: { private: false }.to_json,
+        headers: { "Content-Type" => "application/json" }
+      )
+    end
+
+    context "when the directory is inside the repository" do
+      before { source.directory = "packages/business" }
+
+      it "reads content from it" do
+        expect(changelog_finder_source).to eq(source)
+      end
+    end
+
+    context "when the directory leaves the repository" do
+      before { source.directory = "../../../other-org/other-repo/contents" }
+
+      it "doesn't read content from it" do
+        expect(changelog_finder_source).to be_nil
+        expect(a_request(:get, "https://api.github.com/repos/gocardless/business")).not_to have_been_made
+      end
+    end
+
+    context "when the directory is percent-encoded" do
+      before { source.directory = "%2e%2e/%2e%2e/other-org/other-repo" }
+
+      it "doesn't read content from it" do
+        expect(changelog_finder_source).to be_nil
+      end
+    end
+
+    context "when the directory uses backslashes" do
+      before { source.directory = "..\\..\\other-org\\other-repo" }
+
+      it "doesn't read content from it" do
+        expect(changelog_finder_source).to be_nil
+      end
+    end
+  end
 end

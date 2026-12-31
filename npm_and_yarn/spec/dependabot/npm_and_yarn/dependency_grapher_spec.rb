@@ -175,6 +175,11 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
         expect(fetch_factory.package_url).to eq("pkg:npm/fetch-factory@0.0.1")
         expect(fetch_factory.direct).to be(true)
         expect(fetch_factory.runtime).to be(true)
+        expect(fetch_factory.dependencies).to contain_exactly(
+          "pkg:npm/es6-promise@3.3.1",
+          "pkg:npm/isomorphic-fetch@2.2.1",
+          "pkg:npm/lodash@3.10.1"
+        )
       end
 
       it "includes non-aliased dependencies normally" do
@@ -1223,6 +1228,523 @@ RSpec.describe Dependabot::NpmAndYarn::DependencyGrapher do
 
         scoped_purl = resolved_dependencies.keys.find { |k| k.include?("scope") }
         expect(scoped_purl).to include("%40scope/package")
+      end
+    end
+
+    context "when dependency_submission_source_url experiment is toggled" do
+      let(:dependency_files) { project_dependency_files("grapher/npm_with_lockfile") }
+
+      after { Dependabot::Experiments.reset! }
+
+      it "omits source_url metadata by default" do
+        is_number = grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0")
+        expect(is_number.metadata).to eq({})
+      end
+
+      it "includes source_url metadata when the experiment is enabled" do
+        Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+        is_number = grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0")
+        expect(is_number.metadata).to eq(
+          "source_url" => "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"
+        )
+      end
+
+      context "with an npm aliased dependency" do
+        let(:dependency_files) { project_dependency_files("grapher/npm_with_alias") }
+
+        it "includes source_url metadata for the dealiased package" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0").metadata).to eq(
+            "source_url" => "https://registry.npmjs.org/is-number/-/is-number-7.0.0.tgz"
+          )
+        end
+      end
+
+      context "with a yarn aliased dependency" do
+        let(:dependency_files) { project_dependency_files("grapher/yarn_with_alias") }
+
+        it "uses the lockfile resolved source_url for the dealiased package" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/fetch-factory@0.0.1").metadata).to eq(
+            "source_url" => "https://registry.yarnpkg.com/fetch-factory/-/fetch-factory-0.0.1.tgz"
+          )
+        end
+      end
+
+      context "with a pnpm aliased dependency and custom tarball URL" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"npm:real-pkg@1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-lock.yaml",
+              content: <<~YAML
+                lockfileVersion: '9.0'
+                importers:
+                  .:
+                    dependencies:
+                      my-pkg:
+                        specifier: npm:real-pkg@1.0.0
+                        version: real-pkg@1.0.0
+                packages:
+                  real-pkg@1.0.0:
+                    resolution: {integrity: sha512-abc, tarball: https://private.registry.test/real-pkg/-/real-pkg-1.0.0.tgz}
+                snapshots:
+                  real-pkg@1.0.0: {}
+              YAML
+            )
+          ]
+        end
+
+        it "uses the lockfile resolved tarball source_url for the dealiased package" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/real-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://private.registry.test/real-pkg/-/real-pkg-1.0.0.tgz"
+          )
+        end
+      end
+
+      context "with a yarn lockfile" do
+        let(:dependency_files) { project_dependency_files("grapher/yarn_with_subdeps") }
+
+        it "includes source_url metadata for both direct and transitive dependencies without fragment" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/to-regex-range@5.0.1").metadata).to eq(
+            "source_url" => "https://registry.yarnpkg.com/to-regex-range/-/to-regex-range-5.0.1.tgz"
+          )
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/is-number@7.0.0").metadata).to eq(
+            "source_url" => "https://registry.yarnpkg.com/is-number/-/is-number-7.0.0.tgz"
+          )
+        end
+      end
+
+      context "with a Yarn Berry lockfile and .yarnrc.yml private registry" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"lodash":"^4.17.21","@myorg/pkg":"^1.2.3"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: ".yarnrc.yml",
+              content: <<~YAML
+                npmRegistryServer: "https://artifactory.example.com/npm/"
+                npmScopes:
+                  myorg:
+                    npmRegistryServer: "https://scoped.example.com/npm"
+              YAML
+            ),
+            Dependabot::DependencyFile.new(
+              name: "yarn.lock",
+              content: <<~YAML
+                __metadata:
+                  version: 8
+                  cacheKey: 10c0
+
+                "lodash@npm:^4.17.21":
+                  version: 4.17.21
+                  resolution: "lodash@npm:4.17.21"
+                  checksum: 10c0/abc
+                  languageName: node
+                  linkType: hard
+
+                "@myorg/pkg@npm:^1.2.3":
+                  version: 1.2.3
+                  resolution: "@myorg/pkg@npm:1.2.3"
+                  checksum: 10c0/def
+                  languageName: node
+                  linkType: hard
+              YAML
+            )
+          ]
+        end
+
+        it "builds source_url from .yarnrc.yml when the lockfile omits tarball URLs" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/lodash@4.17.21").metadata).to eq(
+            "source_url" => "https://artifactory.example.com/npm/lodash/-/lodash-4.17.21.tgz"
+          )
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/%40myorg/pkg@1.2.3").metadata).to eq(
+            "source_url" => "https://scoped.example.com/npm/@myorg/pkg/-/pkg-1.2.3.tgz"
+          )
+        end
+      end
+
+      context "with a pnpm lockfile and .npmrc private registry (no tarball in lockfile)" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"lodash":"^4.17.21","@myorg/pkg":"^1.2.3"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: ".npmrc",
+              content: <<~NPMRC
+                registry=https://nexus.example.com/repository/npm-group/
+                @myorg:registry=https://scoped.example.com/npm/
+              NPMRC
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-lock.yaml",
+              content: <<~YAML
+                lockfileVersion: '6.0'
+                dependencies:
+                  lodash:
+                    specifier: ^4.17.21
+                    version: 4.17.21
+                  '@myorg/pkg':
+                    specifier: ^1.2.3
+                    version: 1.2.3
+                packages:
+                  /lodash@4.17.21:
+                    resolution: {integrity: sha512-abc}
+                    dev: false
+                  /@myorg/pkg@1.2.3:
+                    resolution: {integrity: sha512-def}
+                    dev: false
+              YAML
+            )
+          ]
+        end
+
+        it "builds source_url from .npmrc when the lockfile omits tarball URLs" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/lodash@4.17.21").metadata).to eq(
+            "source_url" => "https://nexus.example.com/repository/npm-group/lodash/-/lodash-4.17.21.tgz"
+          )
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/%40myorg/pkg@1.2.3").metadata).to eq(
+            "source_url" => "https://scoped.example.com/npm/@myorg/pkg/-/pkg-1.2.3.tgz"
+          )
+        end
+      end
+
+      context "with a pnpm lockfile containing custom tarball URLs" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "pnpm-lock.yaml",
+              content: <<~YAML
+                lockfileVersion: '6.0'
+                dependencies:
+                  my-pkg:
+                    specifier: 1.0.0
+                    version: 1.0.0
+                packages:
+                  /my-pkg@1.0.0:
+                    resolution: {integrity: sha512-abc, tarball: https://private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz}
+                    dev: false
+              YAML
+            )
+          ]
+        end
+
+        it "includes source_url metadata from the parsed pnpm lockfile" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/my-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz"
+          )
+        end
+      end
+
+      context "with authenticated URLs in the lockfile" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "package-lock.json",
+              content: JSON.generate(
+                name: "app",
+                lockfileVersion: 3,
+                packages: {
+                  "" => { name: "app", dependencies: { "my-pkg" => "1.0.0" } },
+                  "node_modules/my-pkg" => {
+                    version: "1.0.0",
+                    resolved: "https://user:secret@private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz?token=abc"
+                  }
+                }
+              )
+            )
+          ]
+        end
+
+        it "strips credentials and query parameters from source_url" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/my-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://private.registry.test/my-pkg/-/my-pkg-1.0.0.tgz"
+          )
+        end
+      end
+
+      context "with an npm v2 lockfile where resolved is only in packages" do
+        let(:dependency_files) do
+          [
+            Dependabot::DependencyFile.new(
+              name: "package.json",
+              content: '{"name":"app","dependencies":{"my-pkg":"1.0.0"}}'
+            ),
+            Dependabot::DependencyFile.new(
+              name: "package-lock.json",
+              content: JSON.generate(
+                name: "app",
+                lockfileVersion: 2,
+                packages: {
+                  "" => { name: "app", dependencies: { "my-pkg" => "1.0.0" } },
+                  "node_modules/my-pkg" => {
+                    version: "1.0.0",
+                    resolved: "https://registry.npmjs.org/my-pkg/-/my-pkg-1.0.0.tgz"
+                  }
+                },
+                dependencies: {
+                  "my-pkg" => { version: "1.0.0" }
+                }
+              )
+            )
+          ]
+        end
+
+        it "reads source_url from packages" do
+          Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+          expect(grapher.resolved_dependencies.fetch("pkg:npm/my-pkg@1.0.0").metadata).to eq(
+            "source_url" => "https://registry.npmjs.org/my-pkg/-/my-pkg-1.0.0.tgz"
+          )
+        end
+      end
+    end
+
+    context "with a direct git dependency in a v3 package-lock.json" do
+      let(:commit_sha) { "3e6b41564b4c18c863e13a9040e6d3c825d3c79d" }
+      let(:git_url) { "git+https://x-access-token@github.com/example/private-dep.git##{commit_sha}" }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: JSON.generate(
+              name: "app",
+              dependencies: { "@example/private-dep" => git_url }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "package-lock.json",
+            content: JSON.generate(
+              name: "app",
+              lockfileVersion: 3,
+              packages: {
+                "" => {
+                  name: "app",
+                  dependencies: { "@example/private-dep" => git_url }
+                },
+                "node_modules/@example/private-dep" => {
+                  version: "1.0.0",
+                  resolved: git_url,
+                  dependencies: { "minimist" => "1.2.0" }
+                },
+                "node_modules/minimist" => {
+                  version: "1.2.0",
+                  resolved: "https://registry.npmjs.org/minimist/-/minimist-1.2.0.tgz"
+                }
+              }
+            )
+          )
+        ]
+      end
+
+      it "emits a single direct semver dependency with its subdependencies" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.keys).to contain_exactly(
+          "pkg:npm/%40example/private-dep@1.0.0",
+          "pkg:npm/minimist@1.2.0"
+        )
+
+        git_dep = resolved.fetch("pkg:npm/%40example/private-dep@1.0.0")
+        expect(git_dep.direct).to be(true)
+        expect(git_dep.runtime).to be(true)
+        expect(git_dep.dependencies).to eq(["pkg:npm/minimist@1.2.0"])
+
+        minimist = resolved.fetch("pkg:npm/minimist@1.2.0")
+        expect(minimist.direct).to be(false)
+        expect(minimist.runtime).to be(true)
+      end
+
+      it "preserves sanitized source_url metadata when the experiment is enabled" do
+        Dependabot::Experiments.register(:dependency_submission_source_url, true)
+
+        git_dep = grapher.resolved_dependencies.fetch("pkg:npm/%40example/private-dep@1.0.0")
+        expect(git_dep.metadata).to eq(
+          "source_url" => "git+https://github.com/example/private-dep.git"
+        )
+      ensure
+        Dependabot::Experiments.reset!
+      end
+    end
+
+    context "with a direct dev git dependency alongside a separate transitive version" do
+      let(:commit_sha) { "3e6b41564b4c18c863e13a9040e6d3c825d3c79d" }
+      let(:git_url) { "git+https://github.com/example/shared-pkg.git##{commit_sha}" }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: JSON.generate(
+              name: "app",
+              dependencies: { "parent-pkg" => "1.0.0" },
+              devDependencies: { "shared-pkg" => git_url }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "package-lock.json",
+            content: JSON.generate(
+              name: "app",
+              lockfileVersion: 3,
+              packages: {
+                "" => {
+                  name: "app",
+                  dependencies: { "parent-pkg" => "1.0.0" },
+                  devDependencies: { "shared-pkg" => git_url }
+                },
+                "node_modules/shared-pkg" => {
+                  version: "1.0.0",
+                  resolved: git_url,
+                  dev: true
+                },
+                "node_modules/parent-pkg" => {
+                  version: "1.0.0",
+                  resolved: "https://registry.npmjs.org/parent-pkg/-/parent-pkg-1.0.0.tgz",
+                  dependencies: { "shared-pkg" => "2.0.0" }
+                },
+                "node_modules/parent-pkg/node_modules/shared-pkg" => {
+                  version: "2.0.0",
+                  resolved: "https://registry.npmjs.org/shared-pkg/-/shared-pkg-2.0.0.tgz"
+                }
+              }
+            )
+          )
+        ]
+      end
+
+      it "merges only the matching lockfile version and keeps the transitive version indirect" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.keys).to contain_exactly(
+          "pkg:npm/parent-pkg@1.0.0",
+          "pkg:npm/shared-pkg@1.0.0",
+          "pkg:npm/shared-pkg@2.0.0"
+        )
+
+        git_dep = resolved.fetch("pkg:npm/shared-pkg@1.0.0")
+        expect(git_dep.direct).to be(true)
+        expect(git_dep.runtime).to be(false)
+
+        transitive_dep = resolved.fetch("pkg:npm/shared-pkg@2.0.0")
+        expect(transitive_dep.direct).to be(false)
+        expect(transitive_dep.runtime).to be(true)
+      end
+    end
+
+    context "with a direct git dependency in a v1 package-lock.json without semver version" do
+      let(:commit_sha) { "3e6b41564b4c18c863e13a9040e6d3c825d3c79d" }
+      let(:git_url) { "git+https://github.com/example/private-dep.git##{commit_sha}" }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: JSON.generate(
+              name: "app",
+              dependencies: { "private-dep" => git_url }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "package-lock.json",
+            content: JSON.generate(
+              name: "app",
+              lockfileVersion: 1,
+              dependencies: {
+                "private-dep" => {
+                  version: git_url,
+                  from: git_url
+                }
+              }
+            )
+          )
+        ]
+      end
+
+      it "keeps the commit SHA version when no semver lockfile entry exists" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.keys).to contain_exactly("pkg:npm/private-dep@#{commit_sha}")
+        expect(resolved.fetch("pkg:npm/private-dep@#{commit_sha}").direct).to be(true)
+      end
+    end
+
+    context "with a direct git dependency in a Yarn Berry lockfile" do
+      let(:commit_sha) { "3e6b41564b4c18c863e13a9040e6d3c825d3c79d" }
+      let(:git_url) { "https://github.com/example/private-dep.git##{commit_sha}" }
+      let(:dependency_files) do
+        [
+          Dependabot::DependencyFile.new(
+            name: "package.json",
+            content: JSON.generate(
+              name: "app",
+              dependencies: { "@example/private-dep" => git_url }
+            )
+          ),
+          Dependabot::DependencyFile.new(
+            name: "yarn.lock",
+            content: <<~YAML
+              __metadata:
+                version: 8
+                cacheKey: 10c0
+
+              "@example/private-dep@#{git_url}":
+                version: 1.0.0
+                resolution: "@example/private-dep@https://github.com/example/private-dep.git#commit=#{commit_sha}"
+                dependencies:
+                  minimist: "npm:1.2.0"
+                languageName: node
+                linkType: hard
+
+              "minimist@npm:1.2.0":
+                version: 1.2.0
+                resolution: "minimist@npm:1.2.0"
+                languageName: node
+                linkType: hard
+            YAML
+          )
+        ]
+      end
+
+      it "emits a single direct semver dependency with its subdependencies" do
+        resolved = grapher.resolved_dependencies
+
+        expect(resolved.keys).to contain_exactly(
+          "pkg:npm/%40example/private-dep@1.0.0",
+          "pkg:npm/minimist@1.2.0"
+        )
+
+        git_dep = resolved.fetch("pkg:npm/%40example/private-dep@1.0.0")
+        expect(git_dep.direct).to be(true)
+        expect(git_dep.runtime).to be(true)
+        expect(git_dep.dependencies).to eq(["pkg:npm/minimist@1.2.0"])
       end
     end
   end

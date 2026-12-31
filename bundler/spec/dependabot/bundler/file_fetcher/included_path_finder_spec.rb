@@ -89,5 +89,19 @@ RSpec.describe Dependabot::Bundler::FileFetcher::IncludedPathFinder do
         it { is_expected.to eq([]) }
       end
     end
+
+    context "when a gemspec loads YAML through a symlink-sensitive path" do
+      let(:file_name) { "example.gemspec" }
+      let(:file_body) do
+        <<~RUBY
+          YAML.load_file("link/../bar.yml")
+          YAML.load_file("../outside.yml")
+        RUBY
+      end
+
+      it "does not collapse parent segments into a different path" do
+        expect(find_included_paths).to eq([])
+      end
+    end
   end
 end

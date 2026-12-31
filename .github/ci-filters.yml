@@ -1,6 +1,7 @@
 shared: &shared
   - .dockerignore
   - Dockerfile.updater-core
+  - docker-bake.hcl
   - 'common/**'
   - 'updater/Gemfil*'
   - 'omnibus/**'

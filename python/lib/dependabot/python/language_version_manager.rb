@@ -1,7 +1,9 @@
-# typed: strict
+# typed: strong
 # frozen_string_literal: true
 
 require "dependabot/logger"
+require "dependabot/python/interpreter_requirements"
+require "dependabot/python/language"
 require "dependabot/python/version"
 require "sorbet-runtime"
 
@@ -12,7 +14,7 @@ module Dependabot
 
       # Pipenv builds its virtualenv on the newest Python that matches a major-only `python_version` (such as "3"),
       # so Pipenv callers set `highest_for_major_version` to run Pipenv on that same Python.
-      sig { params(python_requirement_parser: T.untyped, highest_for_major_version: T::Boolean).void }
+      sig { params(python_requirement_parser: InterpreterRequirements, highest_for_major_version: T::Boolean).void }
       def initialize(python_requirement_parser:, highest_for_major_version: false)
         @python_requirement_parser = python_requirement_parser
         @highest_for_major_version = highest_for_major_version
@@ -52,16 +54,15 @@ module Dependabot
 
       sig { returns(String) }
       def python_requirement_string
-        if user_specified_python_version
-          if user_specified_python_version.start_with?(/\d/)
-            parts = user_specified_python_version.split(".")
-            parts.fill("*", (parts.length)..2).join(".")
-          else
-            user_specified_python_version
-          end
-        else
-          python_version_matching_imputed_requirements || Language::PRE_INSTALLED_HIGHEST_VERSION.to_s
+        version = user_specified_python_version
+        unless version
+          return python_version_matching_imputed_requirements || Language::PRE_INSTALLED_HIGHEST_VERSION.to_s
         end
+
+        return version unless version.start_with?(/\d/)
+
+        parts = version.split(".")
+        parts.fill("*", (parts.length)..2).join(".")
       end
 
       sig { params(requirement_string: T.nilable(String)).returns(T.nilable(String)) }
@@ -123,23 +124,20 @@ module Dependabot
         @highest_for_major_version && user_specified_python_version.to_s.match?(/\A\d+\z/)
       end
 
-      sig { returns(T.untyped) }
+      sig { returns(T.nilable(String)) }
       def user_specified_python_version
         @python_requirement_parser.user_specified_requirements.first
       end
 
       sig { returns(T.nilable(String)) }
       def python_version_matching_imputed_requirements
-        compiled_file_python_requirement_markers =
-          @python_requirement_parser.imputed_requirements.map do |r|
-            Dependabot::Python::Requirement.new(r)
-          end
-        return unless compiled_file_python_requirement_markers.any?
+        requirements = @python_requirement_parser.imputed_requirements
+        return if requirements.empty?
 
-        python_version_matching(compiled_file_python_requirement_markers)
+        python_version_matching(requirements)
       end
 
-      sig { params(requirements: T.untyped).returns(T.nilable(String)) }
+      sig { params(requirements: T::Array[T.any(Requirement, T::Array[Requirement])]).returns(T.nilable(String)) }
       def python_version_matching(requirements)
         Language::PRE_INSTALLED_PYTHON_VERSIONS.find do |version|
           requirements.all? do |req|

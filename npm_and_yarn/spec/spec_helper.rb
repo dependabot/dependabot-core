@@ -17,6 +17,9 @@ end
 
 require "#{common_dir}/spec/spec_helper.rb"
 
+# turbo_tests splits spec files by size, so one worker can finish more than ten minutes before the slowest one.
+SimpleCov.merge_timeout(3600)
+
 sig do
   params(
     name: String,

@@ -9,6 +9,7 @@ require "dependabot/dependency_file"
 require "dependabot/dependency"
 require "dependabot/requirements_update_strategy"
 require_common_spec "update_checkers/shared_examples_for_update_checkers"
+require_relative "../../support/crates_index"
 
 RSpec.describe Dependabot::Cargo::UpdateChecker do
   let(:dependency_version) { "0.1.38" }
@@ -65,10 +66,11 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
   end
   let(:crates_fixture_name) { "#{dependency_name}.json" }
   let(:crates_response) { fixture("crates_io_responses", crates_fixture_name) }
-  let(:crates_url) { "https://crates.io/api/v1/crates/#{dependency_name}" }
+  let(:crates_index_url) { CratesIndex.url(dependency_name) }
+  let(:crates_index_response) { CratesIndex.response_from_api(dependency_name, crates_response) }
 
   before do
-    stub_request(:get, crates_url).to_return(status: 200, body: crates_response)
+    stub_request(:get, crates_index_url).to_return(status: 200, body: crates_index_response) if crates_response
   end
 
   it_behaves_like "an update checker"

@@ -17,6 +17,7 @@ module Dependabot
     # for the same reason, so the exception is retained deliberately.
     class UpdateChecker < Dependabot::UpdateCheckers::Base # rubocop:disable Metrics/ClassLength
       require_relative "update_checker/version_details"
+      require_relative "update_checker/helper_records"
       require_relative "update_checker/force_updater"
       require_relative "update_checker/file_preparer"
       require_relative "update_checker/requirements_updater"

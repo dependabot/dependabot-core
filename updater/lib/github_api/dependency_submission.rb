@@ -217,8 +217,9 @@ module GithubApi
             package_url: resolved.package_url,
             relationship: resolved.direct ? "direct" : "indirect",
             scope: resolved.runtime ? "runtime" : "development",
-            dependencies: resolved.dependencies
-          }
+            dependencies: resolved.dependencies,
+            metadata: resolved.metadata.empty? ? nil : resolved.metadata
+          }.compact
         end
       }
     end
