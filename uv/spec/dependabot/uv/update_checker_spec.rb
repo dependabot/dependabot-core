@@ -142,6 +142,49 @@ RSpec.describe Dependabot::Uv::UpdateChecker do
       end
     end
 
+    context "when [tool.uv] package = false marks the project as an application" do
+      let(:project_content) do
+        <<~TOML
+          [project]
+          name = "example"
+          description = "Example library"
+
+          [tool.uv]
+          package = false
+        TOML
+      end
+
+      it "bumps versions without asking PyPI whether the project is a library" do
+        expect(strategy).to eq(Dependabot::RequirementsUpdateStrategy::BumpVersions)
+        expect(a_request(:get, project_url)).not_to have_been_made
+      end
+
+      context "when the project is not on PyPI" do
+        before { stub_request(:get, project_url).to_return(status: 404) }
+
+        it "still bumps versions" do
+          expect(strategy).to eq(Dependabot::RequirementsUpdateStrategy::BumpVersions)
+        end
+      end
+    end
+
+    context "when [tool.uv] package = true" do
+      let(:project_content) do
+        <<~TOML
+          [project]
+          name = "example"
+          description = "Example library"
+
+          [tool.uv]
+          package = true
+        TOML
+      end
+
+      it "keeps detecting the library from its metadata" do
+        expect(strategy).to eq(Dependabot::RequirementsUpdateStrategy::WidenRanges)
+      end
+    end
+
     context "with malformed project metadata" do
       let(:project_content) { "[project]\nname = \"example\"\ndescription = 123" }
 

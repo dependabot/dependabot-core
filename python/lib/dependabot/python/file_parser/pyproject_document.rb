@@ -218,6 +218,18 @@ module Dependabot
           PyprojectValueParser.string_array(value, "project.dynamic")
         end
 
+        # `[tool.uv] package = false` tells uv the project is not a package.
+        sig { returns(T::Boolean) }
+        def uv_package_disabled?
+          tool = @data["tool"]
+          return false unless tool.is_a?(Hash)
+
+          uv = T.cast(tool["uv"], Object)
+          return false unless uv.is_a?(Hash)
+
+          T.cast(uv["package"], Object) == false
+        end
+
         # Pip resolution ignores malformed containers and non-string entries in these fields.
         sig { returns(T::Array[String]) }
         def pip_dependencies

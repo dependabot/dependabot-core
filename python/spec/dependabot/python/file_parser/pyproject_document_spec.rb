@@ -322,6 +322,23 @@ RSpec.describe Dependabot::Python::FileParser::PyprojectDocument do
     end
   end
 
+  describe "#uv_package_disabled?" do
+    [
+      ["package = false", "[tool.uv]\npackage = false\n", true],
+      ["package = true", "[tool.uv]\npackage = true\n", false],
+      ["no package key", "[tool.uv]\nmanaged = true\n", false],
+      ["no tool.uv table", "[project]\nname = \"x\"\n", false],
+      ["a string where tool.uv belongs", "[tool]\nuv = \"nope\"\n", false],
+      ["a string package value", "[tool.uv]\npackage = \"false\"\n", false]
+    ].each do |shape, toml, expected|
+      context "with #{shape}" do
+        let(:content) { toml }
+
+        it { expect(document.uv_package_disabled?).to be(expected) }
+      end
+    end
+  end
+
   describe ".from_content" do
     it "parses the same document without a dependency file" do
       expect(described_class.from_content(content).poetry_dependencies("dependencies"))
