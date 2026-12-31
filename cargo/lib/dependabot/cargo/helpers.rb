@@ -1,14 +1,57 @@
 # typed: strict
 # frozen_string_literal: true
 
+require "open3"
 require "uri"
 require "toml-rb"
 require "dependabot/experiments"
+require "dependabot/shared_helpers"
 
 module Dependabot
   module Cargo
     module Helpers
       extend T::Sig
+
+      # Raise HelperSubprocessFailed with Cargo's diagnostic output on a nonzero exit.
+      sig do
+        params(
+          spec: String,
+          dependency_files: T::Array[Dependabot::DependencyFile],
+          credentials: T::Array[Dependabot::Credential],
+          precise_version: T.nilable(String),
+          verbose: T::Boolean
+        ).void
+      end
+      def self.run_package_update(spec, dependency_files:, credentials:, precise_version: nil, verbose: false)
+        command = "cargo update -p #{spec}"
+        fingerprint = "cargo update -p <dependency_spec>"
+        if precise_version
+          command += " --precise #{precise_version}"
+          fingerprint += " --precise <version>"
+        end
+        if verbose
+          command += " -vv"
+          fingerprint += " -vv"
+        end
+
+        start = Time.now
+        escaped_command = SharedHelpers.escape_command(command)
+        env = cargo_command_env(dependency_files, credentials)
+        output, process = Open3.capture2e(env, escaped_command)
+        time_taken = Time.now - start
+
+        return if process.success?
+
+        raise SharedHelpers::HelperSubprocessFailed.new(
+          message: output,
+          error_context: {
+            command: escaped_command,
+            fingerprint: fingerprint,
+            time_taken: time_taken,
+            process_exit_value: process.to_s
+          }
+        )
+      end
 
       # Strip per-registry `credential-provider` settings from .cargo/config.toml.
       #
@@ -122,7 +165,9 @@ module Dependabot
         end
       end
 
-      # Builds the complete environment variable hash for running cargo commands:
+      # Builds the complete environment variable hash for running cargo commands.
+      # Always sets CARGO_TERM_COLOR=never to keep diagnostics parseable even when a project forces colors.
+      # When registry token authentication is enabled:
       # 1. Sets CARGO_REGISTRIES_<NAME>_TOKEN for each matched custom registry
       # 2. Merges real CARGO_REGISTR(Y|IES)_* vars from the process environment
       # 3. Sets CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS=cargo:token
@@ -133,15 +178,16 @@ module Dependabot
         ).returns(T::Hash[String, String])
       end
       def self.cargo_command_env(dependency_files, credentials)
+        overrides = { "CARGO_TERM_COLOR" => "never" }
         ENV["CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS"] ||= ""
-        return {} unless ENV.fetch("DEPENDABOT", nil) == "true"
-        return {} unless Dependabot::Experiments.enabled?(:cargo_set_registry_token_auth)
+        return overrides unless ENV.fetch("DEPENDABOT", nil) == "true"
+        return overrides unless Dependabot::Experiments.enabled?(:cargo_set_registry_token_auth)
 
         env = registry_token_env_from_files(dependency_files, credentials)
         Dependabot.logger.info("Setting registry token env vars: #{env.keys.join(', ')}") unless env.empty?
         env.merge!(ENV.select { |key, _value| key.match(/^CARGO_REGISTR(Y|IES)_/) })
-        env["CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS"] = "cargo:token"
-        env
+        overrides["CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS"] = "cargo:token"
+        env.merge!(overrides)
       end
     end
   end

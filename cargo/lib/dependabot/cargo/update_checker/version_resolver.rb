@@ -2,7 +2,6 @@
 # frozen_string_literal: true
 
 require "toml-rb"
-require "open3"
 require "dependabot/shared_helpers"
 require "dependabot/cargo/helpers"
 require "dependabot/cargo/update_checker"
@@ -83,7 +82,7 @@ module Dependabot
             write_temporary_dependency_files
 
             SharedHelpers.with_git_configured(credentials: credentials) do
-              run_cargo_update_command
+              run_cargo_update_command(dependency_spec, verbose: true)
             end
 
             updated_version = fetch_version_from_new_lockfile
@@ -291,37 +290,14 @@ module Dependabot
           spec
         end
 
-        # Shell out to Cargo, which handles everything for us, and does
-        # so without doing an install (so it's fast).
-        sig { void }
-        def run_cargo_update_command
-          run_cargo_command(
-            "cargo update -p #{dependency_spec} -vv",
-            fingerprint: "cargo update -p <dependency_spec> -vv"
-          )
-        end
-
-        sig { params(command: String, fingerprint: T.nilable(String)).void }
-        def run_cargo_command(command, fingerprint: nil)
-          start = Time.now
-          command = SharedHelpers.escape_command(command)
-          env = Helpers.cargo_command_env(original_dependency_files, credentials)
-
-          stdout, process = Open3.capture2e(env, command)
-          time_taken = Time.now - start
-
-          # Raise an error with the output from the shell session if Cargo
-          # returns a non-zero status
-          return if process.success?
-
-          raise SharedHelpers::HelperSubprocessFailed.new(
-            message: stdout,
-            error_context: {
-              command: command,
-              fingerprint: fingerprint,
-              time_taken: time_taken,
-              process_exit_value: process.to_s
-            }
+        sig { params(spec: String, precise_version: T.nilable(String), verbose: T::Boolean).void }
+        def run_cargo_update_command(spec, precise_version: nil, verbose: false)
+          Helpers.run_package_update(
+            spec,
+            dependency_files: original_dependency_files,
+            credentials: credentials,
+            precise_version: precise_version,
+            verbose: verbose
           )
         end
 
@@ -546,7 +522,7 @@ module Dependabot
             write_temporary_dependency_files(prepared: false)
 
             SharedHelpers.with_git_configured(credentials: credentials) do
-              run_cargo_update_command
+              run_cargo_update_command(dependency_spec, verbose: true)
             end
           end
 

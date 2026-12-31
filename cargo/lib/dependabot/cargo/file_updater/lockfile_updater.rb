@@ -3,7 +3,6 @@
 
 require "sorbet-runtime"
 require "toml-rb"
-require "open3"
 require "dependabot/git_commit_checker"
 require "dependabot/cargo/file_updater"
 require "dependabot/cargo/file_updater/manifest_updater"
@@ -87,10 +86,7 @@ module Dependabot
               next if previous_line_already_replaced?
 
               lockfile_before = File.read("Cargo.lock")
-              run_cargo_command(
-                "cargo update -p #{dependency_spec}",
-                fingerprint: "cargo update -p <dependency_spec>"
-              )
+              run_package_update(dependency_spec)
 
               force_precise_update if precise_update_needed?(lockfile_before)
             end
@@ -107,10 +103,7 @@ module Dependabot
         sig { void }
         def force_precise_update
           lockfile_before_precise = File.read("Cargo.lock")
-          run_cargo_command(
-            "cargo update -p #{dependency_spec} --precise #{dependency.version}",
-            fingerprint: "cargo update -p <dependency_spec> --precise <version>"
-          )
+          run_package_update(dependency_spec, precise_version: T.must(dependency.version))
         rescue Dependabot::SharedHelpers::HelperSubprocessFailed => e
           Dependabot.logger.info(
             "Precise fallback for #{dependency.name} failed (#{e.message.lines.first&.strip}); " \
@@ -339,38 +332,30 @@ module Dependabot
           package_version_count(updated_lockfile, dependency, version).positive?
         end
 
-        sig { params(command: String, fingerprint: String).void }
-        def run_cargo_command(command, fingerprint:)
-          start = Time.now
-          command = SharedHelpers.escape_command(command)
-          env = Helpers.cargo_command_env(dependency_files, credentials)
-          stdout, process = Open3.capture2e(env, command)
-          time_taken = Time.now - start
-
-          return if process.success?
-
-          handle_cargo_command_error(stdout, command, fingerprint, time_taken)
+        sig { params(spec: String, precise_version: T.nilable(String)).void }
+        def run_package_update(spec, precise_version: nil)
+          Helpers.run_package_update(
+            spec,
+            dependency_files: dependency_files,
+            credentials: credentials,
+            precise_version: precise_version
+          )
+        rescue SharedHelpers::HelperSubprocessFailed => e
+          handle_cargo_command_error(e)
         end
 
-        sig { params(stdout: String, command: String, fingerprint: String, time_taken: Float).returns(T.noreturn) }
-        def handle_cargo_command_error(stdout, command, fingerprint, time_taken)
-          if using_old_toolchain?(stdout)
+        sig { params(error: Dependabot::SharedHelpers::HelperSubprocessFailed).returns(T.noreturn) }
+        def handle_cargo_command_error(error)
+          output = error.message
+          if using_old_toolchain?(output)
             raise Dependabot::DependencyFileNotEvaluatable, "Dependabot only supports toolchain 1.68 and up."
           end
 
-          check_ambiguous_package_error(stdout)
-          check_missing_package_error(stdout)
-          check_binary_path_error(stdout)
+          check_ambiguous_package_error(output)
+          check_missing_package_error(output)
+          check_binary_path_error(output)
 
-          raise SharedHelpers::HelperSubprocessFailed.new(
-            message: stdout,
-            error_context: {
-              command: command,
-              fingerprint: fingerprint,
-              time_taken: time_taken,
-              process_exit_value: "non-zero"
-            }
-          )
+          raise error
         end
 
         sig { params(stdout: String).void }

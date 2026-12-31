@@ -54,6 +54,14 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
   before { FileUtils.mkdir_p(tmp_path) }
 
+  def stub_cargo_update(output: "", success: true)
+    process = instance_double(Process::Status, success?: success)
+    allow(Open3).to receive(:capture2e).with(anything, /\Acargo update -p /) do |_, command|
+      yield command if block_given?
+      [output, process]
+    end
+  end
+
   describe "#updated_lockfile_content" do
     subject(:updated_lockfile_content) { updater.updated_lockfile_content }
 
@@ -303,7 +311,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           let(:commands) { [] }
 
           before do
-            allow(updater).to receive(:run_cargo_command) do |command, **|
+            stub_cargo_update do |command|
               commands << command
 
               content = File.read("Cargo.lock")
@@ -333,7 +341,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
           context "when the first command already resolves the second line" do
             before do
-              allow(updater).to receive(:run_cargo_command) do |command, **|
+              stub_cargo_update do |command|
                 commands << command
                 next unless command.include?("getrandom:0.2.17")
 
@@ -363,7 +371,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           let(:dependency_previous_version) { "0.2.17" }
 
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "rejects the unchanged package even though a higher line exists" do
@@ -395,7 +403,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
         before do
           # Read the fixture before the updater changes cwd into a temp dir.
           resolved = resolved_lockfile
-          allow(updater).to receive(:run_cargo_command) do |command, **|
+          stub_cargo_update do |command|
             commands << command
             File.write("Cargo.lock", resolved) if command.include?("--precise")
           end
@@ -444,7 +452,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         before do
           resolved = resolved_lockfile
-          allow(updater).to receive(:run_cargo_command) do |command, **|
+          stub_cargo_update do |command|
             commands << command
             File.write("Cargo.lock", resolved) unless command.include?("--precise")
           end
@@ -467,7 +475,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
         let(:previous_requirements) { [] }
 
         before do
-          allow(updater).to receive(:run_cargo_command) do
+          stub_cargo_update do
             content = File.read("Cargo.lock")
             File.write(
               "Cargo.lock",
@@ -486,7 +494,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when Cargo leaves the registry line unchanged" do
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "still rejects the unchanged package" do
@@ -496,7 +504,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when only the git line moved to the desired version" do
           before do
-            allow(updater).to receive(:run_cargo_command) do
+            stub_cargo_update do
               content = File.read("Cargo.lock")
               File.write(
                 "Cargo.lock",
@@ -537,7 +545,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           end
 
           before do
-            allow(updater).to receive(:run_cargo_command) do
+            stub_cargo_update do
               content = File.read("Cargo.lock")
               content = content.sub(registry_entry, "")
               content = content.sub(
@@ -583,7 +591,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
         let(:previous_requirements) { [] }
 
         before do
-          allow(updater).to receive(:run_cargo_command) do
+          stub_cargo_update do
             content = File.read("Cargo.lock")
             File.write("Cargo.lock", content.sub(%(version = "1.4.0"), %(version = "1.4.1")))
           end
@@ -597,7 +605,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           let(:lockfile_fixture_name) { "sparse_registry_workspace_shadow" }
 
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "does not accept the workspace package as the update" do
@@ -653,7 +661,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when the tracked reference resolves to a different commit" do
           before do
-            allow(updater).to receive(:run_cargo_command) do
+            stub_cargo_update do
               content = File.read("Cargo.lock")
               File.write(
                 "Cargo.lock",
@@ -675,7 +683,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           let(:lockfile_fixture_name) { "git_dependency_foreign_repo" }
 
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "does not accept the same-name crate from a different repository" do
@@ -687,7 +695,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           let(:dependency_previous_version) { "83141b3" }
 
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "still rejects the unchanged git line" do
@@ -713,7 +721,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           end
 
           before do
-            allow(updater).to receive(:run_cargo_command) do
+            stub_cargo_update do
               content = File.read("Cargo.lock")
               File.write(
                 "Cargo.lock",
@@ -734,7 +742,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
           context "when another ref already carries the expected commit" do
             before do
-              allow(updater).to receive(:run_cargo_command) do
+              stub_cargo_update do
                 content = File.read("Cargo.lock")
                 File.write(
                   "Cargo.lock",
@@ -768,7 +776,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
             end
 
             before do
-              allow(updater).to receive(:run_cargo_command) do
+              stub_cargo_update do
                 content = File.read("Cargo.lock")
                 File.write(
                   "Cargo.lock",
@@ -789,7 +797,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
             let(:lockfile_fixture_name) { "git_dependency_prefix_fork" }
 
             before do
-              allow(updater).to receive(:run_cargo_command)
+              stub_cargo_update
             end
 
             it "does not accept the crate from the prefix-related repository" do
@@ -830,7 +838,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
           context "when the new tag's line drifts while another ref keeps the old commit" do
             before do
-              allow(updater).to receive(:run_cargo_command) do
+              stub_cargo_update do
                 content = File.read("Cargo.lock")
                 File.write(
                   "Cargo.lock",
@@ -850,7 +858,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
           context "when the new tag never appears and another ref carries the expected commit" do
             before do
-              allow(updater).to receive(:run_cargo_command) do
+              stub_cargo_update do
                 content = File.read("Cargo.lock")
                 File.write(
                   "Cargo.lock",
@@ -914,7 +922,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
           before do
             captured = lockfile_on_disk
-            allow(updater).to receive(:run_cargo_command) do |_command, **_kwargs|
+            stub_cargo_update do
               lockfile_content = File.read("Cargo.lock")
               captured << lockfile_content.dup
 
@@ -1191,15 +1199,13 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
             before do
               # Mock the cargo update to return a different version
-              allow(test_updater).to receive(:run_cargo_command) do |command, _fingerprint|
-                if command.include?("cargo update")
-                  # Write a lockfile with 0.1.39 instead of expected 0.1.40
-                  constrained_lockfile = lockfile_body
-                                         .gsub("0.1.38", "0.1.39")
-                                         .gsub("d5d788d3aa77bc0ef3e9621256885555368b47bd495c13dd2e7413c89f845520",
-                                               "a36d7c4b3b2b3bb5f51754f7b778dcbf88e99cd3")
-                  File.write("Cargo.lock", constrained_lockfile)
-                end
+              stub_cargo_update do
+                # Write a lockfile with 0.1.39 instead of expected 0.1.40
+                constrained_lockfile = lockfile_body
+                                       .gsub("0.1.38", "0.1.39")
+                                       .gsub("d5d788d3aa77bc0ef3e9621256885555368b47bd495c13dd2e7413c89f845520",
+                                             "a36d7c4b3b2b3bb5f51754f7b778dcbf88e99cd3")
+                File.write("Cargo.lock", constrained_lockfile)
               end
             end
 
@@ -1262,16 +1268,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
              registry+https://github.com/rust-lang/crates.io-index#orion_conf@0.1.5
              git+https://github.com/galaxy-sec/orion-conf.git?tag=v0.1.5#orion_conf@0.1.5
           OUTPUT
-
-          # Mock the run_cargo_command method directly to simulate the ambiguous error
-          allow(updater).to receive(:run_cargo_command) do |_command, _options|
-            # Simulate what run_cargo_command does when it encounters ambiguous specification
-            regex = /There are multiple `([^`]+)` packages.*specification `([^`]+)` is ambiguous/
-            if regex.match?(ambiguous_output)
-              match = ambiguous_output.match(regex)
-              raise Dependabot::DependencyFileNotEvaluatable, "Ambiguous package specification: #{match[2]}"
-            end
-          end
+          stub_cargo_update(output: ambiguous_output, success: false)
 
           # Expect it to raise DependencyFileNotEvaluatable with the short message
           expect do
@@ -1289,13 +1286,10 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when binary path is invalid" do
           before do
-            # Mock the cargo command to simulate binary path error
-            allow(updater).to receive(:run_cargo_command).and_raise(
-              Dependabot::SharedHelpers::HelperSubprocessFailed.new(
-                message: "couldn't find `src/chargebee_codegen.rs`. " \
-                         "Please specify bin.path if you want to use a non-default path.",
-                error_context: {}
-              )
+            stub_cargo_update(
+              output: "couldn't find `src/chargebee_codegen.rs`. " \
+                      "Please specify bin.path if you want to use a non-default path.",
+              success: false
             )
           end
 
@@ -1310,12 +1304,9 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when binary target is not found" do
           before do
-            # Mock the cargo command to simulate binary target not found error
-            allow(updater).to receive(:run_cargo_command).and_raise(
-              Dependabot::SharedHelpers::HelperSubprocessFailed.new(
-                message: "cannot find binary `my_binary` in package `my_package`",
-                error_context: {}
-              )
+            stub_cargo_update(
+              output: "cannot find binary `my_binary` in package `my_package`",
+              success: false
             )
           end
 
@@ -1330,14 +1321,11 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when binary path with specific location is not found" do
           before do
-            # Mock the specific error format from the actual log
-            allow(updater).to receive(:run_cargo_command).and_raise(
-              Dependabot::SharedHelpers::HelperSubprocessFailed.new(
-                message: "can't find `chargebee_codegen` bin at `src/bin/chargebee_codegen.rs` " \
-                         "or `src/bin/chargebee_codegen/main.rs`. " \
-                         "Please specify bin.path if you want to use a non-default path.",
-                error_context: {}
-              )
+            stub_cargo_update(
+              output: "can't find `chargebee_codegen` bin at `src/bin/chargebee_codegen.rs` " \
+                      "or `src/bin/chargebee_codegen/main.rs`. " \
+                      "Please specify bin.path if you want to use a non-default path.",
+              success: false
             )
           end
 
