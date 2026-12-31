@@ -826,6 +826,486 @@ RSpec.describe Dependabot::Cargo::UpdateChecker::VersionResolver do
     end
   end
 
+  describe "#precise_update_applies?" do
+    let(:dependency_name) { "widget" }
+    let(:dependency_version) { "2.0.119" }
+    let(:requirements) { [] }
+    let(:locked_source) { "registry+https://github.com/rust-lang/crates.io-index" }
+    let(:candidate) { Dependabot::Cargo::Version.new("3.0.0") }
+    let(:original_lockfile) do
+      <<~TOML
+        version = 4
+
+        [[package]]
+        name = "first-consumer"
+        version = "1.0.0"
+        dependencies = ["widget 2.0.119"]
+
+        [[package]]
+        name = "second-consumer"
+        version = "1.0.0"
+        dependencies = ["widget 3.0.0"]
+
+        [[package]]
+        name = "third-consumer"
+        version = "1.0.0"
+        dependencies = ["unrelated", "widget 2.0.119"]
+
+        [[package]]
+        name = "unrelated"
+        version = "1.2.3"
+        source = "#{locked_source}"
+
+        [[package]]
+        name = "widget"
+        version = "2.0.119"
+        source = "#{locked_source}"
+
+        [[package]]
+        name = "widget"
+        version = "3.0.0"
+        source = "#{locked_source}"
+      TOML
+    end
+    let(:lockfile) { Dependabot::DependencyFile.new(name: "Cargo.lock", content: original_lockfile) }
+    let(:applied_lockfile) do
+      original_lockfile.sub('dependencies = ["widget 2.0.119"]', 'dependencies = ["widget 3.0.0"]')
+    end
+
+    it "accepts a consumer moving to an already locked version and starts each probe from the original lockfile" do
+      before_each_attempt = []
+      allow(TomlRB).to receive(:parse).and_call_original
+      allow(Open3).to receive(:capture2e) do
+        before_each_attempt << File.read("Cargo.lock")
+        File.write("Cargo.lock", applied_lockfile)
+        ["", instance_double(Process::Status, success?: true)]
+      end
+
+      expect(resolver.precise_update_applies?(candidate: candidate)).to be(true)
+      expect(resolver.precise_update_applies?(candidate: Dependabot::Cargo::Version.new("2.0.121"))).to be(false)
+      expect(before_each_attempt).to eq([original_lockfile, original_lockfile])
+      expect(TomlRB).to have_received(:parse).with(original_lockfile).once
+      expect(Open3).to have_received(:capture2e)
+        .with(anything, "cargo update -p widget:2.0.119 --precise 3.0.0").once
+    end
+
+    it "rejects a successful command when only the other consumer references the candidate" do
+      allow(Open3).to receive(:capture2e).and_return(["", instance_double(Process::Status, success?: true)])
+      allow(TomlRB).to receive(:parse).and_call_original
+
+      expect(resolver.precise_update_applies?(candidate: Dependabot::Cargo::Version.new("2.0.121"))).to be(false)
+      expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+      expect(TomlRB).to have_received(:parse).with(original_lockfile).once
+    end
+
+    it "rejects a successful command that changes only an unrelated package" do
+      allow(Open3).to receive(:capture2e) do
+        File.write("Cargo.lock", original_lockfile.sub("1.2.3", "1.2.4"))
+        ["", instance_double(Process::Status, success?: true)]
+      end
+
+      expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+    end
+
+    context "with a virtual workspace" do
+      let(:manifest_fixture_name) { "virtual_workspace_root" }
+      let(:unprepared_dependency_files) do
+        super() + [
+          Dependabot::DependencyFile.new(name: "src/app/Cargo.toml", content: fixture("manifests", "default_run"))
+        ]
+      end
+
+      it "sanitizes each prepared manifest once but writes fresh files for every probe" do
+        manifests = dependency_files.select { |file| file.name.end_with?("Cargo.toml") }
+        allow(TomlRB).to receive(:parse).and_call_original
+        allow(Open3).to receive(:capture2e) do
+          expect(File.read("Cargo.toml")).to include("[workspace]")
+          child = File.read("src/app/Cargo.toml")
+          expect(child).to include("[package]")
+          expect(child).not_to include("default-run")
+          # Simulate Cargo modifying a manifest to verify that the next probe starts from fresh files.
+          File.write("src/app/Cargo.toml", "changed by the previous probe")
+          ["", instance_double(Process::Status, success?: true)]
+        end
+
+        resolve_normally
+        resolver.precise_update_applies?(candidate:)
+        resolver.precise_update_applies?(candidate: Dependabot::Cargo::Version.new("2.0.121"))
+
+        expect(Open3).to have_received(:capture2e).with(anything, /--precise /).twice
+        manifests.each { |file| expect(TomlRB).to have_received(:parse).with(file.content).once }
+      end
+    end
+
+    context "when the prepared manifests rewrite a Git consumer from SSH to HTTPS" do
+      let(:git_revision) { "a" * 40 }
+      let(:ssh_source) { "git+ssh://git@Git.Example.COM/Consumer?branch=stable##{git_revision}" }
+      let(:https_source) { "git+https://git.example.com/Consumer?branch=stable##{git_revision}" }
+      let(:manifest) do
+        Dependabot::DependencyFile.new(name: "Cargo.toml", content: <<~TOML)
+          [package]
+          name = "project"
+          version = "1.0.0"
+
+          [dependencies]
+          first-consumer = { git = "ssh://git@Git.Example.COM/Consumer", branch = "stable" }
+        TOML
+      end
+      let(:original_lockfile) do
+        super().sub(
+          %(name = "first-consumer"\nversion = "1.0.0"\n),
+          %(name = "first-consumer"\nversion = "1.0.0"\nsource = "#{ssh_source}"\n)
+        )
+      end
+      let(:updated_lockfile) { applied_lockfile.sub(ssh_source, https_source) }
+
+      before do
+        allow(Open3).to receive(:capture2e) do
+          File.write("Cargo.lock", updated_lockfile)
+          ["", instance_double(Process::Status, success?: true)]
+        end
+      end
+
+      it "verifies the consumer's move when Cargo lowercases the HTTPS hostname" do
+        expect(resolver.precise_update_applies?(candidate: candidate)).to be(true)
+      end
+
+      context "when the consumer's repository path also changes case" do
+        let(:updated_lockfile) { super().sub("/Consumer?", "/consumer?") }
+
+        it "does not infer a move across distinct repository paths" do
+          expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+        end
+      end
+
+      context "when the consumer's Git revision also changes" do
+        let(:updated_lockfile) { super().sub(git_revision, "b" * 40) }
+
+        it "does not infer a move across distinct revisions" do
+          expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+        end
+      end
+
+      context "when the two Git sources originally identify separate consumers" do
+        let(:other_git_source) { https_source }
+        let(:original_lockfile) do
+          super().sub(
+            %(name = "second-consumer"\nversion = "1.0.0"\n),
+            %(name = "first-consumer"\nversion = "1.0.0"\nsource = "#{other_git_source}"\n)
+          )
+        end
+        let(:updated_lockfile) do
+          original_lockfile.sub(<<~TOML, "")
+            [[package]]
+            name = "first-consumer"
+            version = "1.0.0"
+            source = "#{ssh_source}"
+            dependencies = ["widget 2.0.119"]
+          TOML
+        end
+
+        it "does not count the other consumer's existing reference as an update" do
+          expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+        end
+
+        context "when both consumers use SSH with different hostname casing" do
+          let(:other_git_source) { ssh_source.sub("Git.Example.COM", "git.example.com") }
+          let(:updated_lockfile) { super().sub(other_git_source, https_source) }
+
+          it "does not infer which consumer the HTTPS URL came from" do
+            expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+          end
+        end
+      end
+    end
+
+    context "when two sources provide the same locked crate and version" do
+      subject(:precise_update_applies) { resolver.precise_update_applies?(candidate: candidate) }
+
+      let(:candidate) { Dependabot::Cargo::Version.new("2.0.120") }
+      let(:other_source) { "sparse+https://registry.example.com/index/" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: dependency_name,
+          version: dependency_version,
+          requirements: requirements,
+          package_manager: "cargo",
+          metadata: { cargo_package_source: locked_source }
+        )
+      end
+      let(:original_lockfile) do
+        <<~TOML
+          version = 4
+
+          [[package]]
+          name = "first-consumer"
+          version = "1.0.0"
+          dependencies = ["widget 2.0.119 (#{locked_source})"]
+
+          [[package]]
+          name = "second-consumer"
+          version = "1.0.0"
+          dependencies = ["widget 2.0.119 (#{other_source})"]
+
+          [[package]]
+          name = "widget"
+          version = "2.0.119"
+          source = "#{locked_source}"
+
+          [[package]]
+          name = "widget"
+          version = "2.0.119"
+          source = "#{other_source}"
+        TOML
+      end
+      let(:updated_source) { locked_source }
+      let(:updated_lockfile) do
+        original_lockfile.sub("widget 2.0.119 (#{updated_source})", "widget 2.0.120").sub(
+          %(version = "2.0.119"\nsource = "#{updated_source}"),
+          %(version = "2.0.120"\nsource = "#{updated_source}")
+        )
+      end
+
+      before do
+        command = "cargo update -p #{locked_source}#widget@2.0.119 --precise 2.0.120"
+        allow(Open3).to receive(:capture2e).with(anything, Dependabot::SharedHelpers.escape_command(command)) do
+          File.write("Cargo.lock", updated_lockfile)
+          ["", instance_double(Process::Status, success?: true)]
+        end
+      end
+
+      it "qualifies the command by source and verifies the intended consumer's update" do
+        expect(precise_update_applies).to be(true)
+      end
+
+      context "when only the other source's consumer moves" do
+        let(:updated_source) { other_source }
+
+        it "does not accept the transition from the other source" do
+          expect(precise_update_applies).to be(false)
+        end
+      end
+    end
+
+    it "verifies a newly added target when Cargo leaves the sole consumer's reference unqualified" do
+      before = <<~TOML
+        version = 4
+
+        [[package]]
+        name = "consumer"
+        version = "1.0.0"
+        dependencies = ["widget"]
+
+        [[package]]
+        name = "widget"
+        version = "2.0.119"
+        source = "#{locked_source}"
+      TOML
+      lockfile.content = before
+      allow(Open3).to receive(:capture2e) do
+        File.write("Cargo.lock", before.sub('"2.0.119"', '"3.0.0"'))
+        ["", instance_double(Process::Status, success?: true)]
+      end
+
+      expect(resolver.precise_update_applies?(candidate: candidate)).to be(true)
+    end
+
+    it "skips a resolver conflict caused by the exact candidate" do
+      message = <<~ERROR
+        error: failed to select a version for `helper`.
+            ... required by package `widget v3.0.0`
+        versions that meet the requirements `^1.1.0` are: 1.1.0
+
+        all possible versions conflict with previously selected packages
+      ERROR
+      allow(Open3).to receive(:capture2e).and_return([message, instance_double(Process::Status, success?: false)])
+
+      expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+    end
+
+    it "skips a missing indirect dependency required by the exact candidate" do
+      headings = [
+        "error: no matching package named `missing` found",
+        "error: no matching package found\nsearched package name: `missing`"
+      ]
+      headings.each do |heading|
+        message = <<~ERROR
+          #{heading}
+          location searched: crates.io index
+          required by package `helper v1.0.0`
+              ... which satisfies dependency `helper = "^1"` of package `widget v3.0.0`
+              ... which satisfies dependency `widget = ">=2.0.119"` of package `consumer v0.1.0`
+        ERROR
+        allow(Open3).to receive(:capture2e).and_return([message, instance_double(Process::Status, success?: false)])
+
+        expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+      end
+    end
+
+    context "when Cargo reports a dependency cycle" do
+      let(:cycle_version) { "3.0.0" }
+      let(:message) do
+        <<~ERROR
+          error: cyclic package dependency: package `widget v#{cycle_version}` depends on itself. Cycle:
+          package `widget v#{cycle_version}`
+              ... which satisfies dependency `widget = ">=2"` of package `consumer v1.0.0`
+              ... which satisfies dependency `consumer = "^1"` of package `widget v#{cycle_version}`
+        ERROR
+      end
+
+      before do
+        allow(Open3).to receive(:capture2e).and_return([message, instance_double(Process::Status, success?: false)])
+      end
+
+      it "skips the candidate when it participates in the cycle" do
+        expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+      end
+
+      context "when the cycle involves a different version of the same crate" do
+        let(:cycle_version) { "2.0.119" }
+
+        it "surfaces the cycle as a resolution error" do
+          expect { resolver.precise_update_applies?(candidate: candidate) }
+            .to raise_error(Dependabot::DependencyFileNotResolvable, /cyclic package dependency/)
+        end
+
+        context "when the diagnostic ends before the cycle closes" do
+          let(:message) { super().lines[0...-1].join }
+
+          it "surfaces the incomplete cycle even after ordinary resolution succeeds" do
+            resolve_normally
+
+            expect { resolver.precise_update_applies?(candidate: candidate) }
+              .to raise_error(Dependabot::DependencyFileNotResolvable, /cyclic package dependency/)
+          end
+        end
+      end
+    end
+
+    def resolve_normally
+      allow(Open3).to receive(:capture2e).with(anything, /widget:2\.0\.119 -vv$/) do
+        File.write("Cargo.lock", original_lockfile.gsub("2.0.119", "4.0.0"))
+        ["", instance_double(Process::Status, success?: true)]
+      end
+      expect(resolver.latest_resolvable_version.to_s).to eq("4.0.0")
+    end
+
+    def expect_indirect_candidate_failure(message)
+      allow(Open3).to receive(:capture2e).and_return([message, instance_double(Process::Status, success?: false)])
+
+      expect { resolver.precise_update_applies?(candidate: candidate) }
+        .to raise_error(Dependabot::DependencyFileNotResolvable, /second-consumer/)
+
+      resolve_normally
+
+      expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+    end
+
+    context "when Cargo omits the candidate from a native library conflict" do
+      before do
+        message = <<~ERROR
+          error: failed to select a version for `linker`.
+              ... required by package `first-consumer v1.0.0`
+          package `linker` links to the native library `native`, but it conflicts with a previous package
+          package `linker v1.0.0`
+              ... required by package `second-consumer v1.0.0`
+          failed to select a version for `linker` which could resolve this conflict
+        ERROR
+        allow(Open3).to receive(:capture2e).and_return([message, instance_double(Process::Status, success?: false)])
+      end
+
+      it "surfaces the conflict without a successful ordinary resolution" do
+        expect { resolver.precise_update_applies?(candidate: candidate) }
+          .to raise_error(Dependabot::DependencyFileNotResolvable, /native library/)
+      end
+
+      it "skips the candidate when ordinary resolution succeeded" do
+        resolve_normally
+
+        expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+      end
+
+      context "when ordinary resolution started from a different lockfile" do
+        let(:dependency_files) do
+          [manifest, Dependabot::DependencyFile.new(name: "Cargo.lock", content: applied_lockfile)]
+        end
+
+        it "surfaces the conflict" do
+          resolve_normally
+
+          expect { resolver.precise_update_applies?(candidate: candidate) }
+            .to raise_error(Dependabot::DependencyFileNotResolvable, /native library/)
+        end
+      end
+    end
+
+    it "skips an indirect cycle when only a different version of a participant was already locked" do
+      resolve_normally
+      message = <<~ERROR
+        error: cyclic package dependency: package `helper v1.0.0` depends on itself. Cycle:
+        package `helper v1.0.0`
+            ... which satisfies dependency `helper = "^1"` of package `first-consumer v2.0.0`
+            ... which satisfies dependency `first-consumer = "^2"` of package `helper v1.0.0`
+      ERROR
+      allow(Open3).to receive(:capture2e).and_return([message, instance_double(Process::Status, success?: false)])
+
+      expect(resolver.precise_update_applies?(candidate: candidate)).to be(false)
+    end
+
+    it "skips a yanked requirement through an existing dependency only after ordinary resolution succeeds" do
+      expect_indirect_candidate_failure(<<~ERROR)
+        error: failed to select a version for the requirement `linker = "^2"`
+          version 2.0.0 is yanked
+        location searched: crates.io index
+        required by package `second-consumer v1.0.0`
+      ERROR
+    end
+
+    it "skips a version conflict through an existing dependency only after ordinary resolution succeeds" do
+      expect_indirect_candidate_failure(<<~ERROR)
+        error: failed to select a version for `pinned`.
+            ... required by package `second-consumer v1.0.0`
+        versions that meet the requirements `=1.0.1` are: 1.0.1
+
+        all possible versions conflict with previously selected packages
+
+          previously selected package `pinned v1.0.0`
+            ... required by package `first-consumer v1.0.0`
+
+        failed to select a version for `pinned` which could resolve this conflict
+      ERROR
+    end
+
+    it "surfaces an incomplete conflict even after ordinary resolution succeeds" do
+      resolve_normally
+      message = <<~ERROR
+        error: failed to select a version for `helper`.
+            ... required by package `second-consumer v1.0.0`
+        all possible versions conflict with previously selected packages
+      ERROR
+      allow(Open3).to receive(:capture2e).and_return([message, instance_double(Process::Status, success?: false)])
+
+      expect { resolver.precise_update_applies?(candidate: candidate) }
+        .to raise_error(Dependabot::DependencyFileNotResolvable, /second-consumer/)
+    end
+
+    it "surfaces registry access errors even when the candidate is in the dependency chain" do
+      message = <<~ERROR
+        error: failed to get `helper` as a dependency of package `widget v3.0.0`
+
+        Caused by:
+          failed to query replaced source registry `crates-io`
+
+        Caused by:
+          failed to get successful HTTP response from the registry, got 401
+      ERROR
+      allow(Open3).to receive(:capture2e).and_return([message, instance_double(Process::Status, success?: false)])
+
+      expect { resolver.precise_update_applies?(candidate: candidate) }
+        .to raise_error(Dependabot::DependencyFileNotResolvable, /got 401/)
+    end
+  end
+
   describe "#write_manifest_files" do
     let(:manifest_fixture_name) { "bare_version_specified" }
     let(:lockfile_fixture_name) { "bare_version_specified" }
