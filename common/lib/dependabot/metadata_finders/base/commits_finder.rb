@@ -40,6 +40,8 @@ module Dependabot
           @source = source
           @dependency = dependency
           @credentials = credentials
+          @commits = T.let(nil, T.nilable(T::Array[T::Hash[Symbol, String]]))
+          @resolved_tags = T.let({}, T::Hash[Symbol, T.nilable(String)])
         end
 
         sig { returns(T.nilable(String)) }
@@ -62,6 +64,22 @@ module Dependabot
 
         sig { returns(T::Array[T::Hash[Symbol, String]]) }
         def commits
+          # A rescued read error gives [], so an empty list is not used again, and the next call reads again.
+          cached = @commits
+          return cached if cached&.any?
+
+          @commits = find_commits
+        end
+
+        sig { returns(T.nilable(String)) }
+        def new_tag
+          @resolved_tags.fetch(:new) { @resolved_tags[:new] = find_new_tag }
+        end
+
+        private
+
+        sig { returns(T::Array[T::Hash[Symbol, String]]) }
+        def find_commits
           return [] unless source
           return [] unless new_tag && previous_tag
 
@@ -76,7 +94,7 @@ module Dependabot
         end
 
         sig { returns(T.nilable(String)) }
-        def new_tag
+        def find_new_tag
           new_version = dependency.version
 
           return T.must(new_version) if git_source?(dependency.requirements) && git_sha?(new_version)
@@ -90,11 +108,14 @@ module Dependabot
           tags.find { |t| t.include?(dependency.name) } || tags.first
         end
 
-        private
+        sig { returns(T.nilable(String)) }
+        def previous_tag
+          @resolved_tags.fetch(:previous) { @resolved_tags[:previous] = find_previous_tag }
+        end
 
         # rubocop:disable Metrics/PerceivedComplexity
         sig { returns(T.nilable(String)) }
-        def previous_tag
+        def find_previous_tag
           previous_version = dependency.previous_version
 
           if git_source?(dependency.previous_requirements) &&

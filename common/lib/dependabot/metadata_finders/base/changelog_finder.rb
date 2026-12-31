@@ -52,6 +52,7 @@ module Dependabot
             source: T.nilable(Dependabot::Source),
             dependency: Dependabot::Dependency,
             credentials: T::Array[Dependabot::Credential],
+            commits_finder: CommitsFinder,
             suggested_changelog_url: T.nilable(String)
           )
             .void
@@ -60,11 +61,13 @@ module Dependabot
           source:,
           dependency:,
           credentials:,
+          commits_finder:,
           suggested_changelog_url: nil
         )
           @source = source
           @dependency = dependency
           @credentials = credentials
+          @commits_finder = commits_finder
           @suggested_changelog_url = suggested_changelog_url
           # strip fragment from URL, if present
           @suggested_changelog_url = @suggested_changelog_url&.split("#")&.first
@@ -220,15 +223,7 @@ module Dependabot
 
         sig { returns(T.nilable(String)) }
         def tag_for_new_version
-          @tag_for_new_version ||=
-            T.let(
-              CommitsFinder.new(
-                dependency: dependency,
-                source: source,
-                credentials: credentials
-              ).new_tag,
-              T.nilable(String)
-            )
+          @commits_finder.new_tag
         end
 
         sig { returns(T.nilable(String)) }

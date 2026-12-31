@@ -52,110 +52,42 @@ module Dependabot
 
       sig { returns(T.nilable(String)) }
       def changelog_url
-        @changelog_finder ||= T.let(
-          ChangelogFinder.new(
-            dependency: dependency,
-            source: content_source,
-            credentials: credentials,
-            suggested_changelog_url: suggested_changelog_url
-          ),
-          T.nilable(ChangelogFinder)
-        )
-        @changelog_finder.changelog_url
+        changelog_finder.changelog_url
       end
 
       sig { returns(T.nilable(String)) }
       def changelog_text
-        @changelog_finder ||= T.let(
-          ChangelogFinder.new(
-            dependency: dependency,
-            source: content_source,
-            credentials: credentials,
-            suggested_changelog_url: suggested_changelog_url
-          ),
-          T.nilable(ChangelogFinder)
-        )
-        @changelog_finder.changelog_text
+        changelog_finder.changelog_text
       end
 
       sig { returns(T.nilable(String)) }
       def upgrade_guide_url
-        @changelog_finder ||= T.let(
-          ChangelogFinder.new(
-            dependency: dependency,
-            source: content_source,
-            credentials: credentials,
-            suggested_changelog_url: suggested_changelog_url
-          ),
-          T.nilable(ChangelogFinder)
-        )
-        @changelog_finder.upgrade_guide_url
+        changelog_finder.upgrade_guide_url
       end
 
       sig { returns(T.nilable(String)) }
       def upgrade_guide_text
-        @changelog_finder ||= T.let(
-          ChangelogFinder.new(
-            dependency: dependency,
-            source: content_source,
-            credentials: credentials,
-            suggested_changelog_url: suggested_changelog_url
-          ),
-          T.nilable(ChangelogFinder)
-        )
-        @changelog_finder.upgrade_guide_text
+        changelog_finder.upgrade_guide_text
       end
 
       sig { returns(T.nilable(String)) }
       def releases_url
-        @release_finder ||= T.let(
-          ReleaseFinder.new(
-            dependency: dependency,
-            source: content_source,
-            credentials: credentials
-          ),
-          T.nilable(ReleaseFinder)
-        )
-        @release_finder.releases_url
+        release_finder.releases_url
       end
 
       sig { returns(T.nilable(String)) }
       def releases_text
-        @release_finder ||= T.let(
-          ReleaseFinder.new(
-            dependency: dependency,
-            source: content_source,
-            credentials: credentials
-          ),
-          T.nilable(ReleaseFinder)
-        )
-        @release_finder.releases_text
+        release_finder.releases_text
       end
 
       sig { returns(T.nilable(String)) }
       def commits_url
-        @commits_finder ||= T.let(
-          CommitsFinder.new(
-            dependency: dependency,
-            source: content_source,
-            credentials: credentials
-          ),
-          T.nilable(CommitsFinder)
-        )
-        @commits_finder.commits_url
+        commits_finder.commits_url
       end
 
       sig { returns(T::Array[T::Hash[Symbol, String]]) }
       def commits
-        @commits_finder ||= T.let(
-          CommitsFinder.new(
-            dependency: dependency,
-            source: content_source,
-            credentials: credentials
-          ),
-          T.nilable(CommitsFinder)
-        )
-        @commits_finder.commits
+        commits_finder.commits
       end
 
       sig { overridable.returns(T.nilable(String)) }
@@ -178,6 +110,38 @@ module Dependabot
       sig { overridable.returns(T.nilable(String)) }
       def suggested_changelog_url
         nil
+      end
+
+      # The changelog and the commits use one commits finder, so the tags are read once.
+      # If that read fails, both use the empty tag list.
+      sig { returns(ChangelogFinder) }
+      def changelog_finder
+        @changelog_finder ||= T.let(
+          ChangelogFinder.new(
+            dependency: dependency,
+            source: content_source,
+            credentials: credentials,
+            commits_finder: commits_finder,
+            suggested_changelog_url: suggested_changelog_url
+          ),
+          T.nilable(ChangelogFinder)
+        )
+      end
+
+      sig { returns(ReleaseFinder) }
+      def release_finder
+        @release_finder ||= T.let(
+          ReleaseFinder.new(dependency: dependency, source: content_source, credentials: credentials),
+          T.nilable(ReleaseFinder)
+        )
+      end
+
+      sig { returns(CommitsFinder) }
+      def commits_finder
+        @commits_finder ||= T.let(
+          CommitsFinder.new(dependency: dependency, source: content_source, credentials: credentials),
+          T.nilable(CommitsFinder)
+        )
       end
 
       sig { returns(T.nilable(Dependabot::Source)) }

@@ -14,7 +14,8 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
     described_class.new(
       source: source,
       credentials: credentials,
-      dependency: dependency
+      dependency: dependency,
+      commits_finder: dummy_commits_finder
     )
   end
 
@@ -51,8 +52,6 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
   end
 
   before do
-    allow(Dependabot::MetadataFinders::Base::CommitsFinder)
-      .to receive(:new).and_return(dummy_commits_finder)
     allow(dummy_commits_finder).to receive(:new_tag).and_return("v1.4.0")
   end
 
@@ -188,6 +187,7 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
               source: nil,
               credentials: credentials,
               dependency: dependency,
+              commits_finder: dummy_commits_finder,
               suggested_changelog_url: suggested_changelog_url
             )
           end
@@ -229,6 +229,7 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
                   source: source,
                   credentials: credentials,
                   dependency: dependency,
+                  commits_finder: dummy_commits_finder,
                   suggested_changelog_url: suggested_changelog_url
                 )
               end
@@ -1051,6 +1052,7 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
             source: nil,
             credentials: credentials,
             dependency: dependency,
+            commits_finder: dummy_commits_finder,
             suggested_changelog_url: suggested_changelog_url
           )
         end
