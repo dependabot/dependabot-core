@@ -14,7 +14,8 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
     described_class.new(
       source: source,
       credentials: credentials,
-      dependency: dependency
+      dependency: dependency,
+      commits_finder: dummy_commits_finder
     )
   end
 
@@ -51,8 +52,6 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
   end
 
   before do
-    allow(Dependabot::MetadataFinders::Base::CommitsFinder)
-      .to receive(:new).and_return(dummy_commits_finder)
     allow(dummy_commits_finder).to receive(:new_tag).and_return("v1.4.0")
   end
 
@@ -188,6 +187,7 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
               source: nil,
               credentials: credentials,
               dependency: dependency,
+              commits_finder: dummy_commits_finder,
               suggested_changelog_url: suggested_changelog_url
             )
           end
@@ -229,6 +229,7 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
                   source: source,
                   credentials: credentials,
                   dependency: dependency,
+                  commits_finder: dummy_commits_finder,
                   suggested_changelog_url: suggested_changelog_url
                 )
               end
@@ -309,26 +310,6 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
                 "https://github.com/gocardless/business/blob/v1.4.0/" \
                 "CHANGELOG.md"
               )
-          end
-
-          context "with the commits finder of the metadata finder" do
-            subject(:finder) do
-              described_class.new(
-                source: source,
-                credentials: credentials,
-                dependency: dependency,
-                commits_finder: given_commits_finder
-              )
-            end
-
-            let(:given_commits_finder) do
-              instance_double(Dependabot::MetadataFinders::Base::CommitsFinder, new_tag: "v1.4.0")
-            end
-
-            it "uses its tag and makes no other commits finder" do
-              expect(changelog_url).to eq("https://github.com/gocardless/business/blob/v1.4.0/CHANGELOG.md")
-              expect(Dependabot::MetadataFinders::Base::CommitsFinder).not_to have_received(:new)
-            end
           end
         end
       end
@@ -1071,6 +1052,7 @@ RSpec.describe Dependabot::MetadataFinders::Base::ChangelogFinder do
             source: nil,
             credentials: credentials,
             dependency: dependency,
+            commits_finder: dummy_commits_finder,
             suggested_changelog_url: suggested_changelog_url
           )
         end

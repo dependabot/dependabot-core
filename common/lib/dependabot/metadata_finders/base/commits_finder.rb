@@ -41,7 +41,7 @@ module Dependabot
           @dependency = dependency
           @credentials = credentials
           @commits = T.let(nil, T.nilable(T::Array[T::Hash[Symbol, String]]))
-          @tags = T.let({}, T::Hash[Symbol, T.nilable(String)])
+          @resolved_tags = T.let({}, T::Hash[Symbol, T.nilable(String)])
         end
 
         sig { returns(T.nilable(String)) }
@@ -64,7 +64,7 @@ module Dependabot
 
         sig { returns(T::Array[T::Hash[Symbol, String]]) }
         def commits
-          # A read error gives [], so an empty list is not kept, and the next call reads again.
+          # A rescued read error gives [], so an empty list is not used again, and the next call reads again.
           cached = @commits
           return cached if cached&.any?
 
@@ -73,7 +73,7 @@ module Dependabot
 
         sig { returns(T.nilable(String)) }
         def new_tag
-          @tags.fetch(:new) { @tags[:new] = find_new_tag }
+          @resolved_tags.fetch(:new) { @resolved_tags[:new] = find_new_tag }
         end
 
         private
@@ -110,7 +110,7 @@ module Dependabot
 
         sig { returns(T.nilable(String)) }
         def previous_tag
-          @tags.fetch(:previous) { @tags[:previous] = find_previous_tag }
+          @resolved_tags.fetch(:previous) { @resolved_tags[:previous] = find_previous_tag }
         end
 
         # rubocop:disable Metrics/PerceivedComplexity

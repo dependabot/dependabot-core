@@ -112,6 +112,8 @@ module Dependabot
         nil
       end
 
+      # The changelog and the commits use one commits finder, so the tags are read once.
+      # If that read fails, both use the empty tag list.
       sig { returns(ChangelogFinder) }
       def changelog_finder
         @changelog_finder ||= T.let(
@@ -119,8 +121,8 @@ module Dependabot
             dependency: dependency,
             source: content_source,
             credentials: credentials,
-            suggested_changelog_url: suggested_changelog_url,
-            commits_finder: commits_finder
+            commits_finder: commits_finder,
+            suggested_changelog_url: suggested_changelog_url
           ),
           T.nilable(ChangelogFinder)
         )
