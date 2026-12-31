@@ -241,6 +241,9 @@ module Dependabot
 
       sig { override.returns(T.nilable(PyprojectDocument::ProjectMetadata)) }
       def library_details
+        # A project that uv will not package is an application.
+        return if pyproject_document.uv_package_disabled?
+
         @library_details ||= T.let(
           pyproject_document.project_metadata || pyproject_document.build_system_metadata,
           T.nilable(PyprojectDocument::ProjectMetadata)
