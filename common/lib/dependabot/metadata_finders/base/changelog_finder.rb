@@ -52,7 +52,8 @@ module Dependabot
             source: T.nilable(Dependabot::Source),
             dependency: Dependabot::Dependency,
             credentials: T::Array[Dependabot::Credential],
-            suggested_changelog_url: T.nilable(String)
+            suggested_changelog_url: T.nilable(String),
+            commits_finder: T.nilable(CommitsFinder)
           )
             .void
         end
@@ -60,11 +61,17 @@ module Dependabot
           source:,
           dependency:,
           credentials:,
-          suggested_changelog_url: nil
+          suggested_changelog_url: nil,
+          commits_finder: nil
         )
           @source = source
           @dependency = dependency
           @credentials = credentials
+          # The metadata finder gives its commits finder, so the tags of the dependency are read once.
+          @commits_finder = T.let(
+            commits_finder || CommitsFinder.new(dependency: dependency, source: source, credentials: credentials),
+            CommitsFinder
+          )
           @suggested_changelog_url = suggested_changelog_url
           # strip fragment from URL, if present
           @suggested_changelog_url = @suggested_changelog_url&.split("#")&.first
@@ -220,15 +227,7 @@ module Dependabot
 
         sig { returns(T.nilable(String)) }
         def tag_for_new_version
-          @tag_for_new_version ||=
-            T.let(
-              CommitsFinder.new(
-                dependency: dependency,
-                source: source,
-                credentials: credentials
-              ).new_tag,
-              T.nilable(String)
-            )
+          @commits_finder.new_tag
         end
 
         sig { returns(T.nilable(String)) }

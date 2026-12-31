@@ -148,6 +148,25 @@ RSpec.describe Dependabot::MetadataFinders::Base do
     end
   end
 
+  describe "the commits finder" do
+    let(:dummy_commits_finder) do
+      instance_double(Dependabot::MetadataFinders::Base::CommitsFinder, commits_url: "https://example.com/commits")
+    end
+
+    it "is shared with the changelog finder, so the tags are read once" do
+      allow(Dependabot::MetadataFinders::Base::CommitsFinder).to receive(:new).and_return(dummy_commits_finder)
+      allow(Dependabot::MetadataFinders::Base::ChangelogFinder).to receive(:new)
+        .and_return(instance_double(Dependabot::MetadataFinders::Base::ChangelogFinder, changelog_url: nil))
+
+      finder.commits_url
+      finder.changelog_url
+
+      expect(Dependabot::MetadataFinders::Base::CommitsFinder).to have_received(:new).once
+      expect(Dependabot::MetadataFinders::Base::ChangelogFinder)
+        .to have_received(:new).with(hash_including(commits_finder: dummy_commits_finder))
+    end
+  end
+
   describe "#changelog_url" do
     subject { finder.changelog_url }
 
@@ -162,7 +181,8 @@ RSpec.describe Dependabot::MetadataFinders::Base do
           credentials: credentials,
           source: source,
           dependency: dependency,
-          suggested_changelog_url: nil
+          suggested_changelog_url: nil,
+          commits_finder: an_instance_of(Dependabot::MetadataFinders::Base::CommitsFinder)
         ).once.and_return(dummy_changelog_finder)
       expect(dummy_changelog_finder)
         .to receive(:changelog_url).twice
@@ -186,7 +206,8 @@ RSpec.describe Dependabot::MetadataFinders::Base do
           credentials: credentials,
           source: source,
           dependency: dependency,
-          suggested_changelog_url: nil
+          suggested_changelog_url: nil,
+          commits_finder: an_instance_of(Dependabot::MetadataFinders::Base::CommitsFinder)
         ).once.and_return(dummy_changelog_finder)
       expect(dummy_changelog_finder)
         .to receive(:changelog_text).twice
@@ -210,7 +231,8 @@ RSpec.describe Dependabot::MetadataFinders::Base do
           credentials: credentials,
           source: source,
           dependency: dependency,
-          suggested_changelog_url: nil
+          suggested_changelog_url: nil,
+          commits_finder: an_instance_of(Dependabot::MetadataFinders::Base::CommitsFinder)
         ).once.and_return(dummy_changelog_finder)
       expect(dummy_changelog_finder)
         .to receive(:upgrade_guide_url).twice
@@ -234,7 +256,8 @@ RSpec.describe Dependabot::MetadataFinders::Base do
           credentials: credentials,
           source: source,
           dependency: dependency,
-          suggested_changelog_url: nil
+          suggested_changelog_url: nil,
+          commits_finder: an_instance_of(Dependabot::MetadataFinders::Base::CommitsFinder)
         ).once.and_return(dummy_changelog_finder)
       expect(dummy_changelog_finder)
         .to receive(:upgrade_guide_text).twice

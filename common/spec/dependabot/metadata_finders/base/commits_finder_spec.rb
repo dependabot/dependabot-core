@@ -951,6 +951,15 @@ RSpec.describe Dependabot::MetadataFinders::Base::CommitsFinder do
           )
         end
 
+        it "reads the commits once" do
+          first = builder.commits
+          2.times { builder.commits }
+
+          expect(builder.commits).to equal(first)
+          expect(a_request(:get, "https://api.github.com/repos/gocardless/business/commits?sha=v1.4.0"))
+            .to have_been_made.once
+        end
+
         context "when receiving a 404 response" do
           before do
             response = {
@@ -1117,6 +1126,22 @@ RSpec.describe Dependabot::MetadataFinders::Base::CommitsFinder do
                         "f275e318641f185b8a15a2220e7c189b1769f84c"
             }
           )
+        end
+
+        context "when the first read times out" do
+          before do
+            # The client tries 4 times, so the first `commits` call gets the rescued timeout and the second the answer.
+            stub_request(:get, bitbucket_compare_url)
+              .to_timeout.times(4).then
+              .to_return(status: 200, body: bitbucket_compare, headers: { "Content-Type" => "application/json" })
+          end
+
+          it "reads again after the empty result of the failed read" do
+            expect(builder.commits).to eq([])
+            expect(builder.commits.map { |commit| commit[:sha] }).to contain_exactly(
+              "deae742eacfa985bd20f47a12a8fee6ce2e0447c", "f275e318641f185b8a15a2220e7c189b1769f84c"
+            )
+          end
         end
       end
 
