@@ -1279,6 +1279,20 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
         expect(checker.updated_dependencies(requirements_to_unlock: :none)).to be_empty
         expect(precise_selections).to be_empty
       end
+
+      it "resolves only once per unlock mode when Cargo reports a missing feature" do
+        command = "cargo update -p widget:2.0.119 -vv"
+        error = "package `widget` does not have that feature"
+        allow(Open3).to receive(:capture2e).with(anything, command)
+                                           .and_return([error, instance_double(Process::Status, success?: false)])
+
+        %i(own none).each do |mode|
+          expect(checker.can_update?(requirements_to_unlock: mode)).to be(false)
+          expect(checker.updated_dependencies(requirements_to_unlock: mode)).to be_empty
+        end
+
+        expect(Open3).to have_received(:capture2e).with(anything, command).twice
+      end
     end
 
     context "when another consumer already has the only permitted candidate" do

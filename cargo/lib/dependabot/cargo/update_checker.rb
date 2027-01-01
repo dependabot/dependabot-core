@@ -86,18 +86,18 @@ module Dependabot
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_resolvable_version
         return if path_dependency?
+        return @latest_resolvable_version if defined?(@latest_resolvable_version)
 
         @latest_resolvable_version = T.let(
-          @latest_resolvable_version ||
-            if git_dependency?
-              latest_resolvable_version_for_git_dependency
-            elsif git_subdependency?
-              # TODO: Dependabot can't update git sub-dependencies yet, because
-              # they can't be passed to GitCommitChecker.
-              nil
-            else
-              fetch_latest_resolvable_version(unlock_requirement: true)
-            end,
+          if git_dependency?
+            latest_resolvable_version_for_git_dependency
+          elsif git_subdependency?
+            # TODO: Dependabot can't update git sub-dependencies yet, because
+            # they can't be passed to GitCommitChecker.
+            nil
+          else
+            fetch_latest_resolvable_version(unlock_requirement: true)
+          end,
           T.nilable(T.any(String, Gem::Version))
         )
       end
@@ -125,14 +125,14 @@ module Dependabot
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_resolvable_version_with_no_unlock
         return if path_dependency?
+        return @latest_resolvable_version_with_no_unlock if defined?(@latest_resolvable_version_with_no_unlock)
 
         @latest_resolvable_version_with_no_unlock = T.let(
-          @latest_resolvable_version_with_no_unlock ||
-            if git_dependency?
-              latest_resolvable_commit_with_unchanged_git_source
-            else
-              fetch_latest_resolvable_version(unlock_requirement: false)
-            end,
+          if git_dependency?
+            latest_resolvable_commit_with_unchanged_git_source
+          else
+            fetch_latest_resolvable_version(unlock_requirement: false)
+          end,
           T.nilable(T.any(String, Gem::Version))
         )
       end
