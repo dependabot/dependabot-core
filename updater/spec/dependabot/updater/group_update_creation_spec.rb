@@ -490,6 +490,63 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
+  describe "#compile_all_dependency_changes_for final validation" do
+    let(:file_updater) { Class.new(Dependabot::FileUpdaters::Base) }
+    let(:dependencies) do
+      %w(dep1 dep2).map do |name|
+        Dependabot::Dependency.new(name: name, version: "1.0.0", requirements: [], package_manager: "bundler")
+      end
+    end
+    let(:group_dependencies) { dependencies }
+    let(:updates) do
+      dependencies.map do |dependency|
+        Dependabot::Dependency.new(
+          name: dependency.name,
+          previous_version: dependency.version,
+          version: "1.0.1",
+          requirements: [],
+          previous_requirements: [],
+          package_manager: "bundler"
+        )
+      end
+    end
+    let(:original_file) { Dependabot::DependencyFile.new(name: "Gemfile.lock", content: "original") }
+    let(:final_file) { Dependabot::DependencyFile.new(name: "Gemfile.lock", content: "final") }
+
+    before do
+      allow(Dependabot::FileUpdaters).to receive(:for_package_manager).with("bundler").and_return(file_updater)
+      allow(test_instance).to receive(:compile_updates_for).and_return([updates.first], [updates.last])
+      intermediate = Dependabot::DependencyFile.new(name: "Gemfile.lock", content: "intermediate")
+      changes = updates.zip([intermediate, final_file]).map do |update, file|
+        Dependabot::DependencyChange.new(job: job, updated_dependencies: [update], updated_dependency_files: [file])
+      end
+      allow(test_instance).to receive(:create_change_for).and_return(*changes)
+    end
+
+    it "accepts grouped updates by default" do
+      change = test_instance.compile_all_dependency_changes_for(group, dependency_files: [original_file])
+
+      expect(change.updated_dependencies).to eq(updates)
+      expect(change.updated_dependency_files).to eq([final_file])
+    end
+
+    it "reports the unapplied update and rejects the entire group" do
+      allow(file_updater).to receive(:find_unapplied_group_update).with(
+        updated_dependencies: updates,
+        original_files: [original_file],
+        updated_files: [final_file]
+      ).and_return(updates.last)
+      expect(error_handler).to receive(:handle_dependency_error).with(
+        error: an_instance_of(Dependabot::DependencyFileNotResolvable),
+        dependency: updates.last,
+        dependency_group: group
+      )
+
+      expect(test_instance.compile_all_dependency_changes_for(group, dependency_files: [original_file])).to be_nil
+      expect(file_updater).to have_received(:find_unapplied_group_update).once
+    end
+  end
+
   describe "compile_all_dependency_changes_for" do
     let(:group_notices) { [] }
 
@@ -514,7 +571,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         )
       )
       allow(Dependabot::DependencyChange).to receive(:new).and_return(
-        instance_double(Dependabot::DependencyChange, all_have_previous_version?: true)
+        instance_double(Dependabot::DependencyChange, all_have_previous_version?: true, updated_dependencies: [])
       )
     end
 
@@ -578,9 +635,6 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       let(:group_notices) { [notice] }
 
       it "passes the notices to the grouped dependency change" do
-        allow(Dependabot::DependencyChange).to receive(:new)
-          .and_return(instance_double(Dependabot::DependencyChange, all_have_previous_version?: true))
-
         test_instance.compile_all_dependency_changes_for(group)
 
         expect(Dependabot::DependencyChange).to have_received(:new)
@@ -749,7 +803,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         )
       )
       allow(Dependabot::DependencyChange).to receive(:new).and_return(
-        instance_double(Dependabot::DependencyChange, all_have_previous_version?: true)
+        instance_double(Dependabot::DependencyChange, all_have_previous_version?: true, updated_dependencies: [])
       )
       allow(Dependabot::Workspace).to receive(:setup)
       allow(Dependabot::Workspace).to receive(:cleanup!)
