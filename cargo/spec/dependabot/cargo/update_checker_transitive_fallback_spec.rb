@@ -201,14 +201,69 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
       )
     end
 
+    # Cover the possible combinations of eligible maximum and fallback
+    # update types for stable, 0.y.z and 0.0.z releases.
     context "when grouping verified fallbacks" do
       let(:rules) do
         job = instance_double(Dependabot::Job, package_manager: "cargo")
         Dependabot::Updater::SemverGroupingRules.new(job: job)
       end
+      let(:group) { Dependabot::DependencyGroup.new(name: "patches", rules: { "update-types" => ["patch"] }) }
+
+      # Exercise all eight combinations of permitted update types,
+      # including groups accepting every type or none.
+      let(:update_type_combinations) do
+        types = %w(major minor patch)
+        (0..types.size).flat_map { |size| types.combination(size).to_a }
+      end
+
+      def expect_optimized_fallback_grouping(locked:, fallback:, ignored:, eligible_maximum:)
+        # The parent caps Cargo's selection at the ignored release, even if a higher release exists.
+        lock_widget(locked, requirement: ">= #{locked}, <= #{ignored}")
+        [fallback, ignored, eligible_maximum].uniq.each { |version| publish_crate("widget", version) }
+
+        # Resolve unconditionally with Cargo to establish the expected
+        # group membership independently of the grouping optimization.
+        reference = fresh_checker(ignored:)
+        expect(reference.latest_version.to_s).to eq(eligible_maximum)
+        update = reference.updated_dependencies(requirements_to_unlock: :own).fetch(0)
+        expect(update.version).to eq(fallback)
+        expect(precise_selections).to eq([fallback])
+
+        resolved_type = Dependabot::Cargo::Version.update_type(locked, update.version)
+        maximum_type = Dependabot::Cargo::Version.update_type(locked, eligible_maximum)
+
+        # A patch maximum permits only patches; a stable 0.0.x permits only breaking upgrades.
+        update_type_is_fixed = maximum_type == "patch" || locked.match?(/\A0\.0\.\d+\z/)
+
+        update_type_combinations.each do |accepted|
+          expect_group_membership(accepted, resolved_type, ignored, update_type_is_fixed:)
+        end
+      end
+
+      def expect_group_membership(accepted, resolved_type, ignored, update_type_is_fixed:)
+        group = Dependabot::DependencyGroup.new(name: "test", rules: { "update-types" => accepted })
+        # A fresh checker cannot reuse the reference resolution or another group's result.
+        commands_before = cargo_commands.size
+        allowed = rules.allow_grouping?(group, dependency, fresh_checker(ignored:)) { :own }
+        expect(allowed).to eq(accepted.include?(resolved_type)), "group: #{accepted}, resolved type: #{resolved_type}"
+
+        return unless update_type_is_fixed || accepted.empty? || accepted == %w(major minor patch)
+
+        expect(cargo_commands.size).to eq(commands_before)
+      end
+
+      it "rejects a minor update without running Cargo when only an older release is ignored" do
+        lock_widget("2.0.119", requirement: "^2")
+        publish_crate("widget", "2.0.118")
+        publish_crate("widget", "2.1.0")
+
+        allowed = rules.allow_grouping?(group, dependency, fresh_checker(ignored: "2.0.118")) { :own }
+        expect(allowed).to be(false)
+        expect(cargo_commands).to be_empty
+      end
 
       context "with cooldown but no ignores" do
-        let(:group) { Dependabot::DependencyGroup.new(name: "patches", rules: { "update-types" => ["patch"] }) }
         let(:cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 3) }
         let(:checker) { fresh_checker(update_cooldown: cooldown) }
 
@@ -237,6 +292,72 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
           expect(rules.allow_grouping?(group, dependency, checker) { :own }).to be(true)
           expect(precise_selections).to eq(["2.0.120"])
         end
+      end
+
+      it "matches a stable patch maximum" do
+        expect_optimized_fallback_grouping(
+          locked: "1.0.0", fallback: "1.0.1", ignored: "1.0.2", eligible_maximum: "1.0.1"
+        )
+      end
+
+      it "matches a stable minor maximum with a patch fallback" do
+        expect_optimized_fallback_grouping(
+          locked: "1.0.0", fallback: "1.0.1", ignored: "1.0.2", eligible_maximum: "1.1.0"
+        )
+      end
+
+      it "matches a stable minor maximum with a minor fallback" do
+        expect_optimized_fallback_grouping(
+          locked: "1.0.0", fallback: "1.1.0", ignored: "1.1.1", eligible_maximum: "1.1.0"
+        )
+      end
+
+      it "matches a stable major maximum with a patch fallback" do
+        expect_optimized_fallback_grouping(
+          locked: "1.0.0", fallback: "1.0.1", ignored: "1.0.2", eligible_maximum: "2.0.0"
+        )
+      end
+
+      it "matches a stable major maximum with a minor fallback" do
+        expect_optimized_fallback_grouping(
+          locked: "1.0.0", fallback: "1.1.0", ignored: "1.1.1", eligible_maximum: "2.0.0"
+        )
+      end
+
+      it "matches a stable major maximum with a major fallback" do
+        expect_optimized_fallback_grouping(
+          locked: "1.0.0", fallback: "2.0.0", ignored: "2.0.1", eligible_maximum: "2.0.0"
+        )
+      end
+
+      it "matches a pre-1.0 patch maximum" do
+        expect_optimized_fallback_grouping(
+          locked: "0.2.0", fallback: "0.2.1", ignored: "0.2.2", eligible_maximum: "0.2.1"
+        )
+      end
+
+      it "matches a pre-1.0 major maximum with a patch fallback" do
+        expect_optimized_fallback_grouping(
+          locked: "0.2.0", fallback: "0.2.1", ignored: "0.2.2", eligible_maximum: "0.3.0"
+        )
+      end
+
+      it "matches a pre-1.0 major maximum with a major fallback" do
+        expect_optimized_fallback_grouping(
+          locked: "0.2.0", fallback: "0.3.0", ignored: "0.3.1", eligible_maximum: "0.3.0"
+        )
+      end
+
+      it "matches a breaking 0.0.x update" do
+        expect_optimized_fallback_grouping(
+          locked: "0.0.1", fallback: "0.0.2", ignored: "0.0.3", eligible_maximum: "0.0.2"
+        )
+      end
+
+      it "matches a 0.0.x prerelease with a stable patch fallback" do
+        expect_optimized_fallback_grouping(
+          locked: "0.0.1-rc.1", fallback: "0.0.1", ignored: "0.0.2", eligible_maximum: "0.0.3"
+        )
       end
     end
   end

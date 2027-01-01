@@ -161,4 +161,16 @@ RSpec.describe Dependabot::Cargo::Requirement do
       it { is_expected.to eq(Gem::Requirement.new("> 1.5.1", "< 2.0.0")) }
     end
   end
+
+  describe "#may_match_upgrade?" do
+    let(:locked_version) { Dependabot::Cargo::Version.new("2.0.119") }
+
+    it "rules out a range ending at the locked version" do
+      expect(described_class.new(">= 2.0.0, <= 2.0.119").may_match_upgrade?(locked_version)).to be(false)
+    end
+
+    it "allows a range that also matches versions above the locked version" do
+      expect(described_class.new(">= 2.0.0, < 2.1.0").may_match_upgrade?(locked_version)).to be(true)
+    end
+  end
 end
