@@ -8,6 +8,7 @@ require "dependabot/cargo/file_updater"
 require "dependabot/cargo/file_updater/manifest_updater"
 require "dependabot/cargo/file_parser"
 require "dependabot/cargo/helpers"
+require "dependabot/cargo/lockfile_transition"
 require "dependabot/shared_helpers"
 module Dependabot
   module Cargo
@@ -40,6 +41,7 @@ module Dependabot
           @manifest_files = T.let(nil, T.nilable(T::Array[Dependabot::DependencyFile]))
           @path_dependency_files = T.let(nil, T.nilable(T::Array[Dependabot::DependencyFile]))
           @lockfile = T.let(nil, T.nilable(Dependabot::DependencyFile))
+          @original_lockfile_packages = T.let(nil, T.nilable(T::Array[LockfileTransition::Package]))
           @toolchain = T.let(nil, T.nilable(Dependabot::DependencyFile))
           @config_files = T.let(nil, T.nilable(T::Array[Dependabot::DependencyFile]))
         end
@@ -83,6 +85,11 @@ module Dependabot
             # so without doing an install (so it's fast).
             dependencies.each do |dependency_to_update|
               @current_dependency = dependency_to_update
+              if verified_fallback?
+                apply_verified_fallback
+                next
+              end
+
               next if previous_line_already_replaced?
 
               lockfile_before = File.read("Cargo.lock")
@@ -91,6 +98,58 @@ module Dependabot
               force_precise_update if precise_update_needed?(lockfile_before)
             end
           end
+        end
+
+        sig { returns(T::Boolean) }
+        def verified_fallback?
+          dependency.metadata[:cargo_precise_fallback] == true
+        end
+
+        # Unlike the best-effort retry below, a verified fallback must never run a plain update first:
+        # Cargo could remove the old line by selecting a release the user excluded.
+        sig { void }
+        def apply_verified_fallback
+          source = T.must(dependency.metadata_string(:cargo_package_source))
+          current_lockfile = File.read("Cargo.lock")
+          current_packages = parse_packages_if_lockfile_changed(current_lockfile)
+          if current_packages
+            # Only an earlier update can have consumed the verified package specification.
+            # Final validation still checks that the intended consumer moved to the fallback.
+            return unless original_package_still_locked?(current_packages, source)
+            return if fallback_consumers(current_packages).any?
+          end
+
+          spec = "#{source}##{dependency.name}@#{dependency.previous_version}"
+          run_package_update(spec, precise_version: T.must(dependency.version))
+        end
+
+        sig { params(packages: T::Array[LockfileTransition::Package], source: String).returns(T::Boolean) }
+        def original_package_still_locked?(packages, source)
+          name = dependency.name
+          version = dependency.previous_version
+          packages.any? do |package|
+            package["name"] == name && package["version"] == version && package["source"] == source
+          end
+        end
+
+        sig { params(content: String).returns(T.nilable(T::Array[LockfileTransition::Package])) }
+        def parse_packages_if_lockfile_changed(content)
+          LockfileTransition.parse_packages(content) unless content == lockfile.content
+        end
+
+        # Return only consumers that switched from the locked version to the fallback.
+        # Other consumers may already have used the fallback before this update.
+        sig do
+          params(updated_packages: T::Array[LockfileTransition::Package])
+            .returns(T::Set[LockfileTransition::PackageIdentity])
+        end
+        def fallback_consumers(updated_packages)
+          @original_lockfile_packages ||= LockfileTransition.parse_packages(T.must(lockfile.content))
+          LockfileTransition.for_fallback(dependency).consumers_matching_transition(
+            before_packages: @original_lockfile_packages,
+            after_packages: updated_packages,
+            consumer_updates: dependencies
+          )
         end
 
         # The `--precise` retry is a best-effort recovery, not a hard gate. If
@@ -157,16 +216,37 @@ module Dependabot
           package_version_count(File.read("Cargo.lock"), dependency, previous_version).zero?
         end
 
+        # A later Cargo update can undo an earlier one, so validate every
+        # requested update against the final lockfile.
         sig { params(updated_lockfile: String).returns(String) }
         def validate_updates(updated_lockfile)
+          final_packages = T.let(nil, T.nilable(T::Array[LockfileTransition::Package]))
           dependencies.each do |updated_dependency|
             @current_dependency = updated_dependency
-            validate_dependency_update(updated_lockfile)
+            unless verified_fallback?
+              validate_dependency_update(updated_lockfile)
+              next
+            end
+
+            final_packages ||= parse_packages_if_lockfile_changed(updated_lockfile)
+            consumers = fallback_consumers(final_packages) if final_packages
+            if consumers&.any?
+              # Preserve the consumers that switched versions so final group validation
+              # can detect whether a later update undoes the fallback.
+              dependency.metadata[:cargo_fallback_consumers] = consumers
+              next
+            end
+
+            raise Dependabot::DependencyFileNotResolvable,
+                  "Cargo did not update #{dependency.name} from #{dependency.previous_version} to #{dependency.version}"
           end
 
           updated_lockfile
         end
 
+        # For ordinary updates, Cargo may select a different version due to
+        # dependency constraints. Unlike verified fallbacks, an exact match
+        # is not required.
         sig { params(updated_lockfile: String).void }
         def validate_dependency_update(updated_lockfile)
           return if desired_version_present?(updated_lockfile)
@@ -460,7 +540,8 @@ module Dependabot
         sig { params(file: Dependabot::DependencyFile).returns(String) }
         def prepared_manifest_content(file)
           content = updated_manifest_content(file)
-          content = pin_version(content) unless git_dependency?
+          # A transitive fallback is pinned by --precise. A matching manifest key may alias another crate.
+          content = pin_version(content) unless git_dependency? || verified_fallback?
           content = replace_ssh_urls(content)
           content = remove_binary_specifications(content)
           content = remove_default_run_specification(content)
