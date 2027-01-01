@@ -1238,7 +1238,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
-  describe "#compile_updates_for with multiple locked Cargo versions" do
+  describe "#compile_updates_for with locked Cargo versions" do
     let(:dependency) do
       Dependabot::Dependency.new(
         name: "getrandom",
@@ -1319,6 +1319,49 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     it "classifies the actionable locked line instead of the collapsed dependency" do
       expect(test_instance.compile_updates_for(dependency, dependency_files, group))
         .to eq([updated_dependency])
+    end
+
+    context "with a single transitive Cargo version" do
+      let(:locked_version) { "2.0.119" }
+      let(:fallback_version) { "2.0.120" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "getrandom", version: locked_version, requirements: [], package_manager: "cargo"
+        )
+      end
+      let(:updated_dependency) do
+        Dependabot::Dependency.new(
+          name: dependency.name,
+          version: fallback_version,
+          previous_version: dependency.version,
+          requirements: [],
+          previous_requirements: [],
+          package_manager: "cargo",
+          metadata: { cargo_precise_fallback: true }
+        )
+      end
+      let(:minor_group) do
+        Dependabot::DependencyGroup.new(name: "minor-updates", rules: { "update-types" => ["minor"] })
+      end
+
+      before do
+        allow(job).to receive(:security_updates_only?).and_return(false)
+        allow(checker).to receive_messages(latest_version: "2.2.0", ignored_versions: ["= 2.1.0"], vulnerable?: false)
+      end
+
+      it "groups a verified patch fallback by its actual version rather than the registry maximum" do
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([updated_dependency])
+        expect(test_instance.compile_updates_for(dependency, dependency_files, minor_group)).to be_empty
+      end
+
+      it "keeps the registry classification for an ordinary update" do
+        updated_dependency.metadata.delete(:cargo_precise_fallback)
+        major_group = Dependabot::DependencyGroup.new(name: "major-updates", rules: { "update-types" => ["major"] })
+
+        expect(test_instance.compile_updates_for(dependency, dependency_files, major_group)).to be_empty
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to be_empty
+        expect(test_instance.compile_updates_for(dependency, dependency_files, minor_group)).to eq([updated_dependency])
+      end
     end
   end
 

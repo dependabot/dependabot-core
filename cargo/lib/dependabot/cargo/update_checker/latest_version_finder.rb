@@ -35,6 +35,14 @@ module Dependabot
         end
         def latest_version(language_version: nil)
           @latest_version ||= fetch_latest_version(language_version: language_version)
+
+          # Grouping reads this after preflight. Refresh it even on a cache hit
+          # because another checker can apply a different cooldown to the same dependency.
+          unless dependency.top_level?
+            dependency.metadata[:cargo_upgrades_excluded_by_cooldown] = any_upgrades_excluded_by_cooldown?
+          end
+
+          @latest_version
         end
 
         sig do
@@ -121,6 +129,18 @@ module Dependabot
         end
 
         private
+
+        sig { returns(T::Boolean) }
+        def any_upgrades_excluded_by_cooldown?
+          cooling_releases = @cooling_releases
+          return false unless cooling_releases
+
+          locked_version = dependency.numeric_version
+          # Without a comparable locked version, we cannot rule out a fallback.
+          return true unless locked_version
+
+          cooling_releases.any? { |release| release.version > locked_version }
+        end
 
         # Cargo.lock still identifies crates.io when [source.crates-io] redirects it
         # to another location directly or through replace-with.

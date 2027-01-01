@@ -3,10 +3,15 @@
 
 require "spec_helper"
 
+# The Cargo image includes the updater, but its grouping rules are not on the gem's load path.
+$LOAD_PATH << File.expand_path("../dependabot-updater/lib", common_dir)
+
 require "dependabot/cargo/update_checker"
 require "dependabot/cargo/file_parser"
 require "dependabot/cargo/file_updater"
 require "dependabot/dependency_file"
+require "dependabot/job"
+require "dependabot/updater/semver_grouping_rules"
 require_relative "../../support/crates_index"
 
 RSpec.describe Dependabot::Cargo::UpdateChecker do
@@ -194,6 +199,45 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
         hash_including("version" => "1.0.1", "source" => "registry+https://github.com/rust-lang/crates.io-index"),
         hash_including("version" => "1.5.0", "source" => "sparse+https://registry.example.com/index/")
       )
+    end
+
+    context "when grouping verified fallbacks" do
+      let(:rules) do
+        job = instance_double(Dependabot::Job, package_manager: "cargo")
+        Dependabot::Updater::SemverGroupingRules.new(job: job)
+      end
+
+      context "with cooldown but no ignores" do
+        let(:group) { Dependabot::DependencyGroup.new(name: "patches", rules: { "update-types" => ["patch"] }) }
+        let(:cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 3) }
+        let(:checker) { fresh_checker(update_cooldown: cooldown) }
+
+        it "rejects a minor update without running Cargo when only an older release is cooling down" do
+          lock_widget("2.0.119", requirement: "^2")
+          publish_crate("widget", "2.0.118", pubtime: Time.now.utc.iso8601)
+          publish_crate("widget", "2.1.0")
+
+          allowed = rules.allow_grouping?(group, dependency, checker) { raise "Unexpected unlock calculation" }
+          expect(allowed).to be(false)
+          expect(cargo_commands).to be_empty
+          expect(a_request(:get, CratesIndex.url("widget"))).to have_been_made.once
+        end
+
+        it "groups a patch fallback when a compatible minor release is cooling down" do
+          lock_widget("2.0.119", requirement: "<= 2.1.0")
+          publish_crate("widget", "2.0.120")
+          publish_crate("widget", "2.1.0", pubtime: Time.now.utc.iso8601)
+          publish_crate("widget", "2.2.0")
+
+          # Two checkers can share the same dependency but apply different cooldowns.
+          expect(checker.latest_version.to_s).to eq("2.2.0")
+          expect(rules.allow_grouping?(group, dependency, fresh_checker) { :own }).to be(false)
+          expect(cargo_commands).to be_empty
+
+          expect(rules.allow_grouping?(group, dependency, checker) { :own }).to be(true)
+          expect(precise_selections).to eq(["2.0.120"])
+        end
+      end
     end
   end
 end

@@ -91,14 +91,33 @@ module Dependabot
         end
 
         version_class = Dependabot::Utils.version_class_for_package_manager("cargo")
+        current_version = dependency.version.to_s
         latest_version = checker.latest_version
-        return false unless version_class.correct?(dependency.version.to_s) && version_class.correct?(latest_version)
+        return false unless version_class.correct?(current_version) && version_class.correct?(latest_version)
 
-        cargo_update_type_allowed?(
-          group,
-          version_class.new(dependency.version.to_s),
-          version_class.new(latest_version)
-        )
+        cargo_update_type_allowed?(group, version_class.new(current_version), version_class.new(latest_version)) do
+          cargo_fallback_version(checker, requirements_to_unlock)
+        end
+      end
+
+      # Return the verified fallback version, or nil if grouping should
+      # continue using the latest eligible version.
+      sig do
+        params(
+          checker: Dependabot::UpdateCheckers::Base,
+          requirements_to_unlock: T.proc.returns(Symbol)
+        ).returns(T.nilable(String))
+      end
+      def cargo_fallback_version(checker, requirements_to_unlock)
+        return if checker.dependency.top_level? || checker.vulnerable?
+        return unless checker.ignored_versions.any? ||
+                      checker.dependency.metadata_boolean(:cargo_upgrades_excluded_by_cooldown)
+
+        requirements = requirements_to_unlock.call
+        return if requirements == :update_not_possible
+
+        update = checker.updated_dependencies(requirements_to_unlock: requirements).first
+        update.version if update && update.metadata[:cargo_precise_fallback] == true
       end
 
       sig do
@@ -141,13 +160,26 @@ module Dependabot
         }
       end
 
-      sig { params(group: Dependabot::DependencyGroup, version: Gem::Version, latest_version: Gem::Version).returns(T::Boolean) }
-      def cargo_update_type_allowed?(group, version, latest_version)
+      # A verified fallback may have a different update type from the latest eligible version.
+      sig do
+        params(
+          group: Dependabot::DependencyGroup,
+          version: Gem::Version,
+          latest_version: Gem::Version,
+          fallback_version_resolver: T.nilable(T.proc.returns(T.nilable(String)))
+        ).returns(T::Boolean)
+      end
+      def cargo_update_type_allowed?(group, version, latest_version, &fallback_version_resolver)
         return true unless Dependabot::Cargo::Version.respond_to?(:update_type)
 
         actual_update_type = Dependabot::Cargo::Version.update_type(version.to_s, latest_version.to_s)
         group_update_types = group.update_types
         return true unless group_update_types
+
+        if fallback_version_resolver
+          target = yield
+          actual_update_type = Dependabot::Cargo::Version.update_type(version.to_s, target) if target
+        end
 
         group_update_types.include?(actual_update_type)
       end
