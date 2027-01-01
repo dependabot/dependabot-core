@@ -45,6 +45,16 @@ module Dependabot
           @lowest_security_fix_version ||= fetch_lowest_security_fix_version(language_version: language_version)
         end
 
+        # Compare Cargo's selected release with the cooldown for this locked version, not with the
+        # latest permitted version: a newer release may be permitted but outside Cargo's constraints.
+        sig { params(locked_source: String, selected_version: Gem::Version).returns(T::Boolean) }
+        def cooling_down?(locked_source:, selected_version:)
+          return false unless cooldown_options && can_use_crates_io_metadata?(locked_source)
+
+          release = available_versions&.find { |entry| entry.version.to_s == selected_version.to_s }
+          !release.nil? && in_cooldown_period?(release)
+        end
+
         # Returns eligible versions between the locked version and Cargo's excluded selection, newest first.
         # If the locked source cannot be matched to the release metadata, returns no candidates.
         # Cargo still needs to verify any candidates.
@@ -65,6 +75,35 @@ module Dependabot
         end
 
         protected
+
+        # Only transitive fallback selection can reuse the releases filtered
+        # during preflight, and only with the same filtering criteria.
+        sig do
+          override.params(
+            language_version: T.nilable(T.any(String, Dependabot::Version)),
+            enforce_requirements: T::Boolean
+          ).returns(T.nilable(T::Array[Dependabot::Package::PackageRelease]))
+        end
+        def releases_eligible_for_latest_selection(language_version: nil, enforce_requirements: false)
+          return super if language_version || enforce_requirements || dependency.top_level?
+
+          @releases_eligible_for_latest_selection ||= T.let(
+            super, T.nilable(T::Array[Dependabot::Package::PackageRelease])
+          )
+        end
+
+        # Cargo's selection can age out of cooldown during resolution. Remember which
+        # releases were excluded by cooldown specifically, not by another filter.
+        sig { override.params(release: Dependabot::Package::PackageRelease).returns(T::Boolean) }
+        def in_cooldown_period?(release)
+          return super if dependency.top_level?
+          return true if @cooling_releases&.include?(release)
+          return false unless super
+
+          @cooling_releases ||= T.let(Set.new, T.nilable(T::Set[Dependabot::Package::PackageRelease]))
+          @cooling_releases.add(release)
+          true
+        end
 
         sig { override.returns(T::Boolean) }
         def wants_prerelease?

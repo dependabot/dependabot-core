@@ -5,6 +5,7 @@ require "spec_helper"
 
 require "dependabot/cargo/update_checker"
 require "dependabot/cargo/file_parser"
+require "dependabot/cargo/file_updater"
 require "dependabot/dependency_file"
 require "dependabot/dependency"
 require "dependabot/requirements_update_strategy"
@@ -869,7 +870,8 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
       allow(Dependabot::Cargo::UpdateChecker::VersionResolver).to receive(:new) do |dependency:, **|
         instance_double(
           Dependabot::Cargo::UpdateChecker::VersionResolver,
-          latest_resolvable_version: Dependabot::Cargo::Version.new(resolved.fetch(dependency.version))
+          latest_resolvable_version: Dependabot::Cargo::Version.new(resolved.fetch(dependency.version)),
+          locked_registry_source: nil
         )
       end
     end
@@ -976,6 +978,351 @@ RSpec.describe Dependabot::Cargo::UpdateChecker do
           expect(checker.latest_version.to_s).to eq("0.4.4")
           expect(Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(dependency)).to be(false)
         end
+      end
+    end
+  end
+
+  describe "transitive fallback updates" do
+    let(:dependency_name) { "widget" }
+    let(:dependency) do
+      Dependabot::Cargo::FileParser.new(dependency_files: dependency_files, source: nil)
+                                   .parse.find { |entry| entry.name == dependency_name }
+    end
+    let(:ignored_versions) { ["= 2.1.0"] }
+    let(:raise_on_ignored) { true }
+    let(:versions) { %w(2.0.119 2.0.120 2.0.121 2.1.0 3.0.9) }
+    let(:release_dates) { {} }
+    let(:crates_response) do
+      releases = versions.map do |version|
+        date = release_dates.fetch(version, "2024-01-01T00:00:00Z")
+        { num: version, yanked: false, created_at: date }
+      end
+      { versions: releases }.to_json
+    end
+    let(:locked_source) { "registry+https://github.com/rust-lang/crates.io-index" }
+    let(:git_source) { "git+https://example.com/widget#0123456789abcdef0123456789abcdef01234567" }
+    let(:original_lockfile) do
+      <<~TOML
+        version = 4
+
+        [[package]]
+        name = "consumer"
+        version = "0.1.0"
+        dependencies = ["widget"]
+
+        [[package]]
+        name = "widget"
+        version = "2.0.119"
+        source = "#{locked_source}"
+      TOML
+    end
+    let(:dependency_files) do
+      [super().first, Dependabot::DependencyFile.new(name: "Cargo.lock", content: original_lockfile)]
+    end
+    let(:normal_selections) { { "2.0.119" => "2.1.0" } }
+    let(:precise_selections) { [] }
+    let(:generation_selection) { nil }
+    let(:candidate_failures) { { "2.0.121" => "error: failed to select a version for `widget`." } }
+
+    before do
+      allow(Open3).to receive(:capture2e) do |_, command|
+        locked_version = command[/widget[:@]([\d.]+)/, 1]
+        candidate = command[/--precise ([\d.]+)/, 1]
+        precise_selections << candidate if candidate
+        if (failure = candidate_failures[candidate])
+          [failure, instance_double(Process::Status, success?: false)]
+        else
+          version = if candidate && command.include?(locked_source) && generation_selection
+                      generation_selection
+                    else
+                      candidate || normal_selections.fetch(locked_version)
+                    end
+          lockfile = File.read("Cargo.lock")
+          File.write("Cargo.lock", lockfile.gsub(locked_version, version))
+          ["", instance_double(Process::Status, success?: true)]
+        end
+      end
+    end
+
+    def lockfile_with_second_widget_version(lockfile, source, version: "1.0.0")
+      lockfile.sub('dependencies = ["widget"]', 'dependencies = ["widget 2.0.119"]') + <<~TOML
+
+        [[package]]
+        name = "other-consumer"
+        version = "0.1.0"
+        dependencies = ["widget #{version}"]
+
+        [[package]]
+        name = "widget"
+        version = "#{version}"
+        source = "#{source}"
+      TOML
+    end
+
+    def generate_updated_lockfile_content(updates)
+      file_updater = Dependabot::Cargo::FileUpdater.new(
+        dependencies: updates, dependency_files: dependency_files, credentials: credentials
+      )
+
+      lockfile = file_updater.updated_dependency_files.find { |file| file.name == "Cargo.lock" }
+      content = lockfile&.content
+      raise "File updater did not return Cargo.lock content" unless content
+
+      content
+    end
+
+    def expect_registry_fallback_applied(requirements_to_unlock, expected_probes: %w(2.0.121 2.0.120))
+      updates = checker.updated_dependencies(requirements_to_unlock: requirements_to_unlock)
+
+      expect(updates).to contain_exactly(having_attributes(previous_version: "2.0.119", version: "2.0.120"))
+      expect(precise_selections).to eq(expected_probes)
+      expect(generate_updated_lockfile_content(updates)).to eq(original_lockfile.gsub("2.0.119", "2.0.120"))
+    end
+
+    context "when candidates introduce dependency cycles" do
+      let(:versions) { super() + ["2.0.122"] }
+      let(:candidate_failures) { { "2.0.122" => consumer_cycle, "2.0.121" => indirect_cycle } }
+      let(:consumer_cycle) do
+        <<~ERROR
+          error: cyclic package dependency: package `consumer v0.1.0` depends on itself. Cycle:
+          package `consumer v0.1.0`
+              ... which satisfies dependency `consumer = "^0.1"` (locked to 0.1.0) of package `widget v2.0.122`
+              ... which satisfies dependency `widget = "^2"` of package `consumer v0.1.0`
+        ERROR
+      end
+
+      let(:indirect_cycle) do
+        <<~ERROR
+          error: cyclic package dependency: package `aaaa v1.0.0` depends on itself. Cycle:
+          package `aaaa v1.0.0`
+              ... which satisfies dependency `aaaa = "^1"` of package `bbbb v1.0.0`
+              ... which satisfies dependency `bbbb = "^1"` of package `aaaa v1.0.0`
+        ERROR
+      end
+
+      it "skips both the direct and indirect cycles and writes the next release to the lockfile" do
+        expect_registry_fallback_applied(:none, expected_probes: %w(2.0.122 2.0.121 2.0.120))
+      end
+
+      context "with a Git package of the same name" do
+        let(:original_lockfile) { lockfile_with_second_widget_version(super(), git_source) }
+
+        it "skips the ignored registry release without updating the Git package" do
+          expect_registry_fallback_applied(:none, expected_probes: %w(2.0.122 2.0.121 2.0.120))
+          expect(Open3).not_to have_received(:capture2e).with(anything, /widget[:@]1\.0\.0\b/)
+        end
+      end
+
+      context "when the cyclic candidate is the only permitted upgrade" do
+        let(:ignored_versions) { super() + ["= 2.0.122", "= 2.0.120"] }
+
+        it "preserves the ignored update outcome" do
+          expect { checker.updated_dependencies(requirements_to_unlock: :none) }
+            .to raise_error(Dependabot::AllVersionsIgnored)
+          expect(precise_selections).to eq(["2.0.121"])
+        end
+      end
+
+      context "when a package in the cycle was already present in the normal resolution" do
+        let(:ignored_versions) { super() + ["= 2.0.122"] }
+
+        before do
+          allow(Open3).to receive(:capture2e).with(anything, /widget:2\.0\.119 -vv$/) do
+            resolved = original_lockfile.sub("2.0.119", "2.1.0")
+            File.write("Cargo.lock", resolved + <<~TOML)
+
+              [[package]]
+              name = "bbbb"
+              version = "1.0.0"
+              source = "#{locked_source}"
+            TOML
+            ["", instance_double(Process::Status, success?: true)]
+          end
+        end
+
+        it "skips the candidate that introduces the cycle and writes the next release" do
+          expect_registry_fallback_applied(:none)
+        end
+      end
+    end
+
+    context "when a cooldown expires after the latest eligible version was checked" do
+      let(:versions) { %w(2.0.119 2.0.120 2.0.121 2.1.0) }
+      let(:release_dates) { { "2.0.121" => "2025-01-01T00:00:00Z" } }
+      let(:candidate_failures) { {} }
+      let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7) }
+
+      it "verifies and pins the same eligible patch even if a newer one just became available" do
+        allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 7, 23, 59, 59))
+        expect(checker.latest_version.to_s).to eq("2.0.120")
+
+        allow(Time).to receive(:now).and_return(Time.utc(2025, 1, 8))
+        expect_registry_fallback_applied(:own, expected_probes: ["2.0.120"])
+      end
+    end
+
+    context "when the selected release is cooling down" do
+      let(:ignored_versions) { [] }
+      let(:release_dates) { { "2.1.0" => Time.now.utc.iso8601 } }
+      let(:update_cooldown) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7) }
+
+      it "selects and writes the newest resolvable release outside cooldown" do
+        expect_registry_fallback_applied(:own)
+      end
+
+      context "with a Git package of the same name" do
+        let(:original_lockfile) { lockfile_with_second_widget_version(super(), git_source) }
+
+        it "applies cooldown to the registry line" do
+          expect_registry_fallback_applied(:own)
+        end
+      end
+    end
+
+    context "when the crate is locked on two version lines" do
+      let(:versions) { %w(1.0.0 1.0.1 1.1.0) + super() }
+      let(:original_lockfile) { lockfile_with_second_widget_version(super(), locked_source) }
+      let(:normal_selections) { super().merge("1.0.0" => "1.1.0") }
+      let(:options) do
+        { cargo_ignored_versions_by_locked_version: { "1.0.0" => ignored_versions, "2.0.119" => ["= 2.1.0"] } }
+      end
+      let(:ignored_versions) { ["= 2.0.120"] }
+
+      def expect_both_locked_lines_updated(updates)
+        expect(updates).to contain_exactly(
+          having_attributes(previous_version: "1.0.0", version: "1.1.0"),
+          having_attributes(previous_version: "2.0.119", version: "2.0.120")
+        )
+        expect(precise_selections).to eq(%w(2.0.121 2.0.120))
+        expect(Open3).to have_received(:capture2e).with(anything, /cargo update -p widget:\S+ -vv/).twice
+
+        content = generate_updated_lockfile_content(updates)
+        expect(content).to include('dependencies = ["widget 1.1.0"]', 'dependencies = ["widget 2.0.120"]')
+        expect(content).not_to include("2.1.0")
+        expect(Open3).not_to have_received(:capture2e).with(anything, /widget[:@]1\.0\.0\b.*--precise/)
+      end
+
+      it "selects the fallback without probing or pinning the permitted update on the other line" do
+        updates = checker.updated_dependencies(requirements_to_unlock: :own)
+        expect_both_locked_lines_updated(updates)
+      end
+
+      context "when the older major depends on the newer major of the same crate" do
+        let(:original_lockfile) do
+          <<~TOML
+            version = 4
+
+            [[package]]
+            name = "consumer"
+            version = "0.1.0"
+            dependencies = ["widget 1.0.0"]
+
+            [[package]]
+            name = "widget"
+            version = "1.0.0"
+            source = "#{locked_source}"
+            dependencies = ["widget 2.0.119"]
+
+            [[package]]
+            name = "widget"
+            version = "2.0.119"
+            source = "#{locked_source}"
+          TOML
+        end
+
+        it "verifies the fallback through the upgraded compatibility release" do
+          updates = checker.updated_dependencies(requirements_to_unlock: :own)
+          expect_both_locked_lines_updated(updates)
+        end
+      end
+
+      context "with the lockfile-only strategy" do
+        let(:requirements_update_strategy) { Dependabot::RequirementsUpdateStrategy::LockfileOnly }
+
+        it "reuses preflight resolution and pins only the fallback when writing both updates" do
+          checker.latest_version
+          expect(checker).not_to be_up_to_date
+          expect(checker.can_update?(requirements_to_unlock: :none)).to be(true)
+          updates = checker.updated_dependencies(requirements_to_unlock: :none)
+
+          expect_both_locked_lines_updated(updates)
+        end
+      end
+    end
+
+    context "when a security update is allowed to use a patch" do
+      let(:ignored_versions) { [] }
+      let(:normal_selections) { { "2.0.119" => "2.0.120" } }
+      let(:security_advisories) do
+        [
+          Dependabot::SecurityAdvisory.new(
+            dependency_name: dependency_name,
+            package_manager: "cargo",
+            vulnerable_versions: [Dependabot::Cargo::Requirement.new("= 2.0.119")]
+          )
+        ]
+      end
+
+      it "preserves the security fix without fallback probes" do
+        updates = checker.updated_dependencies(requirements_to_unlock: :own)
+
+        expect(updates).to contain_exactly(having_attributes(previous_version: "2.0.119", version: "2.0.120"))
+        expect(generate_updated_lockfile_content(updates)).to eq(original_lockfile.sub("2.0.119", "2.0.120"))
+        expect(precise_selections).to be_empty
+      end
+    end
+
+    context "when Cargo does not upgrade the locked version" do
+      let(:normal_selections) { { "2.0.119" => "2.0.119" } }
+
+      it "does not probe older releases" do
+        expect(checker.updated_dependencies(requirements_to_unlock: :none)).to be_empty
+        expect(precise_selections).to be_empty
+      end
+    end
+
+    context "when another consumer already has the only permitted candidate" do
+      let(:versions) { %w(2.0.119 3.0.0 4.0.0) }
+      let(:ignored_versions) { ["= 4.0.0"] }
+      let(:normal_selections) { { "2.0.119" => "4.0.0", "3.0.0" => "3.0.0" } }
+      let(:original_lockfile) { lockfile_with_second_widget_version(super(), locked_source, version: "3.0.0") }
+
+      before do
+        allow(Open3).to receive(:capture2e).with(anything, /--precise 3\.0\.0$/) do
+          precise_selections << "3.0.0"
+          ["", instance_double(Process::Status, success?: true)]
+        end
+      end
+
+      it "reports an ignored update when the probe leaves both consumers unchanged" do
+        expect { checker.updated_dependencies(requirements_to_unlock: :none) }
+          .to raise_error(Dependabot::AllVersionsIgnored)
+        expect(precise_selections).to eq(["3.0.0"])
+      end
+    end
+
+    context "when a candidate probe cannot access the registry" do
+      let(:candidate_failures) { { "2.0.121" => "error: failed to query registry: got 401" } }
+
+      it "surfaces the registry error without trying the next candidate" do
+        expect { checker.updated_dependencies(requirements_to_unlock: :none) }
+          .to raise_error(Dependabot::DependencyFileNotResolvable, /got 401/)
+        expect(precise_selections).to eq(["2.0.121"])
+      end
+    end
+
+    context "when lockfile generation cannot reproduce the verified transition" do
+      let(:versions) { super() + ["2.0.122"] }
+      let(:generation_selection) { "2.1.0" }
+
+      it "stops at the first verified candidate and fails if generation selects the excluded version" do
+        updates = checker.updated_dependencies(requirements_to_unlock: :none)
+
+        expect(updates).to contain_exactly(having_attributes(previous_version: "2.0.119", version: "2.0.122"))
+        expect(precise_selections).to eq(["2.0.122"])
+        expect { generate_updated_lockfile_content(updates) }.to raise_error(
+          Dependabot::DependencyFileNotResolvable, "Cargo did not update widget from 2.0.119 to 2.0.122"
+        )
       end
     end
   end

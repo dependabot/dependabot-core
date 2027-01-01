@@ -238,6 +238,10 @@ RSpec.describe Dependabot::Cargo::UpdateChecker::LatestVersionFinder do
     end
 
     it "returns only eligible releases between the locked and excluded versions, newest first" do
+      expect(finder.latest_version.to_s).to eq("3.0.9")
+
+      # Fallback selection should reuse the releases filtered during preflight.
+      expect(finder).not_to receive(:available_versions)
       expect(fallback_candidates.map(&:to_s)).to eq(%w(2.0.121 2.0.120))
     end
 
