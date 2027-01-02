@@ -155,11 +155,20 @@ RSpec.describe Dependabot::PreCommit::FileParser::HookLanguageFetcher do
     context "with non-GitHub URL" do
       let(:repo_url) { "https://gitlab.com/some/repo" }
 
-      it "returns nil for non-GitHub repos" do
-        # Non-GitHub repos would attempt git clone, which we don't mock here
-        # So it should catch the error and return nil
+      it "returns nil when the Git clone fails" do
+        allow(Dependabot::SharedHelpers).to receive(:run_shell_command)
+          .and_raise(
+            Dependabot::SharedHelpers::HelperSubprocessFailed.new(
+              message: "fatal: repository not found",
+              error_context: {}
+            )
+          )
+
         language = fetcher.fetch_language(repo_url: repo_url, revision: revision, hook_id: hook_id)
+
         expect(language).to be_nil
+        expect(Dependabot::SharedHelpers).to have_received(:run_shell_command)
+          .with(start_with("git clone --no-checkout --depth 1 #{repo_url} "), fingerprint: anything).once
       end
     end
   end
