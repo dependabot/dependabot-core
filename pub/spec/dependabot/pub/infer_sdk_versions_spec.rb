@@ -20,9 +20,9 @@ RSpec.describe "Helpers" do
   before do
     # Because we do the networking in infer_sdk_versions we have to run an
     # actual web server.
-    Thread.new do
-      server.start
-    end
+    # Resolve `server` on this thread: RSpec lets share one mutex per example, so the
+    # server thread can deadlock if it resolves `server` while another let is running.
+    Thread.new(server, &:start)
     server.mount_proc "/flutter_releases.json" do |_req, res|
       res.body = File.read(File.join(__dir__, "..", "..", "fixtures", "flutter_releases.json"))
     end

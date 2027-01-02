@@ -15,6 +15,7 @@ require "dependabot/npm_and_yarn/node_version_manager"
 require "dependabot/experiments"
 require "dependabot/package/release_cooldown_options"
 require "dependabot/package/npm_package_json"
+require "dependabot/package/npm_yaml_settings"
 require "sorbet-runtime"
 
 module Dependabot
@@ -251,13 +252,9 @@ module Dependabot
         PackageManagerDetector.new(lockfiles, config).detect_package_manager == PNPMPackageManager::NAME
       end
 
-      sig { params(content: String, filename: String).returns(T::Hash[String, T.untyped]) }
+      sig { params(content: String, filename: String).returns(Dependabot::Package::NpmYamlSettings) }
       def self.yaml_settings(content, filename:)
-        parsed = YAML.safe_load(content, aliases: true)
-        return {} if parsed.nil?
-        return parsed if parsed.is_a?(Hash)
-
-        raise Dependabot::DependencyFileNotParseable.new(filename, "Expected a YAML mapping.")
+        Dependabot::Package::NpmYamlSettings.new(YAML.safe_load(content, aliases: true), filename)
       end
       private_class_method :yaml_settings
 
@@ -269,16 +266,11 @@ module Dependabot
           next unless File.basename(file.name) == "pnpm-workspace.yaml"
 
           settings = yaml_settings(file.content.to_s, filename: file.name)
-          minutes = yaml_release_age(settings, "minimumReleaseAge")
+          minutes = settings.release_age("minimumReleaseAge")
           Dependabot.logger.debug("Ignoring non-numeric release-age value in #{file.name}.") if minutes.is_a?(Float)
           next unless minutes.is_a?(Integer) && minutes.positive?
 
-          exclusions = settings.fetch("minimumReleaseAgeExclude", [])
-          unless exclusions.is_a?(Array) && exclusions.all?(String)
-            raise Dependabot::MisconfiguredTooling.new("pnpm", "minimumReleaseAgeExclude must be an array of strings.")
-          end
-
-          PnpmReleaseAgePolicy.new(minutes: minutes, exclusions: exclusions)
+          PnpmReleaseAgePolicy.new(minutes: minutes, exclusions: settings.pnpm_release_age_exclusions)
         end
       end
 
@@ -344,9 +336,7 @@ module Dependabot
       # A present-but-non-numeric value is reported as Float::INFINITY.
       sig { params(content: String, setting: ReleaseAgeGateSetting).returns(T.nilable(T.any(Integer, Float))) }
       def self.configured_release_age(content, setting)
-        if setting.separator == ":"
-          return yaml_release_age(yaml_settings(content, filename: setting.filename), setting.key)
-        end
+        return yaml_settings(content, filename: setting.filename).release_age(setting.key) if setting.separator == ":"
 
         key = Regexp.escape(setting.key)
         separator = Regexp.escape(setting.separator)
@@ -361,17 +351,6 @@ module Dependabot
         match ? T.must(match[1]).to_i : Float::INFINITY
       end
       private_class_method :configured_release_age
-
-      sig do
-        params(settings: T::Hash[String, T.untyped], key: String).returns(T.nilable(T.any(Integer, Float)))
-      end
-      def self.yaml_release_age(settings, key)
-        return unless settings.key?(key)
-
-        value = settings[key].to_s.strip
-        value.match?(/\A\d+\z/) ? value.to_i : Float::INFINITY
-      end
-      private_class_method :yaml_release_age
 
       # The npm major for an unpinned project, capped to one that runs on `node_version` when it is known.
       sig { params(lockfile: T.nilable(DependencyFile), node_version: T.nilable(String)).returns(Integer) }
@@ -662,7 +641,7 @@ module Dependabot
           key: String,
           default_value: String,
           dependency_files: T.nilable(T::Array[DependencyFile])
-        ).returns(T.untyped)
+        ).returns(String)
       end
       def self.fetch_yarnrc_yml_value(key, default_value, dependency_files: nil)
         yarnrc_file = dependency_files&.find { |file| file.name.end_with?(".yarnrc.yml") }
@@ -674,7 +653,10 @@ module Dependabot
         return default_value unless yarnrc_content
 
         yarnrc = YAML.safe_load(yarnrc_content)
-        yarnrc ? yarnrc.fetch(key, default_value) : default_value
+        return default_value unless yarnrc
+
+        settings = Dependabot::Package::NpmYamlSettings.new(yarnrc, yarnrc_file&.path || ".yarnrc.yml")
+        settings.string(key, default: default_value)
       end
 
       sig { params(package_lock: T.nilable(DependencyFile)).returns(T::Boolean) }
@@ -881,16 +863,13 @@ module Dependabot
       end
       private_class_method :npm_package_manager_name
 
-      sig do
-        params(output: String)
-          .returns(T::Hash[Symbol, T.untyped])
-      end
+      sig { params(output: String).returns(T::Hash[Symbol, T.any(T::Boolean, String)]) }
       def self.command_observer(output)
         # Observe the output for specific error
         return {} unless output.include?("npm ERR! ERESOLVE")
 
         {
-          gracefully_stop: true, # value must be a String
+          gracefully_stop: true,
           reason: "NPM Resolution Error"
         }
       end

@@ -7,6 +7,7 @@ require "sorbet-runtime"
 require "dependabot/dependency_file"
 require "dependabot/logger"
 require "dependabot/package/npm_package_manager_config"
+require "dependabot/package/npm_workspace_patterns"
 
 module Dependabot
   module Package
@@ -16,6 +17,11 @@ module Dependabot
       ObjectHash = T.type_alias { T::Hash[String, Object] }
       CatalogEntries = T.type_alias { T::Hash[String, String] }
       DEPENDENCY_TYPES = %w(dependencies devDependencies optionalDependencies).freeze
+      # A link to a registered package (e.g. link:react) is not a local path.
+      PATH_DEPENDENCY_STARTS = T.let(
+        %w(file: link:. link:/ link:~/ / ./ ../ ~/).freeze,
+        [String, String, String, String, String, String, String, String]
+      )
       CATALOG_FIELDS = %w(catalog catalogs).freeze
 
       # Updaters edit the original sections while iterating and need even non-string values.
@@ -45,7 +51,12 @@ module Dependabot
 
       sig { params(file: DependencyFile).returns(NpmPackageJson) }
       def self.from_file(file)
-        new(T.cast(JSON.parse(T.must(file.content)), Object), file.path)
+        from_json(T.must(file.content), path: file.path)
+      end
+
+      sig { params(content: String, path: String).returns(NpmPackageJson) }
+      def self.from_json(content, path:)
+        new(T.cast(JSON.parse(content), Object), path)
       end
 
       sig { params(data: Object, path: String).void }
@@ -72,9 +83,19 @@ module Dependabot
         value = @data[type]
         return {} if value.nil?
 
-        object_hash(value, type).each_with_object(T.let({}, T::Hash[String, String])) do |(name, requirement), result|
-          result[name] = requirement if requirement.is_a?(String)
-        end
+        string_entries(value, type)
+      end
+
+      sig { returns(T::Hash[String, String]) }
+      def resolution_entries
+        return dependency_requirements("resolutions") if @data["resolutions"]
+        return dependency_requirements("overrides") if @data["overrides"]
+
+        pnpm = @data["pnpm"]
+        return {} if pnpm.nil?
+
+        overrides = object_hash(pnpm, "pnpm")["overrides"]
+        overrides ? string_entries(overrides, "pnpm.overrides") : {}
       end
 
       sig { returns(T::Hash[String, String]) }
@@ -93,21 +114,23 @@ module Dependabot
         result
       end
 
+      sig { returns(T::Array[[String, String]]) }
+      def path_dependencies
+        dependencies = DEPENDENCY_TYPES.flat_map { |type| dependency_requirements(type).to_a }
+        targets = resolutions.map do |glob, value|
+          parts = glob.split("/").last(2)
+          parts.shift if parts.count == 2 && !T.must(parts.first).start_with?("@")
+          [parts.join("/"), value]
+        end
+
+        (dependencies + targets).select { |_, value| value.start_with?(*PATH_DEPENDENCY_STARTS) }
+      end
+
       sig { returns(T::Array[String]) }
       def workspace_patterns
         value = @data["workspaces"]
-        if value.is_a?(Hash)
-          workspaces = object_hash(value, "workspaces")
-          %w(packages nohoist).flat_map do |field|
-            flattened_workspace_patterns(workspaces[field], "workspaces.#{field}")
-          end
-        elsif value.is_a?(Array)
-          value.each_with_index.map do |pattern, index|
-            string_value(T.cast(pattern, Object), "workspaces[#{index}]")
-          end
-        else
-          []
-        end
+        value = object_hash(value, "workspaces") if value.is_a?(Hash)
+        NpmWorkspacePatterns.parse(value, context: "#{@path}: workspaces")
       end
 
       sig { params(type: String).returns(T.nilable(T::Array[String])) }
@@ -172,7 +195,7 @@ module Dependabot
         value = fields["catalog"]
         return {} unless value
 
-        catalog_entries(value, "#{prefix}catalog")
+        string_entries(value, "#{prefix}catalog")
       end
 
       # Named catalogs that `catalog:<name>` requirements resolve against,
@@ -186,7 +209,7 @@ module Dependabot
         field = "#{prefix}catalogs"
         result = T.let({}, T::Hash[String, CatalogEntries])
         object_hash(value, field).each do |name, entries|
-          result[name] = catalog_entries(entries, "#{field}.#{name}")
+          result[name] = string_entries(entries, "#{field}.#{name}")
         end
         result
       end
@@ -204,16 +227,6 @@ module Dependabot
 
       private
 
-      sig { params(value: Object, field: String).returns(T::Array[String]) }
-      def flattened_workspace_patterns(value, field)
-        return [] if value.nil?
-        return [string_value(value, field)] unless value.is_a?(Array)
-
-        value.each_with_index.flat_map do |pattern, index|
-          flattened_workspace_patterns(T.cast(pattern, Object), "#{field}[#{index}]")
-        end
-      end
-
       sig { params(value: Object, field: String).returns(String) }
       def string_value(value, field)
         raise TypeError, "#{@path}: #{field} must be a string" unless value.is_a?(String)
@@ -229,9 +242,9 @@ module Dependabot
         ["#{container}.", object_hash(@data[container], container)]
       end
 
-      sig { params(value: Object, field: String).returns(CatalogEntries) }
-      def catalog_entries(value, field)
-        entries = T.let({}, CatalogEntries)
+      sig { params(value: Object, field: String).returns(T::Hash[String, String]) }
+      def string_entries(value, field)
+        entries = T.let({}, T::Hash[String, String])
         object_hash(value, field).each do |name, requirement|
           entries[name] = requirement if requirement.is_a?(String)
         end

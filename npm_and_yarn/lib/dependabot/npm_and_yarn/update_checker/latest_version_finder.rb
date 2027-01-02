@@ -275,7 +275,7 @@ module Dependabot
 
         private
 
-        sig { params(_block: T.untyped).returns(T.nilable(Dependabot::Version)) }
+        sig { params(_block: T.proc.returns(T.nilable(Dependabot::Version))).returns(T.nilable(Dependabot::Version)) }
         def with_custom_registry_rescue(&_block)
           yield
         rescue Excon::Error::Socket, Excon::Error::Timeout, RegistryError => e

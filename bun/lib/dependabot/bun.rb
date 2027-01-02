@@ -11,6 +11,7 @@ require "dependabot/bun/file_updater"
 require "dependabot/bun/metadata_finder"
 require "dependabot/bun/requirement"
 require "dependabot/bun/version"
+require "dependabot/file_updaters/yarn_error_context"
 
 require "dependabot/pull_request_creator/labeler"
 Dependabot::PullRequestCreator::Labeler
@@ -127,7 +128,7 @@ module Dependabot
     ## A type used for defining a proc that creates a new error object
     ErrorHandler = T.type_alias do
       T.proc
-       .params(message: String, error: Dependabot::DependabotError, params: T::Hash[Symbol, T.untyped])
+       .params(message: String, error: Dependabot::DependabotError, params: Dependabot::FileUpdaters::YarnErrorContext)
        .returns(Dependabot::DependabotError)
     end
 
