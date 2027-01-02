@@ -2,9 +2,9 @@
 # frozen_string_literal: true
 
 require "toml-rb"
-require "open3"
 require "dependabot/shared_helpers"
 require "dependabot/cargo/helpers"
+require "dependabot/cargo/lockfile_transition"
 require "dependabot/cargo/update_checker"
 require "dependabot/cargo/file_parser"
 require "dependabot/cargo/version"
@@ -50,7 +50,10 @@ module Dependabot
 
           # Initialize instance variables with proper T.let declarations
           @prepared_manifest_files = T.let(nil, T.nilable(T::Array[DependencyFile]))
+          @sanitized_prepared_manifests = T.let({}, T::Hash[String, String])
           @original_manifest_files = T.let(nil, T.nilable(T::Array[DependencyFile]))
+          @original_lockfile_packages = T.let(nil, T.nilable(T::Array[LockfileTransition::Package]))
+          @original_packages_for_dependency = T.let(nil, T.nilable(T::Array[T::Hash[String, T.anything]]))
         end
 
         sig { returns(T.nilable(T.any(String, Gem::Version))) }
@@ -60,6 +63,28 @@ module Dependabot
           @latest_resolvable_version = T.let(fetch_latest_resolvable_version, T.nilable(T.any(String, Gem::Version)))
         rescue Dependabot::SharedHelpers::HelperSubprocessFailed => e
           raise Dependabot::DependencyFileNotResolvable, e.message
+        end
+
+        # Verify that one candidate moves a consumer of the locked registry package.
+        # Returns false if Cargo cannot apply this candidate or the lockfile does not prove the move.
+        # Unrelated Cargo failures, such as registry access errors, still raise.
+        sig { params(candidate: Gem::Version).returns(T::Boolean) }
+        def precise_update_applies?(candidate:)
+          locked_version = dependency.numeric_version
+          return false if dependency.top_level? || !locked_version || candidate <= locked_version
+
+          source = locked_registry_source
+          return false unless source
+
+          probe_precise_update(locked_version.to_s, source, candidate.to_s)
+        end
+
+        # Returns nil if the locked package is missing, ambiguous, or not from a registry.
+        # If sources share the crate name and version, the dependency metadata must identify the source.
+        sig { returns(T.nilable(String)) }
+        def locked_registry_source
+          source = T.cast(original_target_package&.fetch("source", nil), T.nilable(String))
+          source if source&.start_with?("registry+", "sparse+")
         end
 
         private
@@ -76,6 +101,133 @@ module Dependabot
         sig { returns(T::Array[DependencyFile]) }
         attr_reader :original_dependency_files
 
+        sig { params(locked_version: String, source: String, candidate: String).returns(T::Boolean) }
+        def probe_precise_update(locked_version, source, candidate)
+          lockfile = T.must(original_lockfile)
+          transition = LockfileTransition.new(
+            name: dependency.name, source: source, previous_version: locked_version, target_version: candidate
+          )
+          SharedHelpers.in_a_temporary_directory(lockfile.directory) do
+            write_temporary_dependency_files(lockfile: lockfile)
+            SharedHelpers.with_git_configured(credentials: credentials) do
+              run_precise_update_command(locked_version, source, candidate)
+            end
+            updated_lockfile = File.read("Cargo.lock")
+            next false if updated_lockfile == lockfile.content
+
+            updated_packages = LockfileTransition.parse_packages(updated_lockfile)
+            transition.applied?(before_packages: original_lockfile_packages, after_packages: updated_packages)
+          end
+        rescue SharedHelpers::HelperSubprocessFailed => e
+          if candidate_resolution_error?(e.message, candidate)
+            Dependabot.logger.info("Cargo could not resolve #{dependency.name} #{candidate}")
+            return false
+          end
+
+          handle_git_and_toolchain_errors(e)
+          raise Dependabot::DependencyFileNotResolvable, e.message
+        end
+
+        sig { params(locked_version: String, source: String, candidate: String).void }
+        def run_precise_update_command(locked_version, source, candidate)
+          # A fork can share the crate's name and version; in that case Cargo also needs the source.
+          packages_at_locked_version_count = original_packages_for_dependency.count do |package|
+            T.cast(package.fetch("version"), String) == locked_version
+          end
+          spec = if packages_at_locked_version_count > 1
+                   "#{source}##{dependency.name}@#{locked_version}"
+                 else
+                   "#{dependency.name}:#{locked_version}"
+                 end
+          run_cargo_update_command(spec, precise_version: candidate)
+        end
+
+        # Registry and auth errors can also name the candidate, so only inspect known resolver diagnostics.
+        sig { params(message: String, candidate: String).returns(T::Boolean) }
+        def candidate_resolution_error?(message, candidate)
+          heading = message.each_line.find { |line| line.start_with?("error: ") }
+          return false unless heading&.start_with?(
+            "error: cyclic package dependency: package ",
+            "error: failed to select a version ",
+            "error: no matching package named ",
+            "error: no matching package found"
+          )
+
+          return true if heading.include?("`#{dependency.name}`") || heading.include?("`#{dependency.name} =")
+          return true if candidate_in_dependency_chain?(message, candidate)
+
+          return false unless resolved_from_original_lockfile?
+
+          version_selection_conflict?(message, heading) || yanked_requirement?(message, heading) ||
+            dependency_cycle?(message, heading)
+        end
+
+        # A candidate can enable a feature on an already locked crate without appearing
+        # in Cargo's diagnostic. Only infer this if the same inputs resolved without the pin.
+        sig { returns(T::Boolean) }
+        def resolved_from_original_lockfile?
+          !@latest_resolvable_version.nil? && lockfile&.content == original_lockfile&.content
+        end
+
+        # Feature unification can cause version or native library conflicts
+        # without naming the candidate. Require Cargo's complete diagnostic.
+        sig { params(message: String, heading: String).returns(T::Boolean) }
+        def version_selection_conflict?(message, heading)
+          package = heading[/\Aerror: failed to select a version for `([\w-]+)`\.$/, 1]
+          return false unless package
+
+          return false unless message.include?("package `#{package}` links to the native library `") ||
+                              message.include?("all possible versions conflict with previously selected packages")
+
+          message.rstrip.end_with?("failed to select a version for `#{package}` which could resolve this conflict")
+        end
+
+        # A newly enabled feature can require a yanked release through an already locked package.
+        sig { params(message: String, heading: String).returns(T::Boolean) }
+        def yanked_requirement?(message, heading)
+          return false unless heading.start_with?("error: failed to select a version for the requirement `")
+
+          message.partition(heading).last.match?(
+            /\A(?: +version [\w.+-]+ is yanked\n)+location searched: .+\nrequired by package `[\w-]+ v[^`]+`$/
+          )
+        end
+
+        # Cargo may report a conflict involving another version of the same crate.
+        # Only match dependency chains that explicitly reference the candidate version.
+        sig { params(message: String, candidate: String).returns(T::Boolean) }
+        def candidate_in_dependency_chain?(message, candidate)
+          candidate_package = "`#{dependency.name} v#{candidate}`"
+          required_by_candidate = "required by package #{candidate_package}"
+          message.each_line.any? do |raw_line|
+            line = raw_line.lstrip
+            next true if line.start_with?(required_by_candidate, "... #{required_by_candidate}")
+            next false unless line.start_with?("... which satisfies dependency ")
+
+            line.include?(" of package #{candidate_package}")
+          end
+        end
+
+        # Cargo can omit the candidate that introduced the cycle. Require a
+        # complete cycle diagnostic to avoid suppressing unrelated failures.
+        sig { params(message: String, heading: String).returns(T::Boolean) }
+        def dependency_cycle?(message, heading)
+          cycle_start = heading[
+            /\Aerror: cyclic package dependency: package `([\w-]+ v[\w.+-]+)` depends on itself\. Cycle:$/, 1
+          ]
+          return false unless cycle_start
+
+          cycle_description = message.partition(heading).last
+          package_line, *dependency_lines = cycle_description.lines(chomp: true)
+
+          # A complete cycle starts and ends with the same package.
+          return false unless package_line == "package `#{cycle_start}`"
+          return false unless dependency_lines.last&.end_with?(" of package `#{cycle_start}`")
+
+          dependency_lines.all? do |line|
+            line.match?(/\A\s*\.\.\. which satisfies dependency .+ of package `[\w-]+ v[\w.+-]+`\z/)
+          end
+        end
+
         sig { returns(T.nilable(T.any(String, Gem::Version))) }
         def fetch_latest_resolvable_version
           base_directory = T.must(prepared_dependency_files.first).directory
@@ -83,7 +235,7 @@ module Dependabot
             write_temporary_dependency_files
 
             SharedHelpers.with_git_configured(credentials: credentials) do
-              run_cargo_update_command
+              run_cargo_update_command(dependency_spec, verbose: true)
             end
 
             updated_version = fetch_version_from_new_lockfile
@@ -197,20 +349,22 @@ module Dependabot
 
         sig { returns(T::Array[T::Hash[String, T.anything]]) }
         def original_packages_for_dependency
-          original_lockfile_packages.select do |package|
+          @original_packages_for_dependency ||= original_lockfile_packages.select do |package|
             T.cast(package["name"], T.nilable(String)) == dependency.name
           end
         end
 
-        sig { returns(T::Array[T::Hash[String, T.anything]]) }
+        sig { returns(T::Array[LockfileTransition::Package]) }
         def original_lockfile_packages
-          original_lockfile = original_dependency_files.find { |file| file.name == "Cargo.lock" }
-          return [] unless original_lockfile
+          lockfile = original_lockfile
+          return [] unless lockfile
 
-          T.cast(
-            TomlRB.parse(T.must(original_lockfile.content)).fetch("package", []),
-            T::Array[T::Hash[String, T.anything]]
-          )
+          @original_lockfile_packages ||= LockfileTransition.parse_packages(T.must(lockfile.content))
+        end
+
+        sig { returns(T.nilable(DependencyFile)) }
+        def original_lockfile
+          original_dependency_files.find { |file| file.name == "Cargo.lock" }
         end
 
         sig do
@@ -291,45 +445,24 @@ module Dependabot
           spec
         end
 
-        # Shell out to Cargo, which handles everything for us, and does
-        # so without doing an install (so it's fast).
-        sig { void }
-        def run_cargo_update_command
-          run_cargo_command(
-            "cargo update -p #{dependency_spec} -vv",
-            fingerprint: "cargo update -p <dependency_spec> -vv"
+        sig { params(spec: String, precise_version: T.nilable(String), verbose: T::Boolean).void }
+        def run_cargo_update_command(spec, precise_version: nil, verbose: false)
+          Helpers.run_package_update(
+            spec,
+            dependency_files: original_dependency_files,
+            credentials: credentials,
+            precise_version: precise_version,
+            verbose: verbose
           )
         end
 
-        sig { params(command: String, fingerprint: T.nilable(String)).void }
-        def run_cargo_command(command, fingerprint: nil)
-          start = Time.now
-          command = SharedHelpers.escape_command(command)
-          env = Helpers.cargo_command_env(original_dependency_files, credentials)
-
-          stdout, process = Open3.capture2e(env, command)
-          time_taken = Time.now - start
-
-          # Raise an error with the output from the shell session if Cargo
-          # returns a non-zero status
-          return if process.success?
-
-          raise SharedHelpers::HelperSubprocessFailed.new(
-            message: stdout,
-            error_context: {
-              command: command,
-              fingerprint: fingerprint,
-              time_taken: time_taken,
-              process_exit_value: process.to_s
-            }
-          )
-        end
-
-        sig { params(prepared: T::Boolean).void }
-        def write_temporary_dependency_files(prepared: true)
+        # `prepared` selects the manifests independently of the lockfile. Precise probes still use
+        # the prepared manifests, but each starts from the original lockfile.
+        sig { params(prepared: T::Boolean, lockfile: T.nilable(DependencyFile)).void }
+        def write_temporary_dependency_files(prepared: true, lockfile: self.lockfile)
           write_manifest_files(prepared: prepared)
 
-          File.write(T.must(lockfile).name, T.must(lockfile).content) if lockfile
+          File.write(lockfile.name, lockfile.content) if lockfile
           File.write(T.must(toolchain).name, T.must(toolchain).content) if toolchain
           config_files.each do |config_file|
             FileUtils.mkdir_p(File.dirname(config_file.name))
@@ -362,12 +495,17 @@ module Dependabot
           return if missing_feature_error?(error)
           return if recoverable_workspace_error?(error)
 
-          handle_git_authentication_errors(error)
-          handle_git_reference_errors(error)
-          handle_toolchain_errors(error)
+          handle_git_and_toolchain_errors(error)
           handle_resolvability_errors(error)
 
           raise
+        end
+
+        sig { params(error: StandardError).void }
+        def handle_git_and_toolchain_errors(error)
+          handle_git_authentication_errors(error)
+          handle_git_reference_errors(error)
+          handle_toolchain_errors(error)
         end
 
         sig { params(error: StandardError).returns(T::Boolean) }
@@ -546,7 +684,7 @@ module Dependabot
             write_temporary_dependency_files(prepared: false)
 
             SharedHelpers.with_git_configured(credentials: credentials) do
-              run_cargo_update_command
+              run_cargo_update_command(dependency_spec, verbose: true)
             end
           end
 
@@ -590,7 +728,7 @@ module Dependabot
             relative_path = path.start_with?("/") ? path[1..-1] || "." : path
             dir = Pathname.new(relative_path).dirname
             FileUtils.mkdir_p(dir) unless dir.to_s == "."
-            File.write(relative_path, sanitized_manifest_content(T.must(file.content)))
+            File.write(relative_path, sanitized_manifest_content(file, prepared:))
 
             next if virtual_manifest?(file)
 
@@ -625,8 +763,18 @@ module Dependabot
           %{fn main() {\nprintln!("Hello, world!");\n}}
         end
 
+        # Probes share prepared manifest text, not the files Cargo can modify.
+        # Diagnostic runs use the original requirements at the same paths.
+        sig { params(file: DependencyFile, prepared: T::Boolean).returns(String) }
+        def sanitized_manifest_content(file, prepared:)
+          content = T.must(file.content)
+          return sanitize_manifest(content) if !prepared || dependency.top_level?
+
+          @sanitized_prepared_manifests[file.name] ||= sanitize_manifest(content)
+        end
+
         sig { params(content: String).returns(String) }
-        def sanitized_manifest_content(content)
+        def sanitize_manifest(content)
           object = TomlRB.parse(content)
 
           object.delete("bin")

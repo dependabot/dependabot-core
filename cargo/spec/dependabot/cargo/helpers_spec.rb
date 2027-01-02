@@ -7,6 +7,24 @@ require "dependabot/cargo/helpers"
 RSpec.describe Dependabot::Cargo::Helpers do
   extend T::Sig
 
+  describe ".run_package_update" do
+    it "raises on Cargo failure with a fingerprint that omits the package and precise version" do
+      process = instance_double(Process::Status, success?: false, to_s: "exit 1")
+      command = "cargo update -p widget:1.0.0 --precise 1.0.1 -vv"
+      allow(Open3).to receive(:capture2e).with(anything, command).and_return(["resolution failed", process])
+
+      options = { dependency_files: [], credentials: [], precise_version: "1.0.1", verbose: true }
+      expect { described_class.run_package_update("widget:1.0.0", **options) }
+        .to raise_error(Dependabot::SharedHelpers::HelperSubprocessFailed, "resolution failed") do |error|
+          expect(error.error_context).to include(
+            command: command,
+            fingerprint: "cargo update -p <dependency_spec> --precise <version> -vv",
+            process_exit_value: "exit 1"
+          )
+        end
+    end
+  end
+
   describe ".sanitize_cargo_config" do
     context "when config has no credential-provider settings" do
       sig { returns(String) }
@@ -396,8 +414,9 @@ RSpec.describe Dependabot::Cargo::Helpers do
       Dependabot::Experiments.reset!
     end
 
-    it "includes token env vars for matched registries" do
+    it "disables colors and includes token env vars for matched registries" do
       env = described_class.cargo_command_env(dependency_files, creds)
+      expect(env["CARGO_TERM_COLOR"]).to eq("never")
       expect(env["CARGO_REGISTRIES_MY_REGISTRY_TOKEN"]).to eq("garbage_token")
     end
 
@@ -429,9 +448,9 @@ RSpec.describe Dependabot::Cargo::Helpers do
     context "when DEPENDABOT env var is not set" do
       before { ENV.delete("DEPENDABOT") }
 
-      it "returns empty hash" do
+      it "only disables colors" do
         env = described_class.cargo_command_env(dependency_files, creds)
-        expect(env).to eq({})
+        expect(env).to eq("CARGO_TERM_COLOR" => "never")
       end
 
       it "sets CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS in ENV via ||=" do
@@ -444,9 +463,9 @@ RSpec.describe Dependabot::Cargo::Helpers do
     context "when cargo_set_registry_token_auth experiment is disabled" do
       before { Dependabot::Experiments.register(:cargo_set_registry_token_auth, false) }
 
-      it "returns empty hash" do
+      it "only disables colors" do
         env = described_class.cargo_command_env(dependency_files, creds)
-        expect(env).to eq({})
+        expect(env).to eq("CARGO_TERM_COLOR" => "never")
       end
 
       it "does not overwrite existing CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS" do

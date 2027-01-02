@@ -202,6 +202,102 @@ RSpec.describe Dependabot::Cargo::UpdateChecker::LatestVersionFinder do
     end
   end
 
+  describe "#fallback_candidates" do
+    subject(:fallback_candidates) do
+      finder.fallback_candidates(locked_source: locked_source, excluded_version: excluded_version)
+    end
+
+    let(:dependency_version) { "2.0.119" }
+    let(:requirements) { [] }
+    let(:locked_source) { "registry+https://github.com/rust-lang/crates.io-index" }
+    let(:excluded_version) { Dependabot::Cargo::Version.new("2.1.0") }
+    let(:ignored_versions) { ["= 2.0.122"] }
+    let(:cooldown_options) { Dependabot::Package::ReleaseCooldownOptions.new(default_days: 7) }
+    let(:security_advisories) do
+      [
+        Dependabot::SecurityAdvisory.new(
+          dependency_name: dependency_name,
+          package_manager: "cargo",
+          vulnerable_versions: [Dependabot::Cargo::Requirement.new("= 2.0.123")]
+        )
+      ]
+    end
+    let(:crates_index_response) do
+      versions = %w(2.0.118 2.0.119 2.0.120 2.0.121 2.0.122 2.0.123 2.0.124 2.0.125 2.0.126-alpha 2.1.0 3.0.9)
+      versions.map do |version|
+        {
+          vers: version,
+          yanked: version == "2.0.124",
+          pubtime: version == "2.0.125" ? Time.now.utc.iso8601 : "2024-01-01T00:00:00Z"
+        }.to_json
+      end.join("\n")
+    end
+
+    before do
+      stub_request(:get, crates_index_url).to_return(status: 200, body: crates_index_response)
+    end
+
+    it "returns only eligible releases between the locked and excluded versions, newest first" do
+      expect(finder.latest_version.to_s).to eq("3.0.9")
+
+      # Fallback selection should reuse the releases filtered during preflight.
+      expect(finder).not_to receive(:available_versions)
+      expect(fallback_candidates.map(&:to_s)).to eq(%w(2.0.121 2.0.120))
+    end
+
+    context "when there are no eligible intermediate releases" do
+      let(:dependency_version) { "2.0.121" }
+
+      it { is_expected.to be_empty }
+    end
+
+    context "when the locked version comes from an alternate registry" do
+      let(:locked_source) { "sparse+https://registry.example.com/index/" }
+
+      it "does not substitute crates.io metadata" do
+        expect(fallback_candidates).to be_empty
+        expect(a_request(:get, crates_index_url)).not_to have_been_made
+      end
+    end
+
+    context "when an ancestor config replaces crates.io" do
+      def expect_no_crates_io_metadata(source_override)
+        dependency_files << Dependabot::DependencyFile.new(
+          name: "../.cargo/config.toml",
+          content: "[source.crates-io]\n#{source_override}"
+        )
+
+        expect(fallback_candidates).to be_empty
+        expect(a_request(:get, crates_index_url)).not_to have_been_made
+      end
+
+      it "skips crates.io for a named replacement" do
+        expect_no_crates_io_metadata(<<~TOML)
+          replace-with = "mirror"
+
+          [source.mirror]
+          registry = "sparse+https://registry.example.com/index/"
+        TOML
+      end
+
+      it "skips crates.io for a local registry" do
+        expect_no_crates_io_metadata('local-registry = "local-index"')
+      end
+
+      it "skips crates.io for a vendored directory" do
+        expect_no_crates_io_metadata('directory = "vendor"')
+      end
+
+      it "skips crates.io for an alternate registry" do
+        expect_no_crates_io_metadata('registry = "sparse+https://registry.example.com/index/"')
+      end
+
+      it "skips crates.io for a git source" do
+        expect_no_crates_io_metadata('git = "https://example.com/crates.git"')
+      end
+    end
+  end
+
   describe "#lowest_security_fix_version" do
     subject(:lowest_security_fix_version) { finder.lowest_security_fix_version }
 

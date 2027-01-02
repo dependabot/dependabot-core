@@ -7,6 +7,7 @@ require "dependabot/git_commit_checker"
 require "dependabot/requirements_update_strategy"
 require "dependabot/update_checkers"
 require "dependabot/update_checkers/base"
+require "dependabot/update_checkers/cooldown_calculation"
 
 module Dependabot
   module Cargo
@@ -45,7 +46,11 @@ module Dependabot
                 .returns(T::Array[Dependabot::Dependency])
       end
       def updated_dependencies(requirements_to_unlock:)
-        return super unless multiple_locked_versions?
+        unless multiple_locked_versions?
+          updates = super
+          updates.each { |update| mark_verified_fallback(update, requirements_to_unlock) }
+          return updates
+        end
 
         results, ignored_count = locked_version_results([]) do |checker|
           checker.updated_dependencies(requirements_to_unlock: requirements_to_unlock)
@@ -63,7 +68,9 @@ module Dependabot
         raise Dependabot::AllVersionsIgnored if multiple_locked_versions? && only_ignored_updates_remaining?
 
         @latest_version = T.let(
-          if git_dependency?
+          if multiple_locked_versions? && (locked_version_ignores.any? || update_cooldown)
+            latest_version_across_locked_lines
+          elsif git_dependency?
             latest_version_for_git_dependency
           elsif git_subdependency?
             # TODO: Dependabot can't update git sub-dependencies yet, because
@@ -79,18 +86,18 @@ module Dependabot
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_resolvable_version
         return if path_dependency?
+        return @latest_resolvable_version if defined?(@latest_resolvable_version)
 
         @latest_resolvable_version = T.let(
-          @latest_resolvable_version ||
-            if git_dependency?
-              latest_resolvable_version_for_git_dependency
-            elsif git_subdependency?
-              # TODO: Dependabot can't update git sub-dependencies yet, because
-              # they can't be passed to GitCommitChecker.
-              nil
-            else
-              fetch_latest_resolvable_version(unlock_requirement: true)
-            end,
+          if git_dependency?
+            latest_resolvable_version_for_git_dependency
+          elsif git_subdependency?
+            # TODO: Dependabot can't update git sub-dependencies yet, because
+            # they can't be passed to GitCommitChecker.
+            nil
+          else
+            fetch_latest_resolvable_version(unlock_requirement: true)
+          end,
           T.nilable(T.any(String, Gem::Version))
         )
       end
@@ -118,14 +125,14 @@ module Dependabot
       sig { override.returns(T.nilable(T.any(String, Gem::Version))) }
       def latest_resolvable_version_with_no_unlock
         return if path_dependency?
+        return @latest_resolvable_version_with_no_unlock if defined?(@latest_resolvable_version_with_no_unlock)
 
         @latest_resolvable_version_with_no_unlock = T.let(
-          @latest_resolvable_version_with_no_unlock ||
-            if git_dependency?
-              latest_resolvable_commit_with_unchanged_git_source
-            else
-              fetch_latest_resolvable_version(unlock_requirement: false)
-            end,
+          if git_dependency?
+            latest_resolvable_commit_with_unchanged_git_source
+          else
+            fetch_latest_resolvable_version(unlock_requirement: false)
+          end,
           T.nilable(T.any(String, Gem::Version))
         )
       end
@@ -299,7 +306,149 @@ module Dependabot
       end
 
       sig { params(unlock_requirement: T::Boolean).returns(T.nilable(T.any(String, Gem::Version))) }
-      def fetch_latest_resolvable_version(unlock_requirement:)
+      def resolve_version(unlock_requirement:)
+        # Raising AllVersionsIgnored bypasses the caller's version cache,
+        # so cache ignored resolutions separately to avoid rerunning Cargo.
+        raise Dependabot::AllVersionsIgnored if @ignored_unlock_modes&.include?(unlock_requirement)
+
+        resolver = version_resolver(unlock_requirement: unlock_requirement)
+        selected_version = resolver.latest_resolvable_version
+        return selected_version unless selected_version.is_a?(Gem::Version)
+
+        locked_version = current_version
+        return selected_version unless locked_version && selected_version > locked_version
+
+        resolve_transitive_policy(selected_version, resolver: resolver, unlock_requirement: unlock_requirement)
+      end
+
+      # Cargo's `name:version` target is ambiguous only if multiple locked packages match it.
+      sig { params(locked_source: T.nilable(String)).returns(T::Boolean) }
+      def targets_single_locked_version?(locked_source)
+        return true unless dependency.metadata.key?(:all_versions)
+        return false unless locked_source
+
+        matching_versions = locked_version_dependencies.select { |line| line.version == dependency.version }
+        return false unless matching_versions.one?
+
+        T.must(matching_versions.first).metadata[:cargo_package_source] == locked_source
+      end
+
+      # Without a registry fallback path, preserve the existing behavior: only a per-version ignore rule
+      # can block Cargo's selection.
+      sig do
+        params(
+          selected_version: Gem::Version, resolver: VersionResolver, unlock_requirement: T::Boolean
+        ).returns(T.nilable(Gem::Version))
+      end
+      def resolve_transitive_policy(selected_version, resolver:, unlock_requirement:)
+        selected_version_ignored = ignored_version?(selected_version)
+        return selected_version unless selected_version_ignored || update_cooldown
+
+        locked_source = transitive_fallback_source(resolver)
+        return selected_version unless targets_single_locked_version?(locked_source)
+
+        if locked_source
+          return resolve_registry_selection(
+            selected_version,
+            resolver: resolver,
+            locked_source: locked_source,
+            selected_version_ignored: selected_version_ignored,
+            unlock_requirement: unlock_requirement
+          )
+        end
+
+        return selected_version unless selected_version_ignored && locked_version_ignores.key?(dependency.version)
+
+        ignored_resolution(unlock_requirement)
+      end
+
+      sig { params(resolver: VersionResolver).returns(T.nilable(String)) }
+      def transitive_fallback_source(resolver)
+        # Vulnerable dependencies use the existing lowest-security-fix path.
+        return if dependency.top_level? || vulnerable?
+
+        resolver.locked_registry_source
+      end
+
+      # Keep a permitted registry selection or try a fallback. If neither is available, do not propose an update.
+      sig do
+        params(
+          selected_version: Gem::Version,
+          resolver: VersionResolver,
+          locked_source: String,
+          selected_version_ignored: T::Boolean,
+          unlock_requirement: T::Boolean
+        ).returns(T.nilable(Gem::Version))
+      end
+      def resolve_registry_selection(
+        selected_version,
+        resolver:,
+        locked_source:,
+        selected_version_ignored:,
+        unlock_requirement:
+      )
+        selected_version_excluded = selected_version_ignored || latest_version_finder.cooling_down?(
+          locked_source: locked_source, selected_version: selected_version
+        )
+        return selected_version unless selected_version_excluded
+
+        fallback_version = verify_transitive_fallback(resolver, locked_source, selected_version, unlock_requirement)
+        return fallback_version if fallback_version
+        return ignored_resolution(unlock_requirement) if selected_version_ignored
+
+        current_version
+      end
+
+      # Keep the locked version unless ignored updates should raise. In that case, cache the ignored outcome
+      # for this unlock mode and raise AllVersionsIgnored.
+      sig { params(unlock_requirement: T::Boolean).returns(T.nilable(Gem::Version)) }
+      def ignored_resolution(unlock_requirement)
+        return current_version unless raise_on_ignored
+
+        @ignored_unlock_modes ||= T.let(Set.new, T.nilable(T::Set[T::Boolean]))
+        @ignored_unlock_modes.add(unlock_requirement)
+        raise Dependabot::AllVersionsIgnored
+      end
+
+      # Try permitted candidates newest first. Record the first verified version and source for this unlock mode
+      # so the emitted update can require the same lockfile transition.
+      sig do
+        params(
+          resolver: VersionResolver,
+          locked_source: String,
+          excluded_version: Gem::Version,
+          unlock_requirement: T::Boolean
+        ).returns(T.nilable(Dependabot::Version))
+      end
+      def verify_transitive_fallback(resolver, locked_source, excluded_version, unlock_requirement)
+        candidates = latest_version_finder.fallback_candidates(
+          locked_source: locked_source, excluded_version: excluded_version
+        )
+        fallback_version = candidates.find { |candidate| resolver.precise_update_applies?(candidate: candidate) }
+        return unless fallback_version
+
+        @verified_fallbacks ||= T.let({}, T.nilable(T::Hash[T::Boolean, [String, String]]))
+        @verified_fallbacks[unlock_requirement] = [fallback_version.to_s, locked_source]
+        fallback_version
+      end
+
+      # Only the emitted update carries the precise target marker, so probing another unlock mode
+      # or checking another locked line cannot pin an unrelated version.
+      sig { params(update: Dependency, requirements_to_unlock: T.nilable(Symbol)).void }
+      def mark_verified_fallback(update, requirements_to_unlock)
+        unlock_requirement = requirements_to_unlock == :own
+        fallback = @verified_fallbacks&.[](unlock_requirement)
+        return unless fallback
+
+        version, source = fallback
+        return unless update.version == version
+
+        update.metadata[:cargo_precise_fallback] = true
+        update.metadata[:cargo_package_source] = source
+      end
+
+      sig { params(unlock_requirement: T::Boolean).returns(VersionResolver) }
+      def version_resolver(unlock_requirement:)
         prepared_files = FilePreparer.new(
           dependency_files: dependency_files,
           dependency: dependency,
@@ -307,12 +456,17 @@ module Dependabot
           latest_allowable_version: latest_version
         ).prepared_dependency_files
 
-        result = VersionResolver.new(
+        VersionResolver.new(
           dependency: dependency,
           prepared_dependency_files: prepared_files,
           original_dependency_files: dependency_files,
           credentials: credentials
-        ).latest_resolvable_version
+        )
+      end
+
+      sig { params(unlock_requirement: T::Boolean).returns(T.nilable(T.any(String, Gem::Version))) }
+      def fetch_latest_resolvable_version(unlock_requirement:)
+        result = resolve_version(unlock_requirement: unlock_requirement)
 
         # If the resolver returns a version higher than latest_version, cap it at latest_version
         # This handles cases where the resolver might pick prereleases or incorrect versions
@@ -443,7 +597,7 @@ module Dependabot
               dependency_files: dependency_files,
               repo_contents_path: repo_contents_path,
               credentials: credentials,
-              ignored_versions: ignored_versions,
+              ignored_versions: locked_version_ignores.fetch(locked_dependency.version, ignored_versions),
               security_advisories: security_advisories,
               raise_on_ignored: raise_on_ignored,
               requirements_update_strategy: requirements_update_strategy,
@@ -454,6 +608,46 @@ module Dependabot
           end,
           T.nilable(T::Array[Dependabot::Cargo::UpdateChecker])
         )
+      end
+
+      # The updater supplies per-version ignore ranges only when they differ
+      # between locked versions. Otherwise, all versions share ignored_versions.
+      sig { returns(T::Hash[T.nilable(String), T::Array[String]]) }
+      def locked_version_ignores
+        T.cast(
+          options.fetch(:cargo_ignored_versions_by_locked_version, {}),
+          T::Hash[T.nilable(String), T::Array[String]]
+        )
+      end
+
+      sig { params(version: Gem::Version).returns(T::Boolean) }
+      def ignored_version?(version)
+        ignore_requirements.any? { |requirement| requirement.satisfied_by?(version) }
+      end
+
+      # Ignore ranges are relative to each locked version, so the lowest
+      # version's ranges may exclude valid updates to newer locked versions.
+      sig { returns(T.nilable(Gem::Version)) }
+      def latest_version_across_locked_lines
+        versions, = locked_version_results(nil, &:latest_version)
+        propagate_locked_version_cooldown
+        versions.grep(Gem::Version).max
+      end
+
+      # The updater inspects the aggregate dependency for cooldown warnings,
+      # but release dates are checked on each locked version independently.
+      sig { void }
+      def propagate_locked_version_cooldown
+        key = Dependabot::UpdateCheckers::CooldownCalculation::DATE_UNAVAILABLE_METADATA_KEY
+        missing_date = locked_version_checkers.any? do |checker|
+          Dependabot::UpdateCheckers::CooldownCalculation.cooldown_date_unavailable?(checker.dependency)
+        end
+
+        if missing_date
+          dependency.metadata[key] = true
+        else
+          dependency.metadata.delete(key)
+        end
       end
 
       # The operations layer only rescues AllVersionsIgnored around its
@@ -480,7 +674,15 @@ module Dependabot
         return if defined?(@all_lines_current)
 
         results, ignored_count = locked_version_results(true) do |checker|
-          checker.up_to_date? || checker.latest_resolvable_version&.to_s == checker.dependency.version
+          next true if checker.up_to_date?
+
+          # Preflight the same unlock mode the updater will use so it can reuse Cargo's candidate probes.
+          resolved_version = if checker.requirements_unlocked_or_can_be?
+                               checker.latest_resolvable_version
+                             else
+                               checker.latest_resolvable_version_with_no_unlock
+                             end
+          resolved_version&.to_s == checker.dependency.version
         end
         @all_lines_current = T.let(results.all?, T.nilable(T::Boolean))
         @only_ignored_updates_remaining = T.let(ignored_count.positive? && results.all?, T.nilable(T::Boolean))

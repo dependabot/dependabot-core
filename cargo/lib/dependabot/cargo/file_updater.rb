@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 require "toml-rb"
 
+require "dependabot/cargo/lockfile_transition"
 require "dependabot/git_commit_checker"
 require "dependabot/file_updaters"
 require "dependabot/file_updaters/base"
@@ -42,6 +43,23 @@ module Dependabot
         raise no_files_changed_error("No files changed!") if updated_files.empty?
 
         updated_files
+      end
+
+      # Only verified transitive fallbacks require an exact lockfile transition.
+      # Leave ordinary Cargo updates subject to Cargo's normal resolution.
+      sig do
+        override.params(
+          updated_dependencies: T::Array[Dependabot::Dependency],
+          original_files: T::Array[Dependabot::DependencyFile],
+          updated_files: T::Array[Dependabot::DependencyFile]
+        ).returns(T.nilable(Dependabot::Dependency))
+      end
+      def self.find_unapplied_group_update(updated_dependencies:, original_files:, updated_files:)
+        LockfileTransition.find_unapplied_fallback(
+          updates: updated_dependencies,
+          before_files: original_files,
+          after_files: updated_files
+        )
       end
 
       private

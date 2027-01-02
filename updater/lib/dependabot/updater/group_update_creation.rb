@@ -4,6 +4,7 @@
 require "sorbet-runtime"
 
 require "dependabot/dependency_change_builder"
+require "dependabot/file_updaters"
 require "dependabot/updater/dependency_group_change_batch"
 require "dependabot/updater/semver_grouping_rules"
 require "dependabot/workspace"
@@ -138,6 +139,9 @@ module Dependabot
         # deduplicate the dependencies.
         original_dependencies = dependency_snapshot.dependencies
 
+        # Preserve the original files for final validation, as the loop reassigns dependency_files.
+        original_dependency_files = dependency_files
+
         # log the original dependencies and job specified dependencies.
         Dependabot.logger.info("Dependency Snapshot: #{original_dependencies.map(&:name).join(', ')}")
         Dependabot.logger.info("Job specified dependencies: #{Set.new(job.dependencies || []).to_a.join(', ')}")
@@ -228,6 +232,9 @@ module Dependabot
           return nil
         end
 
+        # A later group member may have undone an earlier update.
+        return nil unless group_updates_applied?(group, dependency_change, original_dependency_files)
+
         log_resolved_by_removal(removed_names, original_dependencies)
         removed_dependency_names.merge(removed_names)
 
@@ -240,6 +247,33 @@ module Dependabot
         @compiling_directory = nil
         cleanup_created_workspace_files(workspace_files) if workspace_files
         cleanup_workspace
+      end
+
+      # Ask the ecosystem's file updater to validate the final grouped changes.
+      # Report the first unapplied update and return false if validation fails.
+      sig do
+        params(
+          group: Dependabot::DependencyGroup,
+          dependency_change: Dependabot::DependencyChange,
+          original_dependency_files: T::Array[Dependabot::DependencyFile]
+        ).returns(T::Boolean)
+      end
+      def group_updates_applied?(group, dependency_change, original_dependency_files)
+        return true if dependency_change.updated_dependencies.empty?
+
+        file_updater = Dependabot::FileUpdaters.for_package_manager(job.package_manager)
+        failed = file_updater.find_unapplied_group_update(
+          updated_dependencies: dependency_change.updated_dependencies,
+          original_files: original_dependency_files,
+          updated_files: dependency_change.updated_dependency_files
+        )
+        return true unless failed
+
+        message = "The grouped update for #{failed.name} was not applied to the final dependency files"
+        error_handler.handle_dependency_error(
+          error: Dependabot::DependencyFileNotResolvable.new(message), dependency: failed, dependency_group: group
+        )
+        false
       end
 
       sig { params(group: Dependabot::DependencyGroup).returns(T.nilable(Dependabot::DependencyChange)) }
@@ -620,7 +654,7 @@ module Dependabot
           requirements_update_strategy: job.requirements_update_strategy,
           dependency_group: dependency_group,
           update_cooldown: job.security_updates_only? ? nil : job.cooldown,
-          options: job.experiments
+          options: version_checker_options(job, dependency)
         )
       end
 

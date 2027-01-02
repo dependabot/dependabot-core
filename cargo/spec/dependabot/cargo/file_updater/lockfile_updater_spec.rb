@@ -54,6 +54,14 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
   before { FileUtils.mkdir_p(tmp_path) }
 
+  def stub_cargo_update(output: "", success: true)
+    process = instance_double(Process::Status, success?: success)
+    allow(Open3).to receive(:capture2e).with(anything, /\Acargo update -p /) do |_, command|
+      yield command if block_given?
+      [output, process]
+    end
+  end
+
   describe "#updated_lockfile_content" do
     subject(:updated_lockfile_content) { updater.updated_lockfile_content }
 
@@ -301,52 +309,103 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
             ]
           end
           let(:commands) { [] }
+          let(:intermediate_lockfile) do
+            lockfile_body
+              .sub(
+                %(name = "getrandom"\nversion = "0.2.17"),
+                %(name = "getrandom"\nversion = "0.2.18")
+              )
+              .sub("getrandom 0.2.17", "getrandom 0.2.18")
+          end
+          let(:final_lockfile) { intermediate_lockfile.gsub("0.4.2", "0.4.3") }
 
           before do
-            allow(updater).to receive(:run_cargo_command) do |command, **|
+            stub_cargo_update do |command|
               commands << command
-
-              content = File.read("Cargo.lock")
-              if command.include?("getrandom:0.2.17")
-                content = content.sub(
-                  %(name = "getrandom"\nversion = "0.2.17"),
-                  %(name = "getrandom"\nversion = "0.2.18")
-                )
+              # Simulate Cargo updating one locked version at a time so the second
+              # update runs against the result of the first.
+              if commands.size == 1
+                File.write("Cargo.lock", intermediate_lockfile)
+              else
+                File.write("Cargo.lock", final_lockfile)
               end
-              if command.include?("getrandom:0.4.2")
-                content = content.sub(
-                  %(name = "getrandom"\nversion = "0.4.2"),
-                  %(name = "getrandom"\nversion = "0.4.3")
-                )
-              end
-              File.write("Cargo.lock", content)
             end
           end
 
           it "applies each exact package update" do
-            expect(updated_lockfile_content).to include(%(name = "getrandom"\nversion = "0.2.18"))
-            expect(updated_lockfile_content).to include(%(name = "getrandom"\nversion = "0.4.3"))
+            expect(updated_lockfile_content).to eq(final_lockfile)
             expect(commands).to eq(
               ["cargo update -p getrandom:0.2.17", "cargo update -p getrandom:0.4.2"]
             )
           end
 
+          context "when both updates are verified fallbacks" do
+            let(:manifest_body) do
+              super().sub('rand = "=0.8.5"', 'getrandom = { package = "rand", version = "=0.8.5" }')
+            end
+
+            before do
+              dependencies.each do |update|
+                update.metadata[:cargo_precise_fallback] = true
+                update.metadata[:cargo_package_source] = "registry+https://github.com/rust-lang/crates.io-index"
+              end
+            end
+
+            it "reads the lockfile once per fallback and parses the final result only once" do
+              allow(File).to receive(:read).and_call_original
+              allow(TomlRB).to receive(:parse).and_call_original
+
+              expect(updated_lockfile_content).to eq(final_lockfile)
+              expect(File).to have_received(:read).with("Cargo.lock").exactly(dependencies.size + 1).times
+              expect(TomlRB).to have_received(:parse).with(final_lockfile).once
+            end
+
+            it "preserves the direct alias while Cargo updates the transitive crate" do
+              stub_cargo_update do |command|
+                commands << command
+                manifest = TomlRB.parse(File.read("Cargo.toml"))
+                expect(manifest.dig("dependencies", "getrandom", "version")).to eq("=0.8.5")
+                File.write("Cargo.lock", final_lockfile)
+              end
+
+              expect(updated_lockfile_content).to eq(final_lockfile)
+              expect(commands.size).to eq(1)
+            end
+
+            context "when the first update leaves the second locked version only at another source" do
+              let(:intermediate_lockfile) do
+                super().sub(
+                  %(version = "0.4.2"\nsource = "#{dependency.metadata[:cargo_package_source]}"),
+                  %(version = "0.4.2"\nsource = "sparse+https://example.com/")
+                )
+              end
+
+              it "skips the missing package specification and rejects the displaced fallback" do
+                expect { updated_lockfile_content }.to raise_error(
+                  Dependabot::DependencyFileNotResolvable, "Cargo did not update getrandom from 0.4.2 to 0.4.3"
+                )
+                expect(commands.size).to eq(1)
+              end
+            end
+
+            context "when the second command undoes the first transition" do
+              let(:final_lockfile) { lockfile_body.gsub("0.4.2", "0.4.3") }
+
+              it "rejects the final lockfile even though the first command succeeded" do
+                expect { updated_lockfile_content }.to raise_error(
+                  Dependabot::DependencyFileNotResolvable, "Cargo did not update getrandom from 0.2.17 to 0.2.18"
+                )
+              end
+            end
+          end
+
           context "when the first command already resolves the second line" do
             before do
-              allow(updater).to receive(:run_cargo_command) do |command, **|
+              stub_cargo_update do |command|
                 commands << command
                 next unless command.include?("getrandom:0.2.17")
 
-                content = File.read("Cargo.lock")
-                content = content.sub(
-                  %(name = "getrandom"\nversion = "0.2.17"),
-                  %(name = "getrandom"\nversion = "0.2.18")
-                )
-                content = content.sub(
-                  %(name = "getrandom"\nversion = "0.4.2"),
-                  %(name = "getrandom"\nversion = "0.4.3")
-                )
-                File.write("Cargo.lock", content)
+                File.write("Cargo.lock", final_lockfile)
               end
             end
 
@@ -363,11 +422,231 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           let(:dependency_previous_version) { "0.2.17" }
 
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "rejects the unchanged package even though a higher line exists" do
             expect { updated_lockfile_content }.to raise_error("Failed to update getrandom!")
+          end
+        end
+      end
+
+      context "when the same batch also updates a verified fallback's consumer" do
+        let(:registry_source) { "registry+https://github.com/rust-lang/crates.io-index" }
+        let(:fallback) { fallback_update("widget") }
+        let(:dependencies) { [dependency, fallback] }
+        let(:locked_packages) do
+          <<~TOML
+            [[package]]
+            name = "time"
+            version = "0.1.38"
+            source = "#{registry_source}"
+            dependencies = ["widget"]
+
+            [[package]]
+            name = "widget"
+            version = "2.0.119"
+            source = "#{registry_source}"
+          TOML
+        end
+        let(:updated_packages) { locked_packages.sub("0.1.38", dependency_version).sub("2.0.119", "3.0.0") }
+        let(:lockfile_body) { "version = 4\n\n#{locked_packages}" }
+        let(:resolved_lockfile) { "version = 4\n\n#{updated_packages}" }
+
+        def fallback_update(name)
+          Dependabot::Dependency.new(
+            name: name,
+            previous_version: "2.0.119",
+            version: "3.0.0",
+            requirements: [],
+            package_manager: "cargo",
+            metadata: { cargo_precise_fallback: true, cargo_package_source: registry_source }
+          )
+        end
+
+        before do
+          stub_cargo_update do |command|
+            File.write("Cargo.lock", resolved_lockfile) if command == "cargo update -p time:0.1.38"
+          end
+        end
+
+        it "accepts the exact fallback applied by the planned consumer upgrade" do
+          allow(TomlRB).to receive(:parse).and_call_original
+
+          expect(updated_lockfile_content).to eq(resolved_lockfile)
+          expect(TomlRB).to have_received(:parse).with(lockfile_body).once
+        end
+
+        context "when separate group members update the fallback and its consumer" do
+          subject(:failed_fallback) do
+            Dependabot::Cargo::FileUpdater.find_unapplied_group_update(
+              updated_dependencies: group_updates,
+              original_files: dependency_files,
+              updated_files: [Dependabot::DependencyFile.new(name: "Cargo.lock", content: resolved_lockfile)]
+            )
+          end
+
+          let(:member_fallbacks) { [fallback] }
+          let(:group_updates) { member_fallbacks + [dependency] }
+          let(:before_fallback) { lockfile_body }
+          let(:after_fallback) { before_fallback.sub("2.0.119", "3.0.0") }
+
+          before do
+            stub_cargo_update { File.write("Cargo.lock", after_fallback) }
+            member_lockfile = Dependabot::DependencyFile.new(name: "Cargo.lock", content: before_fallback)
+            member = described_class.new(
+              dependencies: member_fallbacks, dependency_files: [manifest, member_lockfile], credentials: []
+            )
+            member.updated_lockfile_content
+          end
+
+          it "accepts the final lockfile if the new consumer retains the fallback" do
+            expect(failed_fallback).to be_nil
+          end
+
+          context "when two fallbacks share a planned consumer upgrade" do
+            let(:member_fallbacks) { [fallback, fallback_update("gadget")] }
+            let(:locked_packages) do
+              super().sub('["widget"]', '["widget", "gadget"]') + <<~TOML
+
+                [[package]]
+                name = "gadget"
+                version = "2.0.119"
+                source = "#{registry_source}"
+              TOML
+            end
+            let(:after_fallback) { before_fallback.gsub("2.0.119", "3.0.0") }
+            let(:resolved_lockfile) { after_fallback.sub("0.1.38", "0.1.40") }
+
+            it "identifies the planned consumer only once" do
+              allow(dependency).to receive(:metadata_string).and_call_original
+
+              expect(failed_fallback).to be_nil
+              expect(dependency).to have_received(:metadata_string).with(:cargo_package_source).once
+            end
+
+            context "when the upgraded consumer retains only the first fallback" do
+              let(:resolved_lockfile) do
+                super().sub(%(name = "gadget"\nversion = "3.0.0"), %(name = "gadget"\nversion = "4.0.0"))
+              end
+
+              it "identifies the displaced second fallback" do
+                expect(failed_fallback).to eq(member_fallbacks.last)
+              end
+            end
+          end
+
+          context "when the new consumer forces a different version" do
+            let(:updated_packages) { super().sub("3.0.0", "4.0.0") }
+
+            it "identifies the displaced fallback" do
+              expect(failed_fallback).to eq(fallback)
+            end
+          end
+
+          context "when a group member incidentally upgrades an ungrouped consumer" do
+            let(:group_updates) { [dependency, fallback] }
+            let(:locked_packages) do
+              super().sub('dependencies = ["widget"]', <<~TOML.chomp)
+                dependencies = ["bridge"]
+
+                [[package]]
+                name = "bridge"
+                version = "1.0.0"
+                source = "#{registry_source}"
+                dependencies = ["widget"]
+              TOML
+            end
+            let(:before_fallback) { lockfile_body.sub("0.1.38", "0.1.40").sub("1.0.0", "1.1.0") }
+            let(:resolved_lockfile) { after_fallback }
+
+            it "accepts the fallback applied to the upgraded consumer" do
+              expect(failed_fallback).to be_nil
+            end
+
+            context "when the consumer is upgraded after the fallback" do
+              let(:group_updates) { [fallback, dependency] }
+              let(:before_fallback) { lockfile_body }
+              let(:resolved_lockfile) { after_fallback.sub("0.1.38", "0.1.40").sub("1.0.0", "1.1.0") }
+
+              it "accepts the replacement consumer retaining the fallback" do
+                expect(failed_fallback).to be_nil
+              end
+
+              context "when the replacement comes from another source" do
+                let(:resolved_lockfile) do
+                  super().sub(
+                    %(version = "1.1.0"\nsource = "#{registry_source}"),
+                    %(version = "1.1.0"\nsource = "sparse+https://example.com/")
+                  )
+                end
+
+                it "does not infer a consumer upgrade" do
+                  expect(failed_fallback).to eq(fallback)
+                end
+              end
+
+              context "when the consumer splits into two new versions" do
+                let(:resolved_lockfile) do
+                  super().sub('["bridge"]', '["bridge 1.1.0", "bridge 2.0.0"]') + <<~TOML
+
+                    [[package]]
+                    name = "bridge"
+                    version = "2.0.0"
+                    source = "#{registry_source}"
+                  TOML
+                end
+
+                it "does not guess which version replaced the consumer" do
+                  expect(failed_fallback).to eq(fallback)
+                end
+              end
+            end
+
+            context "when a later member switches a different consumer to the target instead" do
+              let(:locked_packages) do
+                super() + <<~TOML
+
+                  [[package]]
+                  name = "other"
+                  version = "1.0.0"
+                  dependencies = ["widget"]
+                TOML
+              end
+              let(:after_fallback) { lockfile_with_widget_versions(bridge: "3.0.0", other: "2.0.119") }
+              let(:resolved_lockfile) { lockfile_with_widget_versions(bridge: "2.0.119", other: "3.0.0") }
+
+              def lockfile_with_widget_versions(bridge:, other:)
+                content = before_fallback.sub('["widget"]', %(["widget #{bridge}"]))
+                content.sub('["widget"]', %(["widget #{other}"])) + <<~TOML
+
+                  [[package]]
+                  name = "widget"
+                  version = "3.0.0"
+                  source = "#{registry_source}"
+                TOML
+              end
+
+              it "identifies the displaced fallback" do
+                expect(failed_fallback).to eq(fallback)
+              end
+            end
+          end
+        end
+
+        context "when another locked version of the consumer already used the fallback version" do
+          let(:dependency_version) { "0.2.0" }
+          let(:requirements) { [{ file: "Cargo.toml", requirement: "0.2", groups: [], source: nil }] }
+          let(:lockfile_body) do
+            old_lockfile = super().sub('dependencies = ["widget"]', 'dependencies = ["widget 2.0.119"]')
+            existing_packages = updated_packages.sub('dependencies = ["widget"]', 'dependencies = ["widget 3.0.0"]')
+            "#{old_lockfile}\n#{existing_packages}"
+          end
+
+          it "does not count the existing consumer's unchanged edge as the fallback" do
+            expect { updated_lockfile_content }.to raise_error(
+              Dependabot::DependencyFileNotResolvable, "Cargo did not update widget from 2.0.119 to 3.0.0"
+            )
           end
         end
       end
@@ -395,7 +674,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
         before do
           # Read the fixture before the updater changes cwd into a temp dir.
           resolved = resolved_lockfile
-          allow(updater).to receive(:run_cargo_command) do |command, **|
+          stub_cargo_update do |command|
             commands << command
             File.write("Cargo.lock", resolved) if command.include?("--precise")
           end
@@ -444,7 +723,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         before do
           resolved = resolved_lockfile
-          allow(updater).to receive(:run_cargo_command) do |command, **|
+          stub_cargo_update do |command|
             commands << command
             File.write("Cargo.lock", resolved) unless command.include?("--precise")
           end
@@ -467,7 +746,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
         let(:previous_requirements) { [] }
 
         before do
-          allow(updater).to receive(:run_cargo_command) do
+          stub_cargo_update do
             content = File.read("Cargo.lock")
             File.write(
               "Cargo.lock",
@@ -486,7 +765,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when Cargo leaves the registry line unchanged" do
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "still rejects the unchanged package" do
@@ -496,7 +775,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when only the git line moved to the desired version" do
           before do
-            allow(updater).to receive(:run_cargo_command) do
+            stub_cargo_update do
               content = File.read("Cargo.lock")
               File.write(
                 "Cargo.lock",
@@ -537,7 +816,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           end
 
           before do
-            allow(updater).to receive(:run_cargo_command) do
+            stub_cargo_update do
               content = File.read("Cargo.lock")
               content = content.sub(registry_entry, "")
               content = content.sub(
@@ -583,7 +862,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
         let(:previous_requirements) { [] }
 
         before do
-          allow(updater).to receive(:run_cargo_command) do
+          stub_cargo_update do
             content = File.read("Cargo.lock")
             File.write("Cargo.lock", content.sub(%(version = "1.4.0"), %(version = "1.4.1")))
           end
@@ -597,7 +876,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           let(:lockfile_fixture_name) { "sparse_registry_workspace_shadow" }
 
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "does not accept the workspace package as the update" do
@@ -653,7 +932,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when the tracked reference resolves to a different commit" do
           before do
-            allow(updater).to receive(:run_cargo_command) do
+            stub_cargo_update do
               content = File.read("Cargo.lock")
               File.write(
                 "Cargo.lock",
@@ -675,7 +954,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           let(:lockfile_fixture_name) { "git_dependency_foreign_repo" }
 
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "does not accept the same-name crate from a different repository" do
@@ -687,7 +966,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           let(:dependency_previous_version) { "83141b3" }
 
           before do
-            allow(updater).to receive(:run_cargo_command)
+            stub_cargo_update
           end
 
           it "still rejects the unchanged git line" do
@@ -713,7 +992,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
           end
 
           before do
-            allow(updater).to receive(:run_cargo_command) do
+            stub_cargo_update do
               content = File.read("Cargo.lock")
               File.write(
                 "Cargo.lock",
@@ -734,7 +1013,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
           context "when another ref already carries the expected commit" do
             before do
-              allow(updater).to receive(:run_cargo_command) do
+              stub_cargo_update do
                 content = File.read("Cargo.lock")
                 File.write(
                   "Cargo.lock",
@@ -768,7 +1047,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
             end
 
             before do
-              allow(updater).to receive(:run_cargo_command) do
+              stub_cargo_update do
                 content = File.read("Cargo.lock")
                 File.write(
                   "Cargo.lock",
@@ -789,7 +1068,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
             let(:lockfile_fixture_name) { "git_dependency_prefix_fork" }
 
             before do
-              allow(updater).to receive(:run_cargo_command)
+              stub_cargo_update
             end
 
             it "does not accept the crate from the prefix-related repository" do
@@ -830,7 +1109,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
           context "when the new tag's line drifts while another ref keeps the old commit" do
             before do
-              allow(updater).to receive(:run_cargo_command) do
+              stub_cargo_update do
                 content = File.read("Cargo.lock")
                 File.write(
                   "Cargo.lock",
@@ -850,7 +1129,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
           context "when the new tag never appears and another ref carries the expected commit" do
             before do
-              allow(updater).to receive(:run_cargo_command) do
+              stub_cargo_update do
                 content = File.read("Cargo.lock")
                 File.write(
                   "Cargo.lock",
@@ -914,7 +1193,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
           before do
             captured = lockfile_on_disk
-            allow(updater).to receive(:run_cargo_command) do |_command, **_kwargs|
+            stub_cargo_update do
               lockfile_content = File.read("Cargo.lock")
               captured << lockfile_content.dup
 
@@ -1191,15 +1470,13 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
             before do
               # Mock the cargo update to return a different version
-              allow(test_updater).to receive(:run_cargo_command) do |command, _fingerprint|
-                if command.include?("cargo update")
-                  # Write a lockfile with 0.1.39 instead of expected 0.1.40
-                  constrained_lockfile = lockfile_body
-                                         .gsub("0.1.38", "0.1.39")
-                                         .gsub("d5d788d3aa77bc0ef3e9621256885555368b47bd495c13dd2e7413c89f845520",
-                                               "a36d7c4b3b2b3bb5f51754f7b778dcbf88e99cd3")
-                  File.write("Cargo.lock", constrained_lockfile)
-                end
+              stub_cargo_update do
+                # Write a lockfile with 0.1.39 instead of expected 0.1.40
+                constrained_lockfile = lockfile_body
+                                       .gsub("0.1.38", "0.1.39")
+                                       .gsub("d5d788d3aa77bc0ef3e9621256885555368b47bd495c13dd2e7413c89f845520",
+                                             "a36d7c4b3b2b3bb5f51754f7b778dcbf88e99cd3")
+                File.write("Cargo.lock", constrained_lockfile)
               end
             end
 
@@ -1262,16 +1539,7 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
              registry+https://github.com/rust-lang/crates.io-index#orion_conf@0.1.5
              git+https://github.com/galaxy-sec/orion-conf.git?tag=v0.1.5#orion_conf@0.1.5
           OUTPUT
-
-          # Mock the run_cargo_command method directly to simulate the ambiguous error
-          allow(updater).to receive(:run_cargo_command) do |_command, _options|
-            # Simulate what run_cargo_command does when it encounters ambiguous specification
-            regex = /There are multiple `([^`]+)` packages.*specification `([^`]+)` is ambiguous/
-            if regex.match?(ambiguous_output)
-              match = ambiguous_output.match(regex)
-              raise Dependabot::DependencyFileNotEvaluatable, "Ambiguous package specification: #{match[2]}"
-            end
-          end
+          stub_cargo_update(output: ambiguous_output, success: false)
 
           # Expect it to raise DependencyFileNotEvaluatable with the short message
           expect do
@@ -1289,13 +1557,10 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when binary path is invalid" do
           before do
-            # Mock the cargo command to simulate binary path error
-            allow(updater).to receive(:run_cargo_command).and_raise(
-              Dependabot::SharedHelpers::HelperSubprocessFailed.new(
-                message: "couldn't find `src/chargebee_codegen.rs`. " \
-                         "Please specify bin.path if you want to use a non-default path.",
-                error_context: {}
-              )
+            stub_cargo_update(
+              output: "couldn't find `src/chargebee_codegen.rs`. " \
+                      "Please specify bin.path if you want to use a non-default path.",
+              success: false
             )
           end
 
@@ -1310,12 +1575,9 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when binary target is not found" do
           before do
-            # Mock the cargo command to simulate binary target not found error
-            allow(updater).to receive(:run_cargo_command).and_raise(
-              Dependabot::SharedHelpers::HelperSubprocessFailed.new(
-                message: "cannot find binary `my_binary` in package `my_package`",
-                error_context: {}
-              )
+            stub_cargo_update(
+              output: "cannot find binary `my_binary` in package `my_package`",
+              success: false
             )
           end
 
@@ -1330,14 +1592,11 @@ RSpec.describe Dependabot::Cargo::FileUpdater::LockfileUpdater do
 
         context "when binary path with specific location is not found" do
           before do
-            # Mock the specific error format from the actual log
-            allow(updater).to receive(:run_cargo_command).and_raise(
-              Dependabot::SharedHelpers::HelperSubprocessFailed.new(
-                message: "can't find `chargebee_codegen` bin at `src/bin/chargebee_codegen.rs` " \
-                         "or `src/bin/chargebee_codegen/main.rs`. " \
-                         "Please specify bin.path if you want to use a non-default path.",
-                error_context: {}
-              )
+            stub_cargo_update(
+              output: "can't find `chargebee_codegen` bin at `src/bin/chargebee_codegen.rs` " \
+                      "or `src/bin/chargebee_codegen/main.rs`. " \
+                      "Please specify bin.path if you want to use a non-default path.",
+              success: false
             )
           end
 

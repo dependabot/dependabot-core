@@ -59,6 +59,18 @@ module Dependabot
         []
       end
 
+      # Group members are updated separately, so a later update may undo an earlier one.
+      # Return the first dependency whose update is missing from the final files,
+      # or nil to accept the group.
+      sig do
+        overridable.params(
+          updated_dependencies: T::Array[Dependabot::Dependency],
+          original_files: T::Array[Dependabot::DependencyFile],
+          updated_files: T::Array[Dependabot::DependencyFile]
+        ).returns(T.nilable(Dependabot::Dependency))
+      end
+      def self.find_unapplied_group_update(updated_dependencies:, original_files:, updated_files:); end
+
       private
 
       sig { overridable.void }

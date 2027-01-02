@@ -105,6 +105,16 @@ module Dependabot
         super(requirements)
       end
 
+      # A single upper bound at or below the locked version rules out all upgrades.
+      # For example, ignoring "= 2.0.118" is irrelevant when 2.0.119 is locked.
+      sig { params(locked_version: Gem::Version).returns(T::Boolean) }
+      def may_match_upgrade?(locked_version)
+        upper_bound_operators = %w(= < <=)
+        requirements.none? do |operator, bound|
+          upper_bound_operators.include?(operator) && bound <= locked_version
+        end
+      end
+
       private
 
       sig { params(req_string: String).returns(T.any(String, T::Array[String])) }

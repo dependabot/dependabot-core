@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require "spec_helper"
+require "support/multiple_locked_versions_context"
 require "dependabot/updater/group_update_creation"
 require "dependabot/dependency_snapshot"
 require "dependabot/updater/error_handler"
@@ -489,6 +490,63 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
+  describe "#compile_all_dependency_changes_for final validation" do
+    let(:file_updater) { Class.new(Dependabot::FileUpdaters::Base) }
+    let(:dependencies) do
+      %w(dep1 dep2).map do |name|
+        Dependabot::Dependency.new(name: name, version: "1.0.0", requirements: [], package_manager: "bundler")
+      end
+    end
+    let(:group_dependencies) { dependencies }
+    let(:updates) do
+      dependencies.map do |dependency|
+        Dependabot::Dependency.new(
+          name: dependency.name,
+          previous_version: dependency.version,
+          version: "1.0.1",
+          requirements: [],
+          previous_requirements: [],
+          package_manager: "bundler"
+        )
+      end
+    end
+    let(:original_file) { Dependabot::DependencyFile.new(name: "Gemfile.lock", content: "original") }
+    let(:final_file) { Dependabot::DependencyFile.new(name: "Gemfile.lock", content: "final") }
+
+    before do
+      allow(Dependabot::FileUpdaters).to receive(:for_package_manager).with("bundler").and_return(file_updater)
+      allow(test_instance).to receive(:compile_updates_for).and_return([updates.first], [updates.last])
+      intermediate = Dependabot::DependencyFile.new(name: "Gemfile.lock", content: "intermediate")
+      changes = updates.zip([intermediate, final_file]).map do |update, file|
+        Dependabot::DependencyChange.new(job: job, updated_dependencies: [update], updated_dependency_files: [file])
+      end
+      allow(test_instance).to receive(:create_change_for).and_return(*changes)
+    end
+
+    it "accepts grouped updates by default" do
+      change = test_instance.compile_all_dependency_changes_for(group, dependency_files: [original_file])
+
+      expect(change.updated_dependencies).to eq(updates)
+      expect(change.updated_dependency_files).to eq([final_file])
+    end
+
+    it "reports the unapplied update and rejects the entire group" do
+      allow(file_updater).to receive(:find_unapplied_group_update).with(
+        updated_dependencies: updates,
+        original_files: [original_file],
+        updated_files: [final_file]
+      ).and_return(updates.last)
+      expect(error_handler).to receive(:handle_dependency_error).with(
+        error: an_instance_of(Dependabot::DependencyFileNotResolvable),
+        dependency: updates.last,
+        dependency_group: group
+      )
+
+      expect(test_instance.compile_all_dependency_changes_for(group, dependency_files: [original_file])).to be_nil
+      expect(file_updater).to have_received(:find_unapplied_group_update).once
+    end
+  end
+
   describe "compile_all_dependency_changes_for" do
     let(:group_notices) { [] }
 
@@ -513,7 +571,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         )
       )
       allow(Dependabot::DependencyChange).to receive(:new).and_return(
-        instance_double(Dependabot::DependencyChange, all_have_previous_version?: true)
+        instance_double(Dependabot::DependencyChange, all_have_previous_version?: true, updated_dependencies: [])
       )
     end
 
@@ -577,9 +635,6 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
       let(:group_notices) { [notice] }
 
       it "passes the notices to the grouped dependency change" do
-        allow(Dependabot::DependencyChange).to receive(:new)
-          .and_return(instance_double(Dependabot::DependencyChange, all_have_previous_version?: true))
-
         test_instance.compile_all_dependency_changes_for(group)
 
         expect(Dependabot::DependencyChange).to have_received(:new)
@@ -748,7 +803,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
         )
       )
       allow(Dependabot::DependencyChange).to receive(:new).and_return(
-        instance_double(Dependabot::DependencyChange, all_have_previous_version?: true)
+        instance_double(Dependabot::DependencyChange, all_have_previous_version?: true, updated_dependencies: [])
       )
       allow(Dependabot::Workspace).to receive(:setup)
       allow(Dependabot::Workspace).to receive(:cleanup!)
@@ -1183,7 +1238,7 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     end
   end
 
-  describe "#compile_updates_for with multiple locked Cargo versions" do
+  describe "#compile_updates_for with locked Cargo versions" do
     let(:dependency) do
       Dependabot::Dependency.new(
         name: "getrandom",
@@ -1264,6 +1319,114 @@ RSpec.describe Dependabot::Updater::GroupUpdateCreation do
     it "classifies the actionable locked line instead of the collapsed dependency" do
       expect(test_instance.compile_updates_for(dependency, dependency_files, group))
         .to eq([updated_dependency])
+    end
+
+    context "with a single transitive Cargo version" do
+      let(:locked_version) { "2.0.119" }
+      let(:fallback_version) { "2.0.120" }
+      let(:dependency) do
+        Dependabot::Dependency.new(
+          name: "getrandom", version: locked_version, requirements: [], package_manager: "cargo"
+        )
+      end
+      let(:updated_dependency) do
+        Dependabot::Dependency.new(
+          name: dependency.name,
+          version: fallback_version,
+          previous_version: dependency.version,
+          requirements: [],
+          previous_requirements: [],
+          package_manager: "cargo",
+          metadata: { cargo_precise_fallback: true }
+        )
+      end
+      let(:minor_group) do
+        Dependabot::DependencyGroup.new(name: "minor-updates", rules: { "update-types" => ["minor"] })
+      end
+      let(:cargo_requirement_stub) do
+        Class.new do
+          def may_match_upgrade?(locked_version)
+            Gem::Version.new("2.1.0") > locked_version
+          end
+        end
+      end
+
+      before do
+        stub_const("Dependabot::Cargo::Requirement", cargo_requirement_stub)
+        allow(job).to receive(:security_updates_only?).and_return(false)
+        allow(checker).to receive_messages(
+          latest_version: "2.2.0", ignore_requirements: [cargo_requirement_stub.new], vulnerable?: false
+        )
+      end
+
+      it "groups a verified patch fallback by its actual version rather than the registry maximum" do
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([updated_dependency])
+        expect(test_instance.compile_updates_for(dependency, dependency_files, minor_group)).to be_empty
+      end
+
+      it "calculates requirements to unlock only once when the group accepts every update type" do
+        all_types = Dependabot::DependencyGroup.new(name: "all", rules: { "update-types" => %w(major minor patch) })
+
+        expect(test_instance.compile_updates_for(dependency, dependency_files, all_types)).to eq([updated_dependency])
+        expect(test_instance).to have_received(:requirements_to_unlock).once
+      end
+
+      context "with a pre-1.0 major maximum" do
+        let(:locked_version) { "0.2.1" }
+        let(:fallback_version) { "0.2.2" }
+
+        it "skips resolution for a minor-only group but resolves a possible patch fallback for a patch-only group" do
+          dependency.metadata[:cargo_upgrades_excluded_by_cooldown] = true
+          allow(checker).to receive_messages(latest_version: "0.3.0", ignore_requirements: [])
+
+          expect(test_instance.compile_updates_for(dependency, dependency_files, minor_group)).to be_empty
+          expect(test_instance).not_to have_received(:requirements_to_unlock)
+          expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to eq([updated_dependency])
+        end
+      end
+
+      it "keeps the registry classification for an ordinary update" do
+        updated_dependency.metadata.delete(:cargo_precise_fallback)
+        major_group = Dependabot::DependencyGroup.new(name: "major-updates", rules: { "update-types" => ["major"] })
+
+        expect(test_instance.compile_updates_for(dependency, dependency_files, major_group)).to be_empty
+        expect(test_instance).not_to have_received(:requirements_to_unlock)
+        expect(test_instance.compile_updates_for(dependency, dependency_files, group)).to be_empty
+        expect(test_instance.compile_updates_for(dependency, dependency_files, minor_group)).to eq([updated_dependency])
+      end
+    end
+  end
+
+  describe "#compile_updates_for with ignore rules for a Cargo dependency locked at multiple versions" do
+    include_context "with a Cargo dependency locked at multiple versions"
+
+    let(:job) { Dependabot::Job.new_update_job(job_id: "1", job_definition: job_definition) }
+    let(:dependencies) { [dependency] }
+    let(:group) { Dependabot::DependencyGroup.new(name: "all", rules: { "patterns" => ["*"] }) }
+    let(:checker_class) { class_double(Dependabot::UpdateCheckers::Base, new: checker) }
+
+    before do
+      allow(Dependabot::UpdateCheckers).to receive(:for_package_manager).with("cargo").and_return(checker_class)
+      allow(checker).to receive_messages(latest_version: "3.0.10", up_to_date?: true)
+    end
+
+    it "passes the ignore ranges for each locked version to the grouped checker" do
+      test_instance.compile_updates_for(dependency, dependency_files, group)
+      expect(checker_class).to have_received(:new).with(
+        hash_including(options: hash_including(cargo_ignored_versions_by_locked_version: patch_ranges))
+      )
+    end
+
+    context "with a security-only job" do
+      let(:update_rules) { super().merge("security-updates-only" => true, "dependencies" => ["syn"]) }
+
+      it "does not restrict security fixes by version update type" do
+        allow(checker).to receive_messages(lowest_security_fix_version: "3.0.10", vulnerable?: false)
+        test_instance.compile_updates_for(dependency, dependency_files, group)
+        expect(checker_class).to have_received(:new).with(
+          hash_including(ignored_versions: [], options: job.experiments)
+        )
+      end
     end
   end
 
